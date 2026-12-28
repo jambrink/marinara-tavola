@@ -18,6 +18,7 @@ import {
   patchTurnBookmark,
   selectLine,
   toMappedError,
+  type ArtCommitResult,
   type CampaignDetailResponse,
   type LineSummaryView,
   type OpeningJobView,
@@ -144,6 +145,7 @@ import {
   timeLabel,
   turnChapterRef,
   turnPlainText,
+  projectReaderTurns,
   placeRunsForTurns,
   turnMetaKindLabel,
   type TurnChapterRef,
@@ -168,15 +170,19 @@ import {
   type PortraitLightboxRequest,
 } from "./play-drawers.tsx";
 import { SpeakerPortrait } from "../art/portrait.tsx";
-import { speakerFaceUrlsByQuote } from "../art/speaker-face.ts";
+import { speakerFaceResolutionsByQuote } from "../art/speaker-face.ts";
 import {
   aliasArtViewsToDisplayIds,
   artSourceTurnIdForRow,
   buildTurnArtPlan,
   correctionArtBindingFor,
+  placeArtForSafeSceneTurn,
 } from "../art/turn-art-source.ts";
 import { useTurnArt } from "../art/use-turn-art.ts";
-import type { ArtPlaceView } from "../../core/art.ts";
+import { placeKeyForLocation, type ArtPlaceView } from "../../core/art.ts";
+import { PaintDialog, type PaintDialogTarget } from "../art/paint-dialog.tsx";
+import { paintingSavedAnnouncement } from "../art/paint-flow.ts";
+import { measurePaintingOnce, type PaintingGrade } from "../art/painting-grade.ts";
 import { FindBar, StorySoFarDrawerBody } from "./story-so-far.tsx";
 import { WelcomeBackCard } from "./welcome-back.tsx";
 import { BranchDrawerBody, LinesDrawerBody, MarkedDrawerBody } from "./story-lines-drawer.tsx";
@@ -720,8 +726,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const currentDrawer = drawerStack[drawerStack.length - 1] ?? null;
   const drawerOpen = currentDrawer !== null;
   const [lightboxView, setLightboxView] = useState<ArtLightboxView | null>(null);
+  const [paintTarget, setPaintTarget] = useState<PaintDialogTarget | null>(null);
+  const [paintSession, setPaintSession] = useState(0);
   const lightboxOpen = lightboxView !== null;
-  const lightboxShown = lightboxOpen && lookPrefs.art;
+  const paintOpen = paintTarget !== null;
+  const lightboxShown = lightboxOpen && lookPrefs.art && !paintOpen;
 
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const drawerNodeRef = useRef<HTMLElement | null>(null);
@@ -731,11 +740,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   useEffect(() => {
     if (!lookPrefs.art && lightboxView !== null) setLightboxView(null);
-  }, [lookPrefs.art, lightboxView]);
+  }, [lookPrefs.art, lightboxView, paintTarget]);
 
   const inertFlags = useOverlayInert({
     drawerOpen,
-    lightboxOpen: lightboxShown,
+    lightboxOpen: lightboxShown || paintOpen,
     layoutRef,
     drawerRef: drawerNodeRef,
     drawerTriggerRef,
@@ -763,7 +772,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       docActive !== shadowHost;
     // While a drawer or lightbox modal owns focus (and layout is inert), the
     // reveal still announces below but never moves focus out of the modal.
-    const focusLost = !drawerOpen && !lightboxOpen && !focusInsideRoot && !focusElsewhereInDocument;
+    const focusLost =
+      !drawerOpen && !lightboxOpen && !paintOpen && !focusInsideRoot && !focusElsewhereInDocument;
     if (focusLost) {
       const article = scrollRef.current?.querySelector<HTMLElement>(
         `article[data-turn-id="${CSS.escape(targetId)}"]`,
@@ -780,7 +790,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (!turn) return;
     const result = resultAnnouncementForTurn(turn, allTurns);
     if (result) onAnnounce(result);
-  }, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen]);
+  }, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen]);
 
   // Keep focus inside the drawer when navigating its internal stack. A child
   // view that focused its own input on mount keeps that focus.
@@ -790,7 +800,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       drawerOpen &&
       drawerStack.length !== drawerDepthRef.current &&
       drawerDepthRef.current > 0 &&
-      !lightboxOpen
+      !lightboxOpen &&
+      !paintOpen
     ) {
       const rootNode = drawerNodeRef.current?.getRootNode();
       const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
@@ -802,7 +813,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       }
     }
     drawerDepthRef.current = drawerStack.length;
-  }, [drawerOpen, drawerStack.length, lightboxOpen]);
+  }, [drawerOpen, drawerStack.length, lightboxOpen, paintOpen]);
 
   const openDrawer = (entry: DrawerEntry, trigger: HTMLElement | null) => {
     if (!drawerOpen) drawerTriggerRef.current = trigger;
@@ -1443,11 +1454,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     isHeadInstantStaged && stagedTurnIndexInAll > 0 ? (allTurns[stagedTurnIndexInAll - 1] ?? null) : null;
   const currentLiveForUi = isLiveView ? (preStagedTurn ?? liveCurrentTurn ?? latestReaderTurn) : null;
   const currentHourPart = currentLiveForUi?.scene.time.part ?? ambientTurn?.scene.time.part ?? "evening";
-  const tone = useMemo(
-    () => deriveHourTone(resolvedTheme, currentHourPart),
-    [resolvedTheme, currentHourPart],
-  );
-  const themeVars = tone.vars as unknown as CSSProperties;
   const rail = useMemo(() => buildRailModel(pages, currentPage?.key ?? null), [pages, currentPage?.key]);
 
   // Named lines from Progress plus read-only public line summaries for labels.
@@ -1814,7 +1820,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         headTurnId !== null
           ? headTurnId
           : null,
-      overlayOpen: drawerOpen || lightboxOpen || returnCardOpen,
+      overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen,
       pendingCheck: pendingCheck !== null,
       checkResolving: resolutionJobActive,
       backOffAllowed: pendingCheck ? pendingCheckBackOffAllowed(pendingCheck) : false,
@@ -1864,6 +1870,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     isPhoneLayout,
     isWideRail,
     lightboxOpen,
+    paintOpen,
     liveActionReady,
     lookPrefs.hints,
     pendingCheck,
@@ -2127,8 +2134,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [archiveChunks, projectedSourceById, speakerEnabled, visibleChunks]);
 
   const projectedDisplayPageTurns = useMemo(
-    () => displayPageTurns.map((entry) => projectedSourceById.get(entry.id) ?? entry),
+    () => projectReaderTurns(displayPageTurns, projectedSourceById),
     [displayPageTurns, projectedSourceById],
+  );
+  // The live stream keeps the concealed instant Turn so its action and staged
+  // card remain visible. Read/find surfaces above intentionally filter it out.
+  const streamDisplayPageTurns = useMemo(
+    () => projectReaderTurns(currentPage?.turns ?? [], projectedSourceById),
+    [currentPage, projectedSourceById],
   );
   // Rail Places paths only include read Turns (no-spoiler tightening over r20).
   const readFlagByTurnId = useMemo(
@@ -2165,7 +2178,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   );
   const artPlan = useMemo(() => {
     const rows: { turnId: string; usesCorrectionProjection: boolean }[] = (currentPage?.turns ?? []).map(
-      (turn) => ({ turnId: turn.id, usesCorrectionProjection: false }),
+      (turn) => ({
+        turnId: turn.id,
+        usesCorrectionProjection: correctionArtBinding?.projectedBaseTurnId === turn.id,
+      }),
     );
     if (correctionArtBinding) {
       rows.push({
@@ -2201,6 +2217,83 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource),
     [artPlan, fetchedArtBySource],
   );
+  // Background art and its measured grade use the same safe scene context as
+  // the masthead: never a concealed staged instant or an unread return Turn.
+  const ambientPlace = placeArtForSafeSceneTurn(artByTurn, sceneBarTurn);
+  const [paintingMeasurement, setPaintingMeasurement] = useState<{
+    assetId: string | null;
+    url: string | null;
+    grade: PaintingGrade | null;
+  }>({ assetId: null, url: null, grade: null });
+  useEffect(() => {
+    let active = true;
+    if (!lookPrefs.art || !ambientPlace) {
+      setPaintingMeasurement({ assetId: null, url: null, grade: null });
+      return () => {
+        active = false;
+      };
+    }
+    const assetId = ambientPlace.assetId;
+    const url = ambientPlace.url;
+    setPaintingMeasurement({ assetId, url, grade: null });
+    void measurePaintingOnce(assetId, url).then((measured) => {
+      if (active) setPaintingMeasurement({ assetId, url, grade: measured.grade });
+    });
+    return () => {
+      active = false;
+    };
+  }, [ambientPlace?.assetId, ambientPlace?.url, lookPrefs.art]);
+  const measuredGrade =
+    ambientPlace &&
+    paintingMeasurement.assetId === ambientPlace.assetId &&
+    paintingMeasurement.url === ambientPlace.url
+      ? paintingMeasurement.grade
+      : null;
+  const tone = useMemo(
+    () =>
+      deriveHourTone(resolvedTheme, currentHourPart, {
+        grade: lookPrefs.art ? measuredGrade : null,
+        paint: lookPrefs.art ? lookPrefs.paint : "off",
+      }),
+    [resolvedTheme, currentHourPart, measuredGrade, lookPrefs.art, lookPrefs.paint],
+  );
+  const themeVars = tone.vars as unknown as CSSProperties;
+  const paintingLayerStyle =
+    tone.paintingLayer && ambientPlace && lookPrefs.art
+      ? ({
+          backgroundImage: `url(${JSON.stringify(ambientPlace.url)})`,
+          backgroundColor: tone.paintingLayer.bed,
+          backgroundBlendMode: tone.paintingLayer.blend,
+          filter: `brightness(${tone.paintingLayer.brightness}) saturate(${tone.paintingLayer.saturation}) blur(${tone.paintingLayer.blurPx}px)`,
+          opacity: tone.paintingLayer.opacity,
+        } as CSSProperties)
+      : undefined;
+
+  const openPaintDialog = (target: PaintDialogTarget, trigger: HTMLElement) => {
+    lightboxTriggerRef.current = trigger;
+    setLightboxView(null);
+    // Every explicit Paint trigger owns a fresh dialog/session target. The key
+    // prevents a newly selected person or place from inheriting an old request.
+    setPaintSession((value) => value + 1);
+    setPaintTarget(target);
+  };
+  const refreshPaintingRevision = async (): Promise<number | null> => {
+    const refreshed = await onRefreshCampaignDetail();
+    return refreshed?.revision ?? null;
+  };
+  const paintingCommitted = async (
+    _result: ArtCommitResult,
+    meta: { usedFallback: boolean },
+  ): Promise<void> => {
+    setPaintTarget(null);
+    try {
+      await onRefreshCampaignDetail();
+      onAnnounce(paintingSavedAnnouncement(meta.usedFallback));
+    } catch {
+      onAnnounce("Painting saved. Reload the campaign to refresh its art.");
+    }
+  };
+
   const drawerArtView = (turn: { id: string }, usesCorrectionProjection: boolean) => {
     const sourceId = artSourceTurnIdForRow({
       turnId: turn.id,
@@ -2604,7 +2697,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [markReturnDismissed, onAnnounce, setReturnOpen]);
 
   useEffect(() => {
-    if (!returnCardOpen || drawerOpen || lightboxOpen) return;
+    if (!returnCardOpen || drawerOpen || lightboxOpen || paintOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const root = scrollRef.current?.getRootNode();
       const hostNode = root instanceof ShadowRoot ? root.host : null;
@@ -2615,7 +2708,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [closeReturnCardKeepPlace, drawerOpen, lightboxOpen, returnCardOpen]);
+  }, [closeReturnCardKeepPlace, drawerOpen, lightboxOpen, paintOpen, returnCardOpen]);
 
   const runReturnAction = (act: "resume" | "draft" | "read-last" | "jump", turnId?: string) => {
     markReturnDismissed();
@@ -2809,9 +2902,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           : speakerEnabled
             ? turn.speakerLabels
             : [];
-    const speakerFaceUrls =
+    const speakerFaceResolutions =
       speakerFaceQuotes.length > 0
-        ? speakerFaceUrlsByQuote(
+        ? speakerFaceResolutionsByQuote(
             speakerFaceQuotes,
             turn.hereNow.people,
             artByTurn[turn.id]?.portraits,
@@ -2854,6 +2947,22 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             place={artEnabled ? (artByTurn[turn.id]?.place ?? null) : null}
             onOpenSceneArt={(place, trigger) => onOpenSceneArt(place, turn.scene.location, trigger)}
+            onPaintPlace={(trigger) =>
+              openPaintDialog(
+                {
+                  kind: "place",
+                  turnId: artSourceTurnIdForRow({
+                    turnId: turn.id,
+                    usesCorrectionProjection: correctionArtBinding?.projectedBaseTurnId === turn.id,
+                    binding: correctionArtBinding,
+                  }),
+                  location: turn.scene.location,
+                  placeKey: artByTurn[turn.id]?.placeKey ?? placeKeyForLocation(turn.scene.location),
+                  hasCurrent: Boolean(artByTurn[turn.id]?.place),
+                },
+                trigger,
+              )
+            }
           />
         ) : null}
         <article
@@ -3011,7 +3120,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   staticLabels={
                     !useInteractiveSpeaker && turn.speakerLabels.length > 0 ? turn.speakerLabels : null
                   }
-                  speakerFaceUrls={speakerFaceUrls}
+                  speakerFaceResolutions={speakerFaceResolutions}
                   afterParagraph={(pIndex) => renderAfterParagraph(turn, pIndex)}
                 />
               </div>
@@ -3149,6 +3258,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             portraits={drawerArtView(turn, hereDrawerUsesCorrectionProjection)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
+            onPaintPerson={(personId, label, trigger) =>
+              openPaintDialog(
+                { kind: "person", turnId: hereDrawerArtSource?.id ?? turn.id, personId, label },
+                trigger,
+              )
+            }
           />
         </>
       );
@@ -3174,6 +3289,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             portraits={drawerArtView(turn, true)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
+            onPaintPerson={(personId, label, trigger) =>
+              openPaintDialog(
+                {
+                  kind: "person",
+                  turnId: artSourceTurnIdForRow({
+                    turnId: currentDrawer.turnId,
+                    usesCorrectionProjection: true,
+                    binding: correctionArtBinding,
+                  }),
+                  personId,
+                  label,
+                },
+                trigger,
+              )
+            }
           />
         </>
       );
@@ -3459,6 +3589,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           </a>
         ) : null}
         <div className={`bgwrap tone-bg`} aria-hidden="true">
+          {paintingLayerStyle && ambientPlace ? (
+            <div
+              className="bg-layer on"
+              data-asset-id={ambientPlace.assetId}
+              data-testid="painting-background-layer"
+              style={paintingLayerStyle}
+            />
+          ) : null}
           <div className="bg-veil" />
         </div>
 
@@ -3669,7 +3807,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         </div>
                       ) : null}
 
-                      {currentPage.turns.map((turn, index) => renderTurn(turn, index))}
+                      {streamDisplayPageTurns.map((turn, index) => renderTurn(turn, index))}
 
                       {currentPage.chapterCard && !isHeadInstantStaged ? (
                         <section
@@ -4336,7 +4474,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         <ModalSurface
           kind="drawer"
           title={drawerTitle()}
-          isTop={!lightboxShown}
+          isTop={!lightboxShown && !paintOpen}
           onClose={closeDrawer}
           beforeBody={
             currentDrawer.kind === "story-so-far" ? (
@@ -4370,9 +4508,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             : "closed"
         }
         view={lightboxShown ? lightboxView : null}
-        isTop={lightboxShown}
+        isTop={lightboxShown && !paintOpen}
         onClose={() => setLightboxView(null)}
       />
+      {paintTarget ? (
+        <PaintDialog
+          key={`${paintSession}:${paintTarget.kind}:${paintTarget.turnId}:${paintTarget.kind === "place" ? paintTarget.placeKey : paintTarget.personId}`}
+          campaignId={campaignId}
+          target={paintTarget}
+          revision={detail.revision}
+          imageConnectionId={detail.campaign?.imageConnectionId ?? null}
+          artEnabled={lookPrefs.art}
+          isTop={paintOpen}
+          onClose={() => setPaintTarget(null)}
+          onRefresh={refreshPaintingRevision}
+          onCommitted={paintingCommitted}
+        />
+      ) : null}
     </div>
   );
 }

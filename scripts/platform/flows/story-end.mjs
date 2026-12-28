@@ -81,6 +81,15 @@ export async function runStoryEndStep(ctx) {
   const sendWait = async (kind, text, label) => {
     const callsBefore = provider.totalCalls();
     const beforePlans = await readCampaignPlans(ctx, campaignId);
+    // A staged instant Turn legitimately blocks the next action until its Roll
+    // is revealed. Reveal that stored result before composing the next act.
+    const stagedRoll = element.locator('[data-testid="instant-check-roll"]:visible');
+    if ((await stagedRoll.count()) > 0) {
+      await stagedRoll.click();
+      await element
+        .locator('[data-testid="instant-check-card"]')
+        .waitFor({ state: "detached", timeout: 10_000 });
+    }
     const actUi = await browserProof.sendActViaUi(page, { kind, text });
     const turnId = actUi.body.turnId;
     const requestId = actUi.body.requestId;

@@ -18,6 +18,7 @@ import {
 import { runInShellBandProof } from "./cp3-bands.mjs";
 import { runCp6LookMotionHintsProof } from "./cp6-look-hints.mjs";
 import { runCp7ArtProof } from "./cp7-art.mjs";
+import { runCp8ArtGenerationProof } from "./cp8-art-generation.mjs";
 
 async function closeReleaseAnnouncement(page) {
   const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
@@ -1745,10 +1746,12 @@ export async function runResponsiveStep(ctx) {
 
   const cp7Proof = await runCp7ArtProof(ctx);
   screenshots.push(...cp7Proof.screenshots);
+  const cp8Proof = await runCp8ArtGenerationProof(ctx, cp7Proof);
+  screenshots.push(...cp8Proof.screenshots);
 
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors. CP7 checks verified the shared Art generation foundation, owner link controls, art source priority, linked art without an image connection, image-error fallback, original unlinked and unintroduced NPC no-image rules, Art Off with no images or figure triggers, cross-line place painting reuse and lightbox focus, and admin-secret-only <img> loading.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors. CP7 checks verified the shared Art generation foundation, owner link controls, art source priority, linked art without an image connection, image-error fallback, original unlinked and unintroduced NPC no-image rules, Art Off with no images or figure triggers, cross-line place painting reuse and lightbox focus, large floated speaker faces at phone and 200% zoom, and admin-secret-only <img> loading. CP8 checks used the deterministic image-gateway fake for exact prompt preview/review, linked and original portrait painting, place generation and measured grades, exact-place manual reuse, old-art retention on preview/provider failure, no automatic paid retry, no generation on re-entry, and neutral canvas-failure colours.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,
@@ -1756,6 +1759,7 @@ export async function runResponsiveStep(ctx) {
     cp4: { linesBookmarks: cp4LinesBookmarks },
     cp6: cp6Proof,
     cp7: cp7Proof,
+    cp8: cp8Proof,
     screenshotChecks,
     inShellCaptures: bandProof.captures,
     screenshots,

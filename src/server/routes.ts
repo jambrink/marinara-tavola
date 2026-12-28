@@ -1,5 +1,6 @@
 import { BACKUP_MAX_BYTES } from "../core/backup.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
+import { ART_COMMIT_BODY_MAX_BYTES } from "./art-image.ts";
 import type { CapabilityWebRoute, CapabilityWebRouteContext } from "./host-types.ts";
 import type { RouteResult, TavolaService } from "./service.ts";
 
@@ -152,6 +153,36 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
       method: "GET",
       path: "/campaigns/:id/art",
       handler: wrap((context) => service.handleGetCampaignArt(context.params.id, context.query)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/art/jobs",
+      handler: wrap((context) => service.handleReserveArtJob(context.params.id, context.body)),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/art/jobs/:jobId/heartbeat",
+      handler: wrap((context) =>
+        service.handleHeartbeatArtJob(context.params.id, context.params.jobId, context.body),
+      ),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/art/jobs/:jobId/commit",
+      bodyLimit: ART_COMMIT_BODY_MAX_BYTES,
+      handler: wrap((context) =>
+        service.handleCommitArtJob(context.params.id, context.params.jobId, context.body),
+      ),
+    },
+    {
+      method: "POST",
+      path: "/campaigns/:id/art/assignments",
+      handler: wrap((context) => service.handleAssignCampaignArt(context.params.id, context.body)),
+    },
+    {
+      method: "GET",
+      path: "/campaigns/:id/art/pool",
+      handler: wrap((context) => service.handleGetCampaignArtPool(context.params.id, context.query)),
     },
     {
       method: "GET",

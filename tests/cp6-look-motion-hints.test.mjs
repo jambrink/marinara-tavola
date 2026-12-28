@@ -861,7 +861,7 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.equal(readerSource.includes("?fresh"), false);
   assert.equal(readerSource.includes("resetHintsBtn"), false);
   assert.ok(readerSource.includes("useReducedMotion(lookPrefs.motion)"));
-  assert.ok(readerSource.includes("overlayOpen: drawerOpen || lightboxOpen || returnCardOpen"));
+  assert.ok(readerSource.includes("overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen"));
   // Staged instant hints: staged instant suppresses hint claiming/display and scene count.
   assert.ok(readerSource.includes("!isHeadInstantStaged &&\n        liveActionReady"));
   assert.ok(readerSource.includes("entry.id !== latestInstantHeadTurnId"));
@@ -894,7 +894,7 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   // Chapter count hints: chapter count from distinct chapter pages only, never cursor +1.
   assert.ok(readerSource.includes("chapterCount: chapterCountForHints"));
   assert.equal(readerSource.includes("hasOlderUnloaded ? 1 : 0"), false);
-  assert.ok(readerSource.includes("!drawerOpen && !lightboxOpen && !focusInsideRoot"));
+  assert.ok(readerSource.includes("!drawerOpen && !lightboxOpen && !paintOpen && !focusInsideRoot"));
   assert.ok(readerSource.includes("canReceiveFocus(focusTarget)"));
 
   // Staged instant reveal: reduced motion finishes immediately before timer branch, and the
@@ -911,7 +911,7 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   );
   const revealEffectStart = readerSource.indexOf("const targetId = pendingInstantRevealRef.current;");
   const revealEffectEnd = readerSource.indexOf(
-    "}, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen]);",
+    "}, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen]);",
     revealEffectStart,
   );
   assert.ok(revealEffectStart >= 0 && revealEffectEnd > revealEffectStart);

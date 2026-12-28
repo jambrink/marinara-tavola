@@ -29,8 +29,8 @@ import {
 // - Honest request/fallback cost copy and linked-art/no-image rules.
 // - Real player and NPC owner link controls backed by documented
 //   resources.listCharactersPage and listPersonas through GET /api/tavola/art/owners.
-// This foundation only saves settings and links: it offers no painting action
-// and makes no paid or model image call.
+// These fields only save settings and links. Painting itself is a separate,
+// deliberate Play action; changing these fields makes no image request.
 
 const OWNER_PAGE_LIMIT = 100;
 
@@ -315,7 +315,7 @@ export function ArtFoundationFields({
 
       <p className="tavola-muted" data-testid={`${testIdPrefix}-cost-copy`}>
         Cost per painting: {ART_REQUEST_COST_COPY}. Leaving or reloading cannot cancel a request already sent.
-        On-demand painting is not offered in this build; linked art shows now.
+        Paint original or linked portraits and people-free place art from Play when you choose.
       </p>
       <p className="tavola-muted" data-testid={`${testIdPrefix}-no-art-copy`}>
         People without linked or painted art show their names with no portrait and never initials.

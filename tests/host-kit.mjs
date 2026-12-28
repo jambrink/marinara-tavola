@@ -25,8 +25,8 @@ export function fixedUuidSequence(prefix = "00000000-0000-4000-8000-") {
 }
 
 export async function createHost(t, connectionDefinitions = { "conn-1": {} }, options = {}) {
-  const documents = createFakeDocuments();
-  const models = createFakeLanguageModels(connectionDefinitions);
+  const documents = options.documents ?? createFakeDocuments();
+  const models = options.models ?? createFakeLanguageModels(connectionDefinitions);
   const logger = createFakeLogger();
   const files = options.files ?? createFakeFiles();
   const service = createTavolaService(
@@ -37,6 +37,7 @@ export async function createHost(t, connectionDefinitions = { "conn-1": {} }, op
       files,
       ...(options.resources !== undefined ? { resources: options.resources } : {}),
       ...(options.sprites !== undefined ? { sprites: options.sprites } : {}),
+      ...(options.media !== undefined ? { media: options.media } : {}),
     },
     options,
   );

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { SpeakerFace } from "../art/portrait.tsx";
+import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/speaker-face.ts";
 import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
 import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
 import {
@@ -291,21 +292,28 @@ export interface StoryProseSpeakerLabels {
   onCorrect: (q: number, speaker: string) => void;
 }
 
-// Story prose with optional quiet inline speaker labels and optional
+function firstSpeakerFaceQ(
+  pieces: readonly { labelAfterQ: number | null }[],
+  resolutions: Readonly<Record<number, SpeakerFaceResolution>> | null,
+): number | null {
+  const labelledQs = pieces.flatMap((piece) => (piece.labelAfterQ === null ? [] : [piece.labelAfterQ]));
+  return speakerFaceQForParagraph(labelledQs, resolutions);
+}
+
+// Story prose with optional quiet inline speaker labels and optional large
 // decorative speaker faces. With no labels and no faces the DOM is byte-for-byte
 // the unlabelled structure. With labels, the prose text and italics stay
-// identical and only label, optional face, and correction elements are added
-// immediately after each labelled quote's closing quote, inside the same
-// paragraph. Labels never split beats or use cards or identifying colors, faces
-// are aria-hidden and render only for supplied candidate URLs, and the
-// code-owned Say echo above this component stays untouched.
+// identical. Labels and correction elements stay immediately after the quote;
+// a known speaker's face floats at the paragraph edge as in r20 instead of
+// becoming an inline circle. A face appears only when every labelled quote in
+// that paragraph has the same known speaker.
 export function StoryProse({
   prose,
   testId,
   speakerLabels,
   colorQuotes = false,
   staticLabels = null,
-  speakerFaceUrls = null,
+  speakerFaceResolutions = null,
   afterParagraph,
 }: {
   prose: string;
@@ -313,7 +321,7 @@ export function StoryProse({
   speakerLabels?: StoryProseSpeakerLabels | null;
   colorQuotes?: boolean;
   staticLabels?: readonly { q: number; label: string }[] | null;
-  speakerFaceUrls?: Readonly<Record<number, readonly string[]>> | null;
+  speakerFaceResolutions?: Readonly<Record<number, SpeakerFaceResolution>> | null;
   afterParagraph?: ((index: number) => ReactNode) | undefined;
 }) {
   const [openQ, setOpenQ] = useState<number | null>(null);
@@ -377,8 +385,9 @@ export function StoryProse({
     const staticByQ = new Map((staticRows ?? []).map((row) => [row.q, row.label]));
     return (
       <div className="tavola-story" data-testid={testId}>
-        {segmented.map((pieces, index) => (
-          <Fragment key={index}>
+        {segmented.map((pieces, index) => {
+          const faceQ = firstSpeakerFaceQ(pieces, speakerFaceResolutions);
+          const paragraph = (
             <p>
               {pieces.map((piece, pieceIndex) => (
                 <Fragment key={pieceIndex}>
@@ -390,18 +399,27 @@ export function StoryProse({
                   {piece.labelAfterQ !== null && staticByQ.has(piece.labelAfterQ) ? (
                     <>
                       {" "}
-                      {speakerFaceUrls ? (
-                        <SpeakerFace urls={speakerFaceUrls[piece.labelAfterQ]} q={piece.labelAfterQ} />
-                      ) : null}
                       <span className="tavola-speaker-static">{staticByQ.get(piece.labelAfterQ)}</span>
                     </>
                   ) : null}
                 </Fragment>
               ))}
             </p>
-            {afterParagraph ? afterParagraph(index) : null}
-          </Fragment>
-        ))}
+          );
+          return (
+            <Fragment key={index}>
+              {faceQ !== null ? (
+                <div className="voice">
+                  <SpeakerFace urls={speakerFaceResolutions?.[faceQ]?.urls} q={faceQ} />
+                  {paragraph}
+                </div>
+              ) : (
+                paragraph
+              )}
+              {afterParagraph ? afterParagraph(index) : null}
+            </Fragment>
+          );
+        })}
       </div>
     );
   }
@@ -418,7 +436,6 @@ export function StoryProse({
     return (
       <span className="tavola-speaker-label-wrap">
         {" "}
-        {speakerFaceUrls ? <SpeakerFace urls={speakerFaceUrls[q]} q={q} /> : null}
         <button
           type="button"
           className="tavola-speaker-label"
@@ -480,8 +497,9 @@ export function StoryProse({
     : paragraphs.map((paragraph) => paragraph.pieces.map((piece) => ({ ...piece, quoted: false })));
   return (
     <div className="tavola-story" data-testid={testId}>
-      {interactiveLists.map((pieces, index) => (
-        <Fragment key={index}>
+      {interactiveLists.map((pieces, index) => {
+        const faceQ = firstSpeakerFaceQ(pieces, speakerFaceResolutions);
+        const paragraph = (
           <p>
             {pieces.map((piece, pieceIndex) => (
               <Fragment key={pieceIndex}>
@@ -494,9 +512,21 @@ export function StoryProse({
               </Fragment>
             ))}
           </p>
-          {afterParagraph ? afterParagraph(index) : null}
-        </Fragment>
-      ))}
+        );
+        return (
+          <Fragment key={index}>
+            {faceQ !== null ? (
+              <div className="voice">
+                <SpeakerFace urls={speakerFaceResolutions?.[faceQ]?.urls} q={faceQ} />
+                {paragraph}
+              </div>
+            ) : (
+              paragraph
+            )}
+            {afterParagraph ? afterParagraph(index) : null}
+          </Fragment>
+        );
+      })}
     </div>
   );
 }

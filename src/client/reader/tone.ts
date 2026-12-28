@@ -37,6 +37,7 @@ interface ModeSpec {
     lift: Record<TimePart, number>;
     cf: Record<TimePart, number>;
     alpha: [number, number];
+    paintBoost: number;
   };
   well: number;
   ink: number;
@@ -61,6 +62,7 @@ const MODE: Record<ResolvedTheme, ModeSpec> = {
       lift: { morning: 0.19, afternoon: 0.205, evening: 0.185, night: 0.15 },
       cf: { morning: 0.95, afternoon: 1.1, evening: 1.15, night: 0.7 },
       alpha: [0.5, 0.32],
+      paintBoost: 1.42,
     },
     well: 0.045,
     ink: 0.945,
@@ -83,6 +85,7 @@ const MODE: Record<ResolvedTheme, ModeSpec> = {
       lift: { morning: 0.01, afternoon: 0.016, evening: 0.008, night: 0.005 },
       cf: { morning: 0.95, afternoon: 1.1, evening: 1.15, night: 0.65 },
       alpha: [0.3, 0.19],
+      paintBoost: 1.35,
     },
     well: -0.05,
     ink: 0.235,
@@ -140,8 +143,29 @@ const HUES: Record<ResolvedTheme, readonly HueSpec[]> = {
   ],
 };
 
-// Neutral paint-off grade: the r20 fallback when no painting is present.
-const NEUTRAL_GRADE = { H: 40, C: 0.01 };
+// Neutral paint-off grade: the r20 fallback when no painting is present or its
+// canvas measurement is pending/failed.
+const NEUTRAL_GRADE = { H: 40, C: 0.01, peak: 0.075, mean: 0.04 };
+
+export interface PaintingToneGrade {
+  hue: number;
+  chroma: number;
+  peakLuminance: number;
+  peakRgb: readonly [number, number, number];
+  lightPeakLuminance: number;
+  meanLuminance: number;
+}
+
+export type PaintToneStrength = "off" | "sharp" | "light" | "medium" | "heavy";
+
+export interface PaintingToneLayer {
+  opacity: number;
+  brightness: number;
+  saturation: number;
+  blurPx: number;
+  bed: string;
+  blend: "normal" | "lighten";
+}
 
 function clamp(v: number, a: number, b: number): number {
   return Math.min(b, Math.max(a, v));
@@ -258,17 +282,49 @@ export interface DerivedTone {
   hour: TimePart;
   vars: Record<string, string>;
   audit: ToneAudit;
+  paintingLayer: PaintingToneLayer | null;
 }
 
-// Derives the neutral paint-off palette for one WorldTime part. Every hour in
-// the stored WorldTime union maps directly to its light and two cloud washes.
-export function deriveHourTone(mode: ResolvedTheme, hour: TimePart): DerivedTone {
+function encodedByte(luminance: number): number {
+  return clamp(Math.round(linToSrgb(clamp(luminance, 0, 1)) * 255), 0, 255);
+}
+
+// Derives page, hour-cloud and optional measured-painting colours for one stored
+// WorldTime part. With no valid measured grade, NEUTRAL_GRADE reproduces CP3's
+// paint-off palette and no painting layer is emitted.
+export function deriveHourTone(
+  mode: ResolvedTheme,
+  hour: TimePart,
+  options: { grade?: PaintingToneGrade | null; paint?: PaintToneStrength } = {},
+): DerivedTone {
   const M = MODE[mode];
+  const supplied = options.grade;
+  const validGrade =
+    supplied &&
+    Number.isFinite(supplied.hue) &&
+    Number.isFinite(supplied.chroma) &&
+    Number.isFinite(supplied.peakLuminance) &&
+    Array.isArray(supplied.peakRgb) &&
+    supplied.peakRgb.length === 3 &&
+    supplied.peakRgb.every((channel) => Number.isFinite(channel)) &&
+    Number.isFinite(supplied.lightPeakLuminance) &&
+    Number.isFinite(supplied.meanLuminance)
+      ? supplied
+      : null;
+  const gradeH = validGrade?.hue ?? NEUTRAL_GRADE.H;
+  const gradeC = validGrade ? clamp(validGrade.chroma, 0, 1) : NEUTRAL_GRADE.C;
+  const peak = validGrade ? clamp(validGrade.peakLuminance, 0, 1) : NEUTRAL_GRADE.peak;
+  const lightPeak = validGrade ? clamp(validGrade.lightPeakLuminance, 0, 1) : NEUTRAL_GRADE.peak;
+  const peakRgb: RGB = validGrade
+    ? [
+        clamp(validGrade.peakRgb[0], 0, 255),
+        clamp(validGrade.peakRgb[1], 0, 255),
+        clamp(validGrade.peakRgb[2], 0, 255),
+      ]
+    : [0, 0, 0];
+  const paint = options.paint ?? "off";
   const [tiltH, tiltM] = M.tilt[hour];
-  const art = polar(
-    M.cap[hour] * Math.pow(Math.min(1, NEUTRAL_GRADE.C / 0.045), 0.9),
-    NEUTRAL_GRADE.H + M.lean[hour],
-  );
+  const art = polar(M.cap[hour] * Math.pow(Math.min(1, gradeC / 0.045), 0.9), gradeH + M.lean[hour]);
   const tint = polar(tiltM, tiltH);
   const sL = M.L[hour];
   const sa = art[0] + tint[0];
@@ -277,17 +333,59 @@ export function deriveHourTone(mode: ResolvedTheme, hour: TimePart): DerivedTone
   const well = toRgb(clamp(sL + M.well, 0.03, 0.99), sa, sb);
   const raised = toRgb(clamp(sL + M.well * 1.7, 0.03, 0.99), sa, sb);
   const pageHue = hueOf(sa, sb);
-  const boost = 1;
-  const [aa, ab] = polar(NEUTRAL_GRADE.C * M.cloud.art, NEUTRAL_GRADE.H);
+
+  let paintingLayer: PaintingToneLayer | null = null;
+  let paintingGround: RGB | null = null;
+  if (validGrade && paint !== "off") {
+    const blurPx = paint === "light" ? 8 : paint === "medium" ? 32 : paint === "heavy" ? 90 : 0;
+    if (mode === "dark") {
+      const opacity = paint === "heavy" ? 0.3 : paint === "medium" ? 0.36 : 0.38;
+      const target = paint === "heavy" ? 108 : 96;
+      // Every dark strength accounts for the true brightest pixel. A mean-based
+      // heavy exposure would let a small lantern or moon highlight escape the
+      // contrast solver even though the player sees it through the layer.
+      const brightness = Math.min(1, target / Math.max(1, encodedByte(peak)));
+      paintingLayer = {
+        opacity,
+        brightness,
+        saturation: 1.04,
+        blurPx,
+        bed: "transparent",
+        blend: "normal",
+      };
+      const highlight = peakRgb.map((channel) => Math.round(clamp(channel * brightness, 0, 255))) as RGB;
+      paintingGround = overRgb(highlight, surface, opacity);
+    } else {
+      const opacity = paint === "heavy" ? 0.28 : paint === "medium" ? 0.32 : 0.34;
+      // Light mode needs an opaque, light painting bed. A mid-grey bed would
+      // leave no single text colour that clears both the bare page and painting.
+      const bed = mixRgb(surface, [255, 255, 255], 0.7);
+      paintingLayer = {
+        opacity,
+        brightness: clamp(236 / Math.max(1, encodedByte(lightPeak)), 1, 4),
+        saturation: 1.22,
+        blurPx,
+        bed: hex(bed),
+        blend: "lighten",
+      };
+      paintingGround = bed;
+    }
+  }
+
+  const boost = paintingLayer ? M.cloud.paintBoost : 1;
+  const [aa, ab] = polar(gradeC * M.cloud.art, gradeH);
   const [ha, hb] = polar(M.cloud.hour * M.cloud.cf[hour] * boost, M.cloud.hue[hour]);
   const wash = toRgb(clamp(sL + M.cloud.lift[hour], 0.03, 0.995), aa + ha, ab + hb);
-  // Bare page, both cloud peaks, and panel ground (drawers and the dock sit on it).
+  // Bare page, both cloud peaks, panel ground, and measured painting grounds.
   const grounds: RGB[] = [
     surface,
     overRgb(wash, surface, M.cloud.alpha[0]),
     overRgb(wash, surface, M.cloud.alpha[1]),
     well,
   ];
+  if (paintingGround) {
+    grounds.push(paintingGround, overRgb(wash, paintingGround, M.cloud.alpha[0]));
+  }
   const far = grounds.reduce((a, b) =>
     mode === "dark"
       ? relativeLuminance(b) > relativeLuminance(a)
@@ -352,5 +450,5 @@ export function deriveHourTone(mode: ResolvedTheme, hour: TimePart): DerivedTone
     accent: minAcross(accent),
     voices: Math.min(...hues.map(minAcross)),
   };
-  return { mode, hour, vars, audit };
+  return { mode, hour, vars, audit, paintingLayer };
 }

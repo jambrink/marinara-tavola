@@ -1,0 +1,842 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import {
+  COMPATIBLE_IMAGE_ENGINE_MESSAGE,
+  buildTavolaPortraitPrompt,
+  buildTavolaScenePrompt,
+  firstPublicScenePassage,
+  portraitEngineRequest,
+  sceneEngineRequest,
+  TAVOLA_SCENE_NEGATIVE_PROMPT,
+} from "../src/core/art-generation.ts";
+import {
+  backgroundHeartbeatFailureMessage,
+  commitFailureCanRetry,
+  commitReservedPaintingWithRecovery,
+  GENERATION_PROMPT_MISMATCH_MESSAGE,
+  decideAfterTavolaPreview,
+  paintCloseDecision,
+  paintingSavedAnnouncement,
+  settleGeneratedPainting,
+  verifyGeneratedImagePrompt,
+} from "../src/client/art/paint-flow.ts";
+import {
+  engineVersionSupportsImageOverrides,
+  generateEngineImage,
+  hasGenerationFallbackHeader,
+  previewEngineImage,
+} from "../src/client/art/engine-image.ts";
+import { placeArtForSafeSceneTurn } from "../src/client/art/turn-art-source.ts";
+import { selectSceneContextTurn } from "../src/client/pure.ts";
+import {
+  cachedPaintingMeasurementCount,
+  clearPaintingMeasurementCacheForTests,
+  measurePaintingOnce,
+  measurePaintingPixels,
+} from "../src/client/art/painting-grade.ts";
+import { contrastRatio, deriveHourTone, hexToRgb } from "../src/client/reader/tone.ts";
+import { sendActViaUi } from "../scripts/platform/browser-proof.mjs";
+
+function sceneJob() {
+  const request = sceneEngineRequest("image-1", {
+    premise: "A flooded river city with stone locks and covered markets.",
+    tone: "hopeful mystery",
+    writingDirections: "Prefer concrete places and restrained detail.",
+    artDirection: "Ink and watercolour, readable silhouettes.",
+    location: "The Lantern Hall",
+    firstPublicScenePassage: "A basalt arch frames the old customs floor.",
+  });
+  return {
+    jobId: "aaaaaaaa-0000-4000-8000-000000000001",
+    assetId: "aaaaaaaa-0000-4000-8000-000000000002",
+    expectedRevision: 3,
+    request,
+    expectedPrompt: request.appearance,
+    heartbeatAfterMs: 30_000,
+    expiresAt: new Date(0).toISOString(),
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+test("Tavola scene and portrait prompts are bounded, complete, neutral-hour, and provider-independent", () => {
+  const job = sceneJob();
+  assert.equal(job.request.name, "tavola-scene");
+  assert.equal(job.request.purpose, "background");
+  assert.equal(job.request.promptOverrides[0].id, "background:tavola-scene");
+  assert.equal(job.request.promptOverrides[0].prompt, job.request.appearance);
+  assert.equal(job.request.promptOverrides[0].negativePrompt, TAVOLA_SCENE_NEGATIVE_PROMPT);
+  assert.ok(job.request.appearance.includes("exactly this place: The Lantern Hall"));
+  assert.ok(job.request.appearance.includes("Depict no people"));
+  assert.ok(job.request.appearance.includes("no words, lettering, logos"));
+  assert.ok(job.request.appearance.includes("Do not choose weather"));
+  assert.ok(job.request.appearance.includes("temporally ambiguous illumination"));
+  assert.ok(job.request.appearance.length < 4000);
+
+  const portrait = buildTavolaPortraitPrompt({
+    personName: "Nerissa",
+    role: "Harbor warden",
+    appearance: "Grey coat and brass lantern.",
+    premise: "A river city.",
+    tone: "mystery",
+    artDirection: "Ink and watercolour.",
+  });
+  assert.ok(portrait.includes("one portrait of Nerissa"));
+  assert.ok(portrait.includes("complete without them"));
+  assert.ok(portrait.includes("likeness is not guaranteed"));
+  const request = portraitEngineRequest(
+    "image-1",
+    {
+      personName: "Nerissa",
+      role: "Harbor warden",
+      appearance: "Grey coat and brass lantern.",
+      premise: "A river city.",
+      tone: "mystery",
+      artDirection: "Ink and watercolour.",
+    },
+    ["one", "two", "three", "four", "five"],
+  );
+  assert.deepEqual(request.referenceImages, ["one", "two", "three", "four"]);
+  assert.equal(request.promptOverrides[0].id, "avatar:tavola-portrait");
+
+  const passage = firstPublicScenePassage(
+    `First fixed arch. ${"x".repeat(900)}\n\nSecond paragraph is omitted.`,
+  );
+  assert.ok([...passage].length <= 700);
+  assert.equal(passage.includes("Second paragraph"), false);
+  const withoutSpeech = firstPublicScenePassage(
+    'Stone arch. "Keep watch," the warden says. “Leave now,” you answer.',
+  );
+  assert.equal(withoutSpeech.includes("Keep watch"), false);
+  assert.equal(withoutSpeech.includes("Leave now"), false);
+  assert.ok(withoutSpeech.includes("Stone arch"));
+  assert.ok(withoutSpeech.includes("the warden says"));
+});
+
+test("free preview checks errors without equality; review shows Tavola's own prompt", async () => {
+  const job = sceneJob();
+  let previews = 0;
+  const gateway = {
+    async preview(request) {
+      previews += 1;
+      assert.equal(request, job.request);
+      return { prompt: "stock Engine preview ignores promptOverrides", negativePrompt: "stock negative" };
+    },
+  };
+  const review = await decideAfterTavolaPreview(job, gateway, true);
+  assert.deepEqual(review, {
+    action: "review",
+    prompt: job.request.appearance,
+    negativePrompt: TAVOLA_SCENE_NEGATIVE_PROMPT,
+  });
+  const automatic = await decideAfterTavolaPreview(job, gateway, false);
+  assert.equal(automatic.action, "generate");
+  assert.equal(previews, 2, "a stock preview mismatch does not block generation");
+  await assert.rejects(
+    decideAfterTavolaPreview(
+      job,
+      {
+        preview: async () => {
+          throw new Error("preview unavailable");
+        },
+      },
+      false,
+    ),
+    /preview unavailable/u,
+  );
+});
+
+test("reported generation prompt must match exactly; absent prompt uses source-based verification", () => {
+  const job = sceneJob();
+  assert.deepEqual(verifyGeneratedImagePrompt(job, job.request.appearance), { ok: true });
+  assert.deepEqual(verifyGeneratedImagePrompt(job, undefined), { ok: true });
+  assert.deepEqual(verifyGeneratedImagePrompt(job, ""), { ok: true });
+  assert.deepEqual(verifyGeneratedImagePrompt(job, ` ${job.request.appearance}`), {
+    ok: false,
+    message: GENERATION_PROMPT_MISMATCH_MESSAGE,
+  });
+  assert.deepEqual(verifyGeneratedImagePrompt(job, "an Engine substitute"), {
+    ok: false,
+    message: GENERATION_PROMPT_MISMATCH_MESSAGE,
+  });
+  assert.ok(GENERATION_PROMPT_MISMATCH_MESSAGE.includes("requested image was charged and discarded"));
+  assert.equal(
+    COMPATIBLE_IMAGE_ENGINE_MESSAGE.includes("charged and discarded"),
+    false,
+    "pre-generation compatibility failures make no charge claim",
+  );
+});
+
+test("portrait reference copy distinguishes review from immediate generation", () => {
+  const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
+  const copy = dialog.replace(/\s+/gu, " ");
+  assert.ok(copy.includes("With prompt review on, the reference count shows before the request."));
+  assert.ok(copy.includes("Otherwise it shows while the request runs."));
+  assert.equal(copy.includes("once the request is reserved, before you request an image"), false);
+});
+
+test("close during review/request/error is explicit and a new Paint target cannot inherit old bytes", () => {
+  assert.equal(paintCloseDecision("review", false), "close");
+  assert.equal(paintCloseDecision("error", false), "close");
+  assert.equal(paintCloseDecision("requesting", false), "confirm-discard");
+  assert.equal(paintCloseDecision("error", true), "confirm-discard");
+  assert.equal(paintCloseDecision("committing", true), "wait-for-commit");
+  assert.equal(paintCloseDecision("saved", true), "close");
+});
+
+test("Art Off keeps the active-request discard dialog visible", () => {
+  const styles = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
+  const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
+  assert.ok(
+    styles.includes(
+      '.play-ui[data-art="off"] .art-lightbox:not(.paint-dialog) { display: none !important; }',
+    ),
+    "Art Off hides the art lightbox but not the Paint dialog",
+  );
+  assert.equal(
+    styles.includes('.play-ui[data-art="off"] .art-lightbox { display: none !important; }'),
+    false,
+  );
+  assert.ok(dialog.includes('className="paint-dialog"'));
+  assert.ok(dialog.includes('data-testid="paint-discard-confirmation"'));
+});
+
+test("CP8 console accounting allows only intentional restart network errors", async () => {
+  const { isExpectedCp8ConsoleError } = await import("../scripts/platform/flows/cp8-art-generation.mjs");
+  const refused = "Failed to load resource: net::ERR_CONNECTION_REFUSED";
+  const conflict = "Failed to load resource: the server responded with a status of 409 (Conflict)";
+  assert.equal(typeof isExpectedCp8ConsoleError, "function");
+  assert.equal(isExpectedCp8ConsoleError(refused, "watched"), false);
+  assert.equal(isExpectedCp8ConsoleError(conflict, "watched"), false);
+  assert.equal(isExpectedCp8ConsoleError(refused, "engine-restart"), true);
+  assert.equal(isExpectedCp8ConsoleError(conflict, "engine-restart"), false);
+  assert.equal(isExpectedCp8ConsoleError(refused, "restart-heartbeat"), true);
+  assert.equal(isExpectedCp8ConsoleError(conflict, "restart-heartbeat"), true);
+  assert.equal(isExpectedCp8ConsoleError("Unexpected script error", "restart-heartbeat"), false);
+});
+
+test("preview and generation fetch bodies both forward positive and negative overrides", async () => {
+  const job = sceneJob();
+  const bodies = [];
+  const fallbackNotice = encodeURIComponent(
+    JSON.stringify({
+      category: "illustrator",
+      connectionId: "fallback-connection",
+      connectionName: "Fallback image connection",
+      model: "fallback-model",
+      failed: {
+        connectionId: "primary-connection",
+        connectionName: "Primary image connection",
+        model: "primary-model",
+        reason: "timeout",
+        status: 504,
+      },
+    }),
+  );
+  assert.equal(hasGenerationFallbackHeader(fallbackNotice), true);
+  assert.equal(hasGenerationFallbackHeader("true"), true, "older simple header values remain valid");
+  assert.equal(hasGenerationFallbackHeader(""), false);
+  assert.equal(hasGenerationFallbackHeader(null), false);
+  const fetchImpl = async (url, init) => {
+    if (url === "/api/health") {
+      return new Response(JSON.stringify({ status: "ok", version: "2.5.4" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    bodies.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith("/preview")) {
+      return new Response(
+        JSON.stringify({
+          items: [{ prompt: "stock preview prompt", negativePrompt: "stock preview negative" }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(
+      JSON.stringify({ image: "data:image/png;base64,AAAA", prompt: job.request.appearance }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json", "X-Marinara-Fallback-Used": fallbackNotice },
+      },
+    );
+  };
+  await previewEngineImage(job.request, { fetchImpl });
+  const generated = await generateEngineImage(job.request, { fetchImpl });
+  assert.equal(generated.usedFallback, true, "encoded JSON fallback response header is preserved");
+  assert.equal(bodies.length, 2);
+  for (const entry of bodies) {
+    assert.deepEqual(entry.body.promptOverrides, [
+      {
+        id: "background:tavola-scene",
+        prompt: job.request.appearance,
+        negativePrompt: TAVOLA_SCENE_NEGATIVE_PROMPT,
+      },
+    ]);
+  }
+  assert.ok(bodies[0].url.endsWith("/preview"));
+  assert.equal(bodies[1].url, "/api/characters/avatar-generation");
+  assert.deepEqual(verifyGeneratedImagePrompt(job, generated.prompt), { ok: true });
+});
+
+test("Horde evidence uses the same encoded fallback-header predicate as the client", () => {
+  const source = readFileSync(new URL("../scripts/platform/cp8-horde-soak.mjs", import.meta.url), "utf8");
+  assert.ok(source.includes('from "../../src/client/art/engine-image.ts"'));
+  assert.ok(source.includes('hasGenerationFallbackHeader(response.headers()["x-marinara-fallback-used"])'));
+  assert.equal(source.includes("/^(?:true|1)$/"), false);
+});
+
+test("Horde evidence records requested, returned, committed, and displayed dimensions", () => {
+  const source = readFileSync(new URL("../scripts/platform/cp8-horde-soak.mjs", import.meta.url), "utf8");
+  for (const pin of [
+    "requestedWidth: request?.width",
+    "returnedWidth: payload?.width",
+    "report.commitEvidence.push",
+    "naturalWidth: img.naturalWidth",
+    "widthAttribute: img.getAttribute",
+    "objectFit: style.objectFit",
+    "objectPosition: style.objectPosition",
+    "imageRendering: style.imageRendering",
+    "domMatchesCommit",
+    "domMatchesCommittedDimensions",
+    "report.dimensionEvidenceComplete",
+  ]) {
+    assert.ok(source.includes(pin), `missing dimension evidence pin: ${pin}`);
+  }
+});
+
+test("unknown and older Engine versions fail closed before generation", async () => {
+  assert.equal(engineVersionSupportsImageOverrides("2.5.4"), true);
+  assert.equal(engineVersionSupportsImageOverrides("2.5.4-beta.1"), false);
+  assert.equal(engineVersionSupportsImageOverrides("2.5.3"), false);
+  assert.equal(engineVersionSupportsImageOverrides("3.0.0"), true);
+  assert.equal(engineVersionSupportsImageOverrides("unknown"), false);
+  assert.equal(engineVersionSupportsImageOverrides(undefined), false);
+  let generationCalls = 0;
+  const fetchImpl = async (url) => {
+    if (url === "/api/health") {
+      return new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    generationCalls += 1;
+    return new Response(JSON.stringify({ image: "data:image/png;base64,AAAA" }), { status: 200 });
+  };
+  await assert.rejects(generateEngineImage(sceneJob().request, { fetchImpl }), /compatible Engine/u);
+  assert.equal(generationCalls, 0);
+});
+
+test("safe ambient place art selects old context for staged reveal and unread return", () => {
+  const oldPlace = { assetId: "old-place", url: "/old", width: 10, height: 10 };
+  const newPlace = { assetId: "new-place", url: "/new", width: 10, height: 10 };
+  const views = {
+    old: { turnId: "old", placeKey: "old", place: oldPlace, portraits: {} },
+    new: { turnId: "new", placeKey: "new", place: newPlace, portraits: {} },
+  };
+  const oldTurn = { id: "old", storyPoint: 1 };
+  const newTurn = { id: "new", storyPoint: 2 };
+  const staged = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: true,
+    instantPreStagedTurn: oldTurn,
+    latestLiveTurnHidden: false,
+    preferredTurn: newTurn,
+    lastReadTurn: oldTurn,
+  });
+  const unread = selectSceneContextTurn({
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestLiveTurnHidden: true,
+    preferredTurn: newTurn,
+    lastReadTurn: oldTurn,
+  });
+  assert.equal(placeArtForSafeSceneTurn(views, staged), oldPlace, "staged reveal keeps pre-staged art");
+  assert.equal(placeArtForSafeSceneTurn(views, unread), oldPlace, "unread return keeps last-read art");
+  assert.equal(placeArtForSafeSceneTurn(views, newTurn), newPlace, "revealed/read context can advance");
+  assert.equal(placeArtForSafeSceneTurn(views, null), null);
+});
+
+test("invalid image commits have no retry while CAS and transient saves keep same-image recovery", () => {
+  assert.equal(
+    commitFailureCanRetry({ mapped: { kind: "validation", message: "Only PNG, JPEG, or WebP" } }),
+    false,
+  );
+  assert.equal(
+    commitFailureCanRetry({ mapped: { kind: "conflict", message: "The painting target changed." } }),
+    false,
+  );
+  assert.equal(
+    commitFailureCanRetry({ mapped: { kind: "conflict", message: "The campaign changed." } }),
+    true,
+  );
+  assert.equal(commitFailureCanRetry({ mapped: { kind: "server", message: "Write failed." } }), true);
+  assert.equal(paintingSavedAnnouncement(false), "Painting saved.");
+  assert.equal(paintingSavedAnnouncement(true), "Painting saved using the fallback connection.");
+});
+
+test("background heartbeat rejection during generation holds bytes for explicit same-job recovery", async () => {
+  const job = sceneJob();
+  const generation = deferred();
+  const heartbeat = deferred();
+  let backgroundFailed = false;
+  let retained = null;
+  let commitCalls = 0;
+  let refreshCalls = 0;
+  const running = settleGeneratedPainting(generation.promise, {
+    isCurrent: () => true,
+    verify: () => ({ ok: true }),
+    retain: (generated) => {
+      retained = generated;
+    },
+    backgroundHeartbeatFailed: () => backgroundFailed,
+    commit: async () => {
+      commitCalls += 1;
+      return { assetId: "unexpected" };
+    },
+    onCommitted: async () => {
+      refreshCalls += 1;
+    },
+  });
+  const observedHeartbeat = heartbeat.promise.catch(() => {
+    backgroundFailed = true;
+  });
+  heartbeat.reject(new Error("HTTP 409"));
+  await observedHeartbeat;
+  generation.resolve({ image: "data:image/png;base64,AAAA", usedFallback: true });
+  const outcome = await running;
+  assert.equal(outcome.status, "held");
+  assert.ok(retained, "valid returned bytes are retained before the background-failure check");
+  assert.equal(retained.image, "data:image/png;base64,AAAA");
+  assert.equal(retained.usedFallback, true);
+  assert.equal(commitCalls, 0, "late generation does not auto-commit after heartbeat failure");
+  assert.equal(refreshCalls, 0);
+
+  const revisions = [];
+  const recovered = await commitReservedPaintingWithRecovery(job, retained.image, {
+    isCurrent: () => true,
+    commit: async (revision) => {
+      revisions.push(revision);
+      return { assetId: "asset-1" };
+    },
+    refresh: async () => {
+      refreshCalls += 1;
+      return null;
+    },
+  });
+  assert.equal(recovered.assetId, "asset-1");
+  assert.deepEqual(revisions, [job.expectedRevision], "explicit recovery uses the same job and bytes");
+  assert.equal(refreshCalls, 0);
+  const message = backgroundHeartbeatFailureMessage("requesting", false);
+  assert.ok(message.includes("image request is running"));
+  assert.equal(message.includes("No new image was requested"), false);
+});
+
+test("background heartbeat rejection during a started commit still settles and refreshes success", async () => {
+  const commit = deferred();
+  const commitStarted = deferred();
+  const heartbeat = deferred();
+  let backgroundFailed = false;
+  const retained = [];
+  const refreshed = [];
+  const running = settleGeneratedPainting(Promise.resolve({ image: "data:image/png;base64,BBBB" }), {
+    isCurrent: () => true,
+    verify: () => ({ ok: true }),
+    retain: (generated) => retained.push(generated),
+    backgroundHeartbeatFailed: () => backgroundFailed,
+    commit: () => {
+      commitStarted.resolve();
+      return commit.promise;
+    },
+    onCommitted: async (result) => {
+      refreshed.push(result.assetId);
+    },
+  });
+  await commitStarted.promise;
+  const observedHeartbeat = heartbeat.promise.catch(() => {
+    backgroundFailed = true;
+  });
+  heartbeat.reject(new Error("HTTP 409"));
+  await observedHeartbeat;
+  commit.resolve({ assetId: "asset-2" });
+  const outcome = await running;
+  assert.equal(outcome.status, "committed");
+  assert.equal(retained.length, 1);
+  assert.deepEqual(refreshed, ["asset-2"], "success still reaches the refresh callback");
+  const message = backgroundHeartbeatFailureMessage("committing", true);
+  assert.ok(message.includes("current commit can finish"));
+  assert.equal(message.includes("No new image was requested"), false);
+});
+
+test("background heartbeat rejection during CAS retry preserves bytes and the success refresh", async () => {
+  const job = sceneJob();
+  const firstCommit = deferred();
+  const refresh = deferred();
+  const retryCommit = deferred();
+  const firstStarted = deferred();
+  const refreshStarted = deferred();
+  const retryStarted = deferred();
+  const heartbeat = deferred();
+  let backgroundFailed = false;
+  let refreshCalls = 0;
+  const commits = [];
+  const refreshed = [];
+  const running = settleGeneratedPainting(Promise.resolve({ image: "same-image-bytes" }), {
+    isCurrent: () => true,
+    verify: () => ({ ok: true }),
+    retain: () => undefined,
+    backgroundHeartbeatFailed: () => backgroundFailed,
+    commit: (image) =>
+      commitReservedPaintingWithRecovery(job, image, {
+        isCurrent: () => true,
+        commit: (revision) => {
+          commits.push({ image, revision });
+          if (commits.length === 1) {
+            firstStarted.resolve();
+            return firstCommit.promise;
+          }
+          retryStarted.resolve();
+          return retryCommit.promise;
+        },
+        refresh: () => {
+          refreshCalls += 1;
+          refreshStarted.resolve();
+          return refresh.promise;
+        },
+      }),
+    onCommitted: async (result) => {
+      refreshed.push(result.assetId);
+    },
+  });
+  await firstStarted.promise;
+  firstCommit.reject({
+    mapped: { kind: "conflict", message: "The campaign changed.", currentRevision: 7 },
+  });
+  await refreshStarted.promise;
+  refresh.resolve(7);
+  await retryStarted.promise;
+  const observedHeartbeat = heartbeat.promise.catch(() => {
+    backgroundFailed = true;
+  });
+  heartbeat.reject(new Error("HTTP 409"));
+  await observedHeartbeat;
+  retryCommit.resolve({ assetId: "asset-cas" });
+  const outcome = await running;
+  assert.equal(outcome.status, "committed");
+  assert.equal(refreshCalls, 1);
+  assert.deepEqual(commits, [
+    { image: "same-image-bytes", revision: job.expectedRevision },
+    { image: "same-image-bytes", revision: 7 },
+  ]);
+  assert.deepEqual(refreshed, ["asset-cas"]);
+});
+
+test("pixel measurement covers black/white/chroma extremes and transparent failure", () => {
+  const black = measurePaintingPixels(new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255]));
+  assert.equal(black.peakLuminance, 0);
+  assert.deepEqual(black.peakRgb, [0, 0, 0]);
+  assert.equal(black.lightPeakLuminance, 0);
+  assert.equal(black.meanLuminance, 0);
+  assert.ok(black.chroma < 0.001);
+  const white = measurePaintingPixels(new Uint8ClampedArray([255, 255, 255, 255, 255, 255, 255, 255]));
+  assert.equal(white.peakLuminance, 1);
+  assert.deepEqual(white.peakRgb, [255, 255, 255]);
+  assert.equal(white.lightPeakLuminance, 1);
+  assert.equal(white.meanLuminance, 1);
+  assert.ok(white.chroma < 0.001);
+  const red = measurePaintingPixels(new Uint8ClampedArray([255, 0, 0, 255]));
+  assert.deepEqual(red.peakRgb, [255, 0, 0]);
+  assert.ok(red.chroma > 0.1);
+  assert.ok(red.hue > 20 && red.hue < 40);
+  assert.equal(measurePaintingPixels(new Uint8ClampedArray([0, 0, 0, 0])), null);
+  assert.equal(measurePaintingPixels(new Uint8ClampedArray([1, 2, 3])), null);
+});
+
+test("true maximum highlights keep every text color readable on the actual dark painting ground", () => {
+  const bimodalPixels = new Uint8ClampedArray(21 * 4);
+  bimodalPixels.fill(0);
+  for (let index = 0; index < 21; index += 1) bimodalPixels[index * 4 + 3] = 255;
+  bimodalPixels.set([255, 255, 255, 255], 20 * 4);
+  const bimodal = measurePaintingPixels(bimodalPixels);
+  assert.equal(bimodal.peakLuminance, 1, "one bright pixel in 21 is the true maximum");
+  assert.deepEqual(bimodal.peakRgb, [255, 255, 255]);
+  assert.equal(bimodal.lightPeakLuminance, 0, "Light mode keeps the legacy 95th-percentile value");
+  assert.ok(bimodal.meanLuminance > 0.04 && bimodal.meanLuminance < 0.05);
+  const legacyLight = deriveHourTone("light", "night", { grade: bimodal, paint: "sharp" });
+  assert.equal(
+    legacyLight.paintingLayer.brightness,
+    4,
+    "Light brightness stays at the legacy value instead of using the true peak",
+  );
+
+  const smallHighlights = [
+    ["lantern", [255, 196, 128]],
+    ["window", [156, 208, 255]],
+    ["moon", [242, 242, 238]],
+  ].map(([name, highlight]) => {
+    const pixels = new Uint8ClampedArray(48 * 48 * 4);
+    for (let index = 0; index < 48 * 48; index += 1) pixels.set([16, 18, 22, 255], index * 4);
+    for (let index = 0; index < 9; index += 1) {
+      pixels.set([...highlight, 255], (1000 + index) * 4);
+    }
+    const grade = measurePaintingPixels(pixels);
+    assert.deepEqual(grade.peakRgb, highlight, `${name} highlight RGB survives measurement`);
+    assert.ok(grade.lightPeakLuminance < grade.peakLuminance, `${name} keeps distinct Light exposure`);
+    return grade;
+  });
+  const grades = [
+    measurePaintingPixels(new Uint8ClampedArray([0, 0, 0, 255])),
+    measurePaintingPixels(new Uint8ClampedArray([255, 255, 255, 255])),
+    measurePaintingPixels(new Uint8ClampedArray([255, 0, 200, 255])),
+    bimodal,
+    ...smallHighlights,
+  ];
+  const textRules = [
+    ["--ink", 7],
+    ["--prose", 7],
+    ["--muted", 5],
+    ["--faint", 4.5],
+    ["--amber", 4.6],
+    ["--amber-bright", 4.6],
+    ["--say", 4.6],
+    ["--spk1", 5.3],
+    ["--spk2", 5.3],
+    ["--spk3", 5.3],
+    ["--speech", 5.3],
+    ["--spk4", 5.3],
+    ["--sage", 5.3],
+    ["--miss", 5.3],
+  ];
+  for (const mode of ["dark", "light"]) {
+    for (const hour of ["morning", "afternoon", "evening", "night"]) {
+      const neutral = deriveHourTone(mode, hour);
+      assert.equal(neutral.paintingLayer, null);
+      assert.ok(neutral.audit.ink >= 7);
+      for (const grade of grades) {
+        for (const paint of ["off", "sharp", "light", "medium", "heavy"]) {
+          const tone = deriveHourTone(mode, hour, { grade, paint });
+          assert.equal(tone.mode, mode);
+          assert.equal(tone.hour, hour);
+          assert.ok(tone.audit.ink >= 7, `${mode} ${hour} ${paint} ink ${tone.audit.ink}`);
+          assert.ok(tone.audit.soft >= 5);
+          assert.ok(tone.audit.faint >= 4.5);
+          assert.ok(tone.audit.accent >= 4.6);
+          assert.ok(tone.audit.voices >= 5.3);
+          if (paint === "off") {
+            assert.equal(tone.paintingLayer, null);
+            continue;
+          }
+          assert.ok(tone.paintingLayer.opacity > 0 && tone.paintingLayer.opacity <= 0.38);
+          assert.ok(Number.isFinite(tone.paintingLayer.brightness));
+          assert.ok(tone.paintingLayer.blurPx >= 0);
+          if (mode !== "dark") continue;
+
+          // Independent of the solver's modelled ground: composite the measured
+          // highlight through the actual layer values over the actual page.
+          const page = hexToRgb(tone.vars["--bg"]);
+          const layer = tone.paintingLayer;
+          const ground = grade.peakRgb.map((channel, index) =>
+            Math.round(
+              Math.round(channel * layer.brightness) * layer.opacity + page[index] * (1 - layer.opacity),
+            ),
+          );
+          for (const [variable, floor] of textRules) {
+            const ratio = contrastRatio(hexToRgb(tone.vars[variable]), ground);
+            assert.ok(
+              ratio >= floor,
+              `${hour} ${paint} ${variable} ${ratio.toFixed(3)} < ${floor} on ${ground}; peak ${grade.peakRgb}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const missingPeakRgb = deriveHourTone("dark", "night", {
+    grade: { hue: 40, chroma: 0.1, peakLuminance: 1, meanLuminance: 0.5 },
+    paint: "sharp",
+  });
+  assert.equal(missingPeakRgb.paintingLayer, null, "incomplete grade shapes stay neutral");
+});
+
+test("same-origin measurement caches by asset ID and canvas failure stays neutral", async () => {
+  clearPaintingMeasurementCacheForTests();
+  const previousWindow = globalThis.window;
+  const previousImage = globalThis.Image;
+  const previousDocument = globalThis.document;
+  try {
+    globalThis.window = { location: { href: "https://example.test/play", origin: "https://example.test" } };
+    globalThis.Image = class {
+      set src(value) {
+        this._src = value;
+        this.naturalWidth = 32;
+        this.naturalHeight = 20;
+        queueMicrotask(() => this.onload?.());
+      }
+    };
+    globalThis.document = {
+      createElement(name) {
+        assert.equal(name, "canvas");
+        return { width: 0, height: 0, getContext: () => null };
+      },
+    };
+    const first = measurePaintingOnce("asset-canvas-fail", "/api/tavola/campaigns/c/art/a.png");
+    const second = measurePaintingOnce("asset-canvas-fail", "/api/tavola/campaigns/c/art/a.png");
+    assert.equal(first, second, "same asset ID shares one in-flight measurement");
+    const result = await first;
+    assert.equal(result.grade, null);
+    assert.equal(cachedPaintingMeasurementCount(), 1);
+    const external = await measurePaintingOnce("asset-external", "https://other.invalid/image.png");
+    assert.equal(external.grade, null);
+    assert.equal(cachedPaintingMeasurementCount(), 2);
+  } finally {
+    clearPaintingMeasurementCacheForTests();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousImage === undefined) delete globalThis.Image;
+    else globalThis.Image = previousImage;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test("platform act helper waits for an enabled composer before replacing a retained draft", async () => {
+  const action = { kind: "say", text: "Next explicit action" };
+  const state = { text: "Unsubmitted opening idea", disabledReads: 0, fills: [], checkedKinds: [] };
+  const composerText = {
+    waitFor: async () => undefined,
+    inputValue: async () => state.text,
+    isDisabled: async () => {
+      state.disabledReads += 1;
+      return state.disabledReads === 1;
+    },
+    fill: async (value) => {
+      state.fills.push(value);
+      state.text = value;
+    },
+  };
+  const element = {
+    locator(selector) {
+      if (selector === '[data-testid="turn-page-button"]') return { count: async () => 0 };
+      if (selector === '[data-testid="composer-text"]') return composerText;
+      if (selector === `[data-testid="composer-kind-${action.kind}"]`) {
+        return {
+          check: async () => {
+            state.checkedKinds.push(action.kind);
+          },
+        };
+      }
+      if (selector === '[data-testid="composer-send"]') {
+        return { waitFor: async () => undefined, click: async () => undefined };
+      }
+      throw new Error(`Unexpected selector: ${selector}`);
+    },
+  };
+  const response = {
+    status: () => 202,
+    json: async () => ({ status: "committed" }),
+    request: () => ({ postDataJSON: () => ({ action }) }),
+  };
+  const page = {
+    locator: () => ({ first: () => element }),
+    waitForResponse: async () => response,
+    on: () => undefined,
+    off: () => undefined,
+  };
+
+  const result = await sendActViaUi(page, action);
+  assert.equal(result.status, 202);
+  assert.ok(state.disabledReads >= 2, "helper waits for the composer to become enabled");
+  assert.deepEqual(state.checkedKinds, [action.kind]);
+  assert.deepEqual(state.fills, [action.text], "explicit fill replaces the retained draft");
+});
+
+test("held-request discard disables prompt review after the restart", () => {
+  const source = readFileSync(
+    new URL("../scripts/platform/flows/cp8-art-generation.mjs", import.meta.url),
+    "utf8",
+  );
+  const reviewClose = source.indexOf("results.closeDuringReview =");
+  const restart = source.indexOf("await restartAndReopen(ctx, page, setConsolePhase);", reviewClose);
+  const heldPaint = source.indexOf("await startHeldPaint(page, element);", restart);
+  const reviewReset = source.indexOf("await setReview(page, false);", restart);
+  assert.ok(reviewClose > 0 && restart > reviewClose && heldPaint > restart);
+  assert.ok(
+    reviewReset > restart && reviewReset < heldPaint,
+    "review is disabled after restart and before the held request",
+  );
+});
+
+test("connection preflight reloads campaign detail after direct API changes", () => {
+  const source = readFileSync(
+    new URL("../scripts/platform/flows/cp8-art-generation.mjs", import.meta.url),
+    "utf8",
+  );
+  const cleared = source.indexOf("const cleared = await ctx.api");
+  const beforeNoConnection = source.indexOf("const beforeNoConnection =", cleared);
+  const restored = source.indexOf("const restored = await ctx.api", beforeNoConnection);
+  const beforeStockPreview = source.indexOf("const beforeStockPreview =", restored);
+  const reloadsBetween = (start, end) => {
+    const reload = source.indexOf("await browserProof.reloadTavola(page);", start);
+    if (reload <= start) return false;
+    const reopen = source.indexOf("await openActiveCampaign(page, CAMPAIGN_TITLE);", reload);
+    return reopen > reload && reopen < end;
+  };
+  assert.ok(cleared > 0 && beforeNoConnection > cleared && restored > beforeNoConnection);
+  assert.ok(beforeStockPreview > restored);
+  assert.ok(reloadsBetween(cleared, beforeNoConnection), "clear refreshes the client detail");
+  assert.ok(reloadsBetween(restored, beforeStockPreview), "restore refreshes the client detail");
+});
+
+test("finite-story flow reveals a staged instant Roll before composing the next action", () => {
+  const source = readFileSync(new URL("../scripts/platform/flows/story-end.mjs", import.meta.url), "utf8");
+  const rollGuard = source.indexOf("const stagedRoll = element.locator");
+  const rollClick = source.indexOf("await stagedRoll.click();", rollGuard);
+  const cardGone = source.indexOf('waitFor({ state: "detached", timeout: 10_000 })', rollClick);
+  const nextAct = source.indexOf("const actUi = await browserProof.sendActViaUi", cardGone);
+  assert.ok(rollGuard > 0 && rollClick > rollGuard && cardGone > rollClick && nextAct > cardGone);
+});
+
+test("r20 large floated known-speaker faces replace inline circles and Paint has one explicit generate seam", () => {
+  const shared = readFileSync(new URL("../src/client/views/shared.tsx", import.meta.url), "utf8");
+  assert.ok(shared.includes("firstSpeakerFaceQ"));
+  assert.ok(shared.includes("speakerFaceQForParagraph(labelledQs, resolutions)"));
+  assert.ok(shared.includes('<div className="voice">'));
+  assert.equal(
+    shared.includes("{speakerFaceResolutions ? <SpeakerFace"),
+    false,
+    "no inline face in the label wrapper",
+  );
+  const styles = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
+  assert.ok(styles.includes("float: left; position: relative; width: 112px; height: 140px"));
+  assert.ok(styles.includes("width: 76px; height: 95px"));
+  assert.equal(styles.includes("width: 28px; height: 28px; margin: 0 4px 0 0;"), false);
+  assert.equal(styles.includes("border-radius: 50%; overflow: hidden"), false);
+  assert.ok(styles.includes("position: absolute; inset: 0; opacity: 0; pointer-events: none;"));
+  assert.equal(
+    styles.includes("inset: -120px"),
+    false,
+    "decorative paint stays inside the overflow proof bounds",
+  );
+
+  const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
+  assert.ok(dialog.includes("decideAfterTavolaPreview"));
+  assert.equal((dialog.match(/engineImageGateway\.generate\(/gu) ?? []).length, 1);
+  assert.ok(dialog.includes("settleGeneratedPainting<ArtCommitResult>"));
+  assert.ok(dialog.includes("backgroundHeartbeatFailed: () => backgroundHeartbeatFailureRef.current"));
+  assert.ok(dialog.includes("commitReservedPaintingWithRecovery(reserved, image,"));
+  assert.ok(dialog.includes("Opening or re-entering the dialog reads only the existing place pool"));
+  const foundation = readFileSync(new URL("../src/client/art/art-foundation.tsx", import.meta.url), "utf8");
+  assert.equal(foundation.includes("On-demand painting is not offered"), false);
+});

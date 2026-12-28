@@ -95,6 +95,19 @@ const FLOW_STEPS = [
   },
 ];
 
+function selectedFlowSteps() {
+  const requested = (process.env.TAVOLA_PLATFORM_STEPS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (requested.length === 0) return FLOW_STEPS;
+  const wanted = new Set(requested);
+  const known = new Set(FLOW_STEPS.map((step) => step.id));
+  const unknown = [...wanted].filter((id) => !known.has(id));
+  if (unknown.length > 0) throw new Error(`Unknown platform steps: ${unknown.join(", ")}`);
+  return FLOW_STEPS.filter((step) => wanted.has(step.id));
+}
+
 function summaryMarkdown(results) {
   const lines = ["# Tavola platform proof", "", `Status: ${results.status}.`, "", "## Environment", ""];
   const capabilityApi = results.engine.capabilityApi;
@@ -406,7 +419,7 @@ async function main() {
       envProxy: "NODE_USE_ENV_PROXY=1 with HTTPS_PROXY to the local CONNECT proxy",
     };
 
-    for (const step of FLOW_STEPS) {
+    for (const step of selectedFlowSteps()) {
       ctx.flowResults[step.id] = await runStep(step.id, step.title, step.run);
     }
     currentStep = null;

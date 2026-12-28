@@ -43,6 +43,15 @@ const APP_BANNER_HOST_SELECTOR = 'div.fixed[class*="max-h-[50dvh]"][class*="safe
 // without a Dismiss control is a real blocker and must fail the proof.
 export async function dismissAppBanners(page) {
   await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
+  // The Engine's release dialog sits above app banners. Close it before trying
+  // to click a banner control that it would otherwise intercept.
+  const release = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
+  if ((await release.count()) > 0 && (await release.isVisible().catch(() => false))) {
+    const gotIt = release.getByRole("button", { name: /got it/iu }).first();
+    if ((await gotIt.count()) > 0) await gotIt.click();
+    else await page.keyboard.press("Escape");
+    await release.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+  }
   const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
   let dismissed = 0;
   for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -774,7 +783,18 @@ export async function sendActViaUi(page, action) {
   if ((await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false))) {
     await turnPage.click();
   }
-  await element.locator('[data-testid="composer-text"]').waitFor({ state: "visible", timeout: 15_000 });
+  const composerText = element.locator('[data-testid="composer-text"]');
+  await composerText.waitFor({ state: "visible", timeout: 15_000 });
+  // An active commit locks the composer until any ordinary Say/Do clear is done.
+  // Unsubmitted drafts may intentionally remain after reload or Roll/Back off.
+  // Wait for enabled, then replace the draft only for this explicit test action.
+  const enabledDeadline = Date.now() + 15_000;
+  while (await composerText.isDisabled()) {
+    if (Date.now() >= enabledDeadline) {
+      throw new Error("The composer did not become enabled before composing the next act.");
+    }
+    await delay(100);
+  }
   await element.locator(`[data-testid="composer-kind-${action.kind}"]`).check();
   await element.locator('[data-testid="composer-text"]').fill(action.text);
   const send = element.locator('[data-testid="composer-send"]');
@@ -788,14 +808,49 @@ export async function sendActViaUi(page, action) {
     },
     { timeout: 30_000 },
   );
-  await send.click();
-  const response = await responsePromise;
-  const body = await response.json();
-  const requestBody = response.request().postDataJSON();
-  if (response.status() !== 202) {
-    throw new Error(`UI act start returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
+  let failedRequest = null;
+  const onRequestFailed = (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === "POST" && /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)) {
+      failedRequest = { url: request.url(), failure: request.failure() };
+    }
+  };
+  page.on("requestfailed", onRequestFailed);
+  try {
+    let response;
+    try {
+      // Attach both waits at once. If the click is still pending when the
+      // response wait fails, neither rejection escapes before diagnostics run.
+      [response] = await Promise.all([responsePromise, send.click()]);
+    } catch (error) {
+      const state = await composerState(page).catch(() => null);
+      const reader = await element
+        .evaluate((host) => {
+          const root = host.shadowRoot;
+          return {
+            readerReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+            status: root?.querySelector('.play-ui [role="status"]')?.textContent ?? null,
+            turnPageVisible: Boolean(
+              root?.querySelector('[data-testid="turn-page-button"]')?.getClientRects().length,
+            ),
+          };
+        })
+        .catch(() => null);
+      throw new Error(
+        `Act response wait failed: ${JSON.stringify({ action, state, reader, failedRequest })}`,
+        { cause: error },
+      );
+    }
+    const body = await response.json();
+    const requestBody = response.request().postDataJSON();
+    if (response.status() !== 202) {
+      throw new Error(`UI act start returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
+    }
+    return { status: response.status(), body, requestBody };
+  } finally {
+    page.off("requestfailed", onRequestFailed);
+    responsePromise.catch(() => undefined);
   }
-  return { status: response.status(), body, requestBody };
 }
 
 // Reads the current turn action and Say lines in one shadow-root snapshot.

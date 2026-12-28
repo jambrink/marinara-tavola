@@ -21,6 +21,11 @@ export interface SpeakerFacePortraitSource {
   urls: readonly string[];
 }
 
+export interface SpeakerFaceResolution {
+  personId: string;
+  urls: readonly string[];
+}
+
 // Maps a displayed speaker label to a person id: "You" to "player", a unique
 // known person's display name to their NPC id, and null for Not sure / Not spoken
 // / hidden / unknown / ambiguous labels. Never returns an id from a hidden person.
@@ -44,23 +49,41 @@ export function speakerFacePersonId(
   return person.id;
 }
 
-// Builds quote-index -> candidate URL rows for a StoryProse label render. Returns
-// an empty map when art is off. Omits any quote whose label has no known person or
-// no candidate URLs, so unlabelled or unportrait quotes add no DOM at all.
-export function speakerFaceUrlsByQuote(
+// Builds quote-index -> speaker identity and candidate URL rows for StoryProse.
+// Unknown labels and quotes without candidate URLs are absent. The paragraph
+// guard below uses identity, never URL equality, to prevent wrong-speaker faces.
+export function speakerFaceResolutionsByQuote(
   quotes: readonly { q: number; label: string }[],
   people: readonly SpeakerFacePerson[],
   portraits: Readonly<Record<string, SpeakerFacePortraitSource | undefined>> | undefined,
   artEnabled: boolean,
-): Record<number, string[]> {
-  const out: Record<number, string[]> = {};
+): Record<number, SpeakerFaceResolution> {
+  const out: Record<number, SpeakerFaceResolution> = {};
   if (!artEnabled || !portraits) return out;
   for (const quote of quotes) {
     const personId = speakerFacePersonId(quote.label, people);
     if (!personId) continue;
     const urls = normalizeImageCandidates(portraits[personId]?.urls ?? null, null);
     if (urls.length === 0) continue;
-    if (!Object.prototype.hasOwnProperty.call(out, quote.q)) out[quote.q] = urls;
+    if (!Object.prototype.hasOwnProperty.call(out, quote.q)) out[quote.q] = { personId, urls };
   }
   return out;
+}
+
+// A face is valid only when every labelled quote in one paragraph has the same
+// known speaker and a candidate portrait. Mixed, unknown, and unportrait quotes
+// suppress the face for the whole paragraph.
+export function speakerFaceQForParagraph(
+  labelledQs: readonly number[],
+  resolutions: Readonly<Record<number, SpeakerFaceResolution>> | null,
+): number | null {
+  if (!resolutions || labelledQs.length === 0) return null;
+  const firstQ = labelledQs[0]!;
+  const first = resolutions[firstQ];
+  if (!first || first.urls.length === 0) return null;
+  for (const q of labelledQs) {
+    const candidate = resolutions[q];
+    if (!candidate || candidate.personId !== first.personId || candidate.urls.length === 0) return null;
+  }
+  return firstQ;
 }

@@ -222,6 +222,7 @@ export interface CapabilityResourceHostLike {
 }
 
 export interface CapabilitySpriteDisplayLike {
+  handle?: string;
   url?: string;
   mimeType?: string;
 }
@@ -235,8 +236,20 @@ export type CapabilitySpriteResolutionLike =
 export interface CapabilitySpriteHostLike {
   resolve(
     ownerId: string,
-    request: { kind: "expression" | "full-body"; expression?: string | null },
+    request: { kind: "expression" | "full-body"; expression?: string | null; maxReferences?: number },
   ): Promise<CapabilitySpriteResolutionLike>;
+  read?(
+    ownerId: string,
+    handle: string,
+  ): Promise<{ base64: string; mimeType: string; transparent: boolean } | null>;
+}
+
+/** Capability API 1.867. Read-only Engine media used only for painting references. */
+export interface CapabilityMediaHostLike {
+  stat(url: string): Promise<{ mimeType: string; size: number; lastModified: number } | null>;
+  read(
+    url: string,
+  ): Promise<{ bytes: Uint8Array; mimeType: string; size: number; lastModified: number } | null>;
 }
 
 export interface CapabilityActivationContext {
@@ -257,5 +270,7 @@ export interface CapabilityActivationContext {
     ): Promise<() => void | Promise<void>>;
     /** Capability API 1.866. The package's own folder below the data directory. */
     files: CapabilityPackageFiles;
+    /** Capability API 1.867. Optional Engine media reads for painting references. */
+    media?: CapabilityMediaHostLike;
   };
 }

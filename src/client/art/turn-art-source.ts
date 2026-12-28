@@ -9,6 +9,13 @@ import { artFetchTurnIds } from "./image-candidates.ts";
 // their own Turn ID. Fetched views keyed by art-source ID are aliased back to
 // display IDs for callers that index by display Turn ID.
 
+export function placeArtForSafeSceneTurn(
+  artByTurn: Readonly<Record<string, CampaignArtView | undefined>>,
+  safeSceneTurn: { id: string } | null,
+): CampaignArtView["place"] | null {
+  return safeSceneTurn ? (artByTurn[safeSceneTurn.id]?.place ?? null) : null;
+}
+
 export interface CorrectionArtBinding {
   projectedBaseTurnId: string;
   correctionHeadTurnId: string;
@@ -83,6 +90,13 @@ export function buildTurnArtPlan(
     rows: identities,
     fetchTurnIds: artFetchTurnIds(identities.map((entry) => entry.artSourceTurnId)),
   };
+}
+
+// Effect cleanup makes only reads that have not settled eligible for the next
+// plan. Settled successes are already cached and settled failures stay attempted
+// so a broken read does not create a retry loop.
+export function retryCancelledArtFetchIds(attempted: Set<string>, pending: ReadonlySet<string>): void {
+  for (const id of pending) attempted.delete(id);
 }
 
 // Aliases fetched art views (keyed by artSourceTurnId, as useTurnArt keys them)

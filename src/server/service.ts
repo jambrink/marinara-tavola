@@ -39,6 +39,7 @@ import type {
   CapabilityDocumentRecord,
   CapabilityDocumentStore,
   CapabilityLanguageModelHost,
+  CapabilityMediaHostLike,
   CapabilityPackageFiles,
   CapabilityResourceHostLike,
   CapabilityRuntimeLogger,
@@ -46,6 +47,14 @@ import type {
 } from "./host-types.ts";
 import { ART_LIMITS, knownNpcIdsIn, type OwnerRef } from "../core/art.ts";
 import { getArtForTurn, getArtOwnerChoices, serveArtAssetFile, type ArtHost } from "./art.ts";
+import {
+  ArtReservationBook,
+  assignCampaignArt,
+  commitArtJob,
+  getCampaignArtPool,
+  heartbeatArtJob,
+  reserveArtJob,
+} from "./art-jobs.ts";
 import { BackupManager } from "./backup.ts";
 import { historyViewFor, type HistoryBusyView } from "./history.ts";
 import {
@@ -132,6 +141,7 @@ export interface TavolaServiceDeps {
   files?: CapabilityPackageFiles;
   resources?: CapabilityResourceHostLike;
   sprites?: CapabilitySpriteHostLike;
+  media?: CapabilityMediaHostLike;
 }
 
 export interface TavolaServiceOptions {
@@ -149,6 +159,11 @@ export interface TavolaServiceOptions {
   // Speaker label model call timeout in milliseconds. Injectable so tests can
   // exercise the timeout path; production uses the design's 25 seconds.
   speakerModelTimeoutMs?: number;
+  // Art reservations have independent IDs and clocks so tests never shift Turn
+  // or named-line UUID sequences. Production keeps one expiring job per campaign.
+  randomArtUuid?: () => string;
+  artClock?: () => number;
+  artReservationTtlMs?: number;
 }
 
 interface CampaignSummary {
@@ -429,6 +444,8 @@ export class TavolaService {
   private readonly files: CapabilityPackageFiles | undefined;
   private readonly resources: CapabilityResourceHostLike | undefined;
   private readonly sprites: CapabilitySpriteHostLike | undefined;
+  private readonly media: CapabilityMediaHostLike | undefined;
+  private readonly artReservations: ArtReservationBook;
 
   constructor(deps: TavolaServiceDeps, options: TavolaServiceOptions = {}) {
     this.store = new TavolaDocumentStore(deps.documents);
@@ -437,6 +454,12 @@ export class TavolaService {
     this.files = deps.files;
     this.resources = deps.resources;
     this.sprites = deps.sprites;
+    this.media = deps.media;
+    this.artReservations = new ArtReservationBook({
+      ...(options.artClock !== undefined ? { now: options.artClock } : {}),
+      ...(options.randomArtUuid !== undefined ? { uuid: options.randomArtUuid } : {}),
+      ...(options.artReservationTtlMs !== undefined ? { ttlMs: options.artReservationTtlMs } : {}),
+    });
     this.uuid = options.randomUUID ?? nodeRandomUUID;
     this.lineUuid = options.randomLineUuid ?? nodeRandomUUID;
     this.seed = options.randomSeed ?? (() => nodeRandomBytes(16).toString("hex"));
@@ -2127,8 +2150,12 @@ export class TavolaService {
       queue: this.queue,
       files: this.files,
       loadCampaign: (campaignId) => this.loadCampaignForRead(campaignId),
+      loadCampaignWrite: (campaignId) => this.loadCampaignForWrite(campaignId),
+      now: this.nowIso,
+      reservations: this.artReservations,
       resources: this.resources,
       sprites: this.sprites,
+      media: this.media,
     };
   }
 
@@ -2141,6 +2168,29 @@ export class TavolaService {
     query?: Record<string, string | string[] | undefined>,
   ): Promise<RouteResult> {
     return getArtForTurn(this.artHost(), campaignId, query ?? {});
+  }
+
+  async handleGetCampaignArtPool(
+    campaignId: unknown,
+    query?: Record<string, string | string[] | undefined>,
+  ): Promise<RouteResult> {
+    return getCampaignArtPool(this.artHost(), campaignId, query ?? {});
+  }
+
+  async handleReserveArtJob(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    return reserveArtJob(this.artHost(), campaignId, body);
+  }
+
+  async handleHeartbeatArtJob(campaignId: unknown, jobId: unknown, body: unknown): Promise<RouteResult> {
+    return heartbeatArtJob(this.artHost(), campaignId, jobId, body);
+  }
+
+  async handleCommitArtJob(campaignId: unknown, jobId: unknown, body: unknown): Promise<RouteResult> {
+    return commitArtJob(this.artHost(), campaignId, jobId, body);
+  }
+
+  async handleAssignCampaignArt(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    return assignCampaignArt(this.artHost(), campaignId, body);
   }
 
   async handleServeArtAsset(campaignId: unknown, assetId: unknown, request: Request): Promise<Response> {
@@ -2305,6 +2355,7 @@ export class TavolaService {
   }
 
   dispose() {
+    this.artReservations.clear();
     this.setupJobs.dispose();
     this.jobs.dispose();
     this.speakerLabelsModule?.dispose();

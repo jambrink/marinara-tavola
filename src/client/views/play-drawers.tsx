@@ -163,6 +163,7 @@ export function HereNowDrawerBody({
   artEnabled = false,
   portraits = {},
   onOpenPortrait,
+  onPaintPerson,
 }: {
   turn: ReaderTurnView;
   isNow: boolean;
@@ -174,6 +175,7 @@ export function HereNowDrawerBody({
   artEnabled?: boolean;
   portraits?: Record<string, ArtPortraitView>;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
+  onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
 }) {
   const people = turn.hereNow.people;
   const learned = learnedOnlyFacts(turn);
@@ -218,6 +220,16 @@ export function HereNowDrawerBody({
           <span className="who-name">You</span>
         </div>
       ) : null}
+      {artEnabled && onPaintPerson ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn paint-person-button"
+          data-testid="paint-player"
+          onClick={(event) => onPaintPerson("player", playerName.trim() || "You", event.currentTarget)}
+        >
+          Paint your portrait
+        </button>
+      ) : null}
 
       <h3>{isNow ? "With you" : `With you at ${timeLabel(turn.scene.time)}`}</h3>
       {people.length === 0 ? (
@@ -232,6 +244,7 @@ export function HereNowDrawerBody({
             personUrls={artEnabled && person.known ? (portraits[person.id]?.urls ?? []) : []}
             onOpenPerson={onOpenPerson}
             onOpenPortrait={onOpenPortrait}
+            onPaintPerson={onPaintPerson}
           />
         ))
       )}
@@ -300,6 +313,7 @@ function HereNowPersonBlock({
   personUrls,
   onOpenPerson,
   onOpenPortrait,
+  onPaintPerson,
 }: {
   turn: ReaderTurnView;
   person: PersonRow;
@@ -307,6 +321,7 @@ function HereNowPersonBlock({
   personUrls: string[];
   onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
+  onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   return (
@@ -361,6 +376,16 @@ function HereNowPersonBlock({
       >
         Notes about {person.label} →
       </button>
+      {person.known && onPaintPerson ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn paint-person-button"
+          data-testid={`paint-person-${person.id}`}
+          onClick={(event) => onPaintPerson(person.id, person.label, event.currentTarget)}
+        >
+          Paint {person.label}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -374,6 +399,7 @@ export function PersonDrawerBody({
   artEnabled = false,
   portraits = {},
   onOpenPortrait,
+  onPaintPerson,
 }: {
   turn: ReaderTurnView;
   person: PersonRow | null;
@@ -383,6 +409,7 @@ export function PersonDrawerBody({
   artEnabled?: boolean;
   portraits?: Record<string, ArtPortraitView>;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
+  onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
 }) {
   const label = person?.label ?? turn.introductions.find((p) => p.npcId === personId)?.label ?? "Person";
   const known = person?.known === true;
@@ -441,6 +468,16 @@ export function PersonDrawerBody({
         </div>
       </div>
       {known && person?.appearance ? <p className="person-summary">{person.appearance}</p> : null}
+      {known && onPaintPerson ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn paint-person-button"
+          data-testid={`paint-person-${personId}`}
+          onClick={(event) => onPaintPerson(personId, label, event.currentTarget)}
+        >
+          Paint {label}
+        </button>
+      ) : null}
       <h3>Notes from public facts</h3>
       <TextList items={notes} empty="No public notes about this person at this turn." />
       {othersHere.length > 0 ? (
@@ -707,12 +744,14 @@ export function SceneHeadingView({
   artEnabled = false,
   place = null,
   onOpenSceneArt,
+  onPaintPlace,
 }: {
   turn: ReaderTurnView;
   onOpenHereThen: (turnId: string, trigger: HTMLButtonElement) => void;
   artEnabled?: boolean;
   place?: ArtPlaceView | null;
   onOpenSceneArt?: (place: ArtPlaceView, trigger: HTMLButtonElement) => void;
+  onPaintPlace?: (trigger: HTMLButtonElement) => void;
 }) {
   const ref = turnChapterRef(turn);
   return (
@@ -738,6 +777,16 @@ export function SceneHeadingView({
           location={turn.scene.location}
           onOpen={(trigger) => onOpenSceneArt(place, trigger)}
         />
+      ) : null}
+      {artEnabled && onPaintPlace ? (
+        <button
+          type="button"
+          className="scene-paint-link"
+          data-testid="paint-place"
+          onClick={(event) => onPaintPlace(event.currentTarget)}
+        >
+          {place ? "Reuse or paint place" : "Paint place"}
+        </button>
       ) : null}
     </header>
   );

@@ -1501,7 +1501,7 @@ export async function runCp7ArtProof(ctx) {
       if (marker !== "cp7-lantern-line-a" && marker !== "cp7-lantern-line-b") return undefined;
       if (callKind === "decision") return JSON.stringify({ check: null });
       if (callKind === "narrator") {
-        return 'Lantern light pools on wet boards as you cross the hall.\n\nNerissa Vale turns from the brass lantern. "This room remembers every bargain," she says. A voice by the door answers, "Keep your lantern low." You murmur under your breath, "We sail at dawn."';
+        return 'Lantern light pools on wet boards as you cross the hall.\n\nNerissa Vale turns from the brass lantern. "This room remembers every bargain," she says.\n\nA voice by the door answers, "Keep your lantern low." You murmur under your breath, "We sail at dawn."';
       }
       if (callKind === "records") {
         return JSON.stringify({
@@ -1878,21 +1878,31 @@ export async function runCp7ArtProof(ctx) {
     );
     assert.equal(artForSpeakerFace.status, 200);
     const expectedNerissaFaceUrl = artForSpeakerFace.json.portraits[nerissaId].urls[0];
-    const expectedPlayerFaceUrl = artForSpeakerFace.json.portraits.player.urls[0];
 
     const faceChecks = await element.evaluate(
       (host, args) => {
         const root = host.shadowRoot;
-        const wrapFor = (q) =>
-          root?.querySelector(`[data-testid="speaker-label-q${q}"]`)?.closest(".tavola-speaker-label-wrap");
+        const storyFor = (q) =>
+          root?.querySelector(`[data-testid="speaker-label-q${q}"]`)?.closest(".tavola-story");
         const inspect = (q) => {
-          const wrap = wrapFor(q);
-          const faces = wrap ? [...wrap.querySelectorAll(".voice-face")] : [];
-          const face = faces[0] ?? null;
+          const story = storyFor(q);
+          const label = root?.querySelector(`[data-testid="speaker-label-q${q}"]`) ?? null;
+          const paragraph = label?.closest("p") ?? null;
+          const paragraphScope = paragraph?.closest(".voice") ?? paragraph;
+          const faces = paragraphScope ? [...paragraphScope.querySelectorAll(".voice-face")] : [];
+          const face =
+            faces.find((candidate) => candidate.getAttribute("data-q") === String(q)) ?? faces[0] ?? null;
           const img = face?.querySelector("img") ?? null;
+          const rect = face?.getBoundingClientRect();
+          const paragraphRect = paragraph?.getBoundingClientRect();
           return {
-            wrapFound: Boolean(wrap),
+            wrapFound: Boolean(story),
             faceCount: faces.length,
+            faceTop: rect?.top ?? 0,
+            paragraphTop: paragraphRect?.top ?? 0,
+            width: rect?.width ?? 0,
+            height: rect?.height ?? 0,
+            float: face ? getComputedStyle(face).float : null,
             ariaHidden: face?.getAttribute("aria-hidden") ?? null,
             tabIndex: face ? face.getAttribute("tabindex") : null,
             imgTabIndex: img ? img.getAttribute("tabindex") : null,
@@ -1948,12 +1958,16 @@ export async function runCp7ArtProof(ctx) {
     );
     assert.equal(faceChecks.q1.imgLoaded, true);
     assert.equal(faceChecks.q1.focusableInside, 0, "speaker face contains no focusable element");
-    assert.equal(faceChecks.q2.faceCount, 0, "q2 Not sure quote has no face");
-    assert.equal(faceChecks.q3.faceCount, 1, "q3 You quote has one player face");
-    assert.equal(faceChecks.q3.ariaHidden, "true");
-    assert.equal(faceChecks.q3.imgSrc, expectedPlayerFaceUrl, "q3 face uses same Turn's player portrait URL");
-    assert.equal(faceChecks.q3.imgLoaded, true);
-    assert.equal(faceChecks.totalProseFaces, 2, "exactly two attributed faces in Turn prose");
+    assert.equal(faceChecks.q1.width, 112, "desktop speaker face is r20 large width");
+    assert.equal(faceChecks.q1.height, 140, "desktop speaker face is r20 large height");
+    assert.equal(faceChecks.q1.float, "left", "desktop speaker face floats beside dialogue");
+    assert.ok(
+      faceChecks.q1.faceTop <= faceChecks.q1.paragraphTop + 2,
+      `face starts at/above paragraph first line: ${JSON.stringify(faceChecks.q1)}`,
+    );
+    assert.equal(faceChecks.q2.faceCount, 0, "q2 unknown speaker suppresses its whole mixed paragraph");
+    assert.equal(faceChecks.q3.faceCount, 0, "q3 known speaker cannot float beside q2's unknown speaker");
+    assert.equal(faceChecks.totalProseFaces, 1, "one face per paragraph, not one per quote");
     assert.equal(faceChecks.storyHasHiddenName, false, "hidden NPC name never leaks in speaker prose");
     assert.equal(faceChecks.storyHasHiddenId, false, "hidden NPC id never leaks in speaker prose");
     assert.deepEqual(
@@ -1983,10 +1997,7 @@ export async function runCp7ArtProof(ctx) {
         element.evaluate((host) => {
           const root = host.shadowRoot;
           const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
-          const wrap = btn?.closest(".tavola-speaker-label-wrap");
-          return (
-            btn?.textContent?.trim() === "Not sure" && wrap?.querySelectorAll(".voice-face").length === 0
-          );
+          return btn?.textContent?.trim() === "Not sure" && !root?.querySelector('.voice-face[data-q="1"]');
         }),
       15_000,
       "correcting q1 to Not sure removes its face and updates label",
@@ -1999,7 +2010,7 @@ export async function runCp7ArtProof(ctx) {
         element.evaluate((host) => {
           const root = host.shadowRoot;
           const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
-          const img = btn?.closest(".tavola-speaker-label-wrap")?.querySelector(".voice-face img");
+          const img = root?.querySelector('.voice-face[data-q="1"] img');
           return (
             btn?.textContent?.trim() === "Nerissa Vale" &&
             Boolean(img && img.complete && img.naturalWidth > 0)
@@ -2038,8 +2049,8 @@ export async function runCp7ArtProof(ctx) {
     await capture("cp7-cross-line-place-phone-390x700.png");
 
     // Phone speaker faces beside attributed labels while speaker labels and Art are On.
-    await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
-      btn.scrollIntoView({ block: "center", behavior: "instant" });
+    await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
+      face.scrollIntoView({ block: "center", behavior: "instant" });
     });
     await delay(300);
     await waitForCondition(
@@ -2050,7 +2061,7 @@ export async function runCp7ArtProof(ctx) {
               []),
           ];
           return (
-            faces.length === 2 &&
+            faces.length === 1 &&
             faces.every(
               (f) =>
                 f.getAttribute("aria-hidden") === "true" &&
@@ -2063,6 +2074,80 @@ export async function runCp7ArtProof(ctx) {
       "phone speaker faces loaded and decorative",
     );
     await capture("cp7-speaker-faces-phone-390x700.png");
+
+    // Focused 200% zoom evidence for the large floated-face correction.
+    const previousRootFont = await page.evaluate(() => document.documentElement.style.fontSize || "");
+    let speakerFaceZoom200;
+    try {
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "200%";
+      });
+      await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
+        face.scrollIntoView({ block: "center", behavior: "instant" });
+      });
+      await delay(250);
+      const overflowZoom = await browserProof.measureTavolaOverflow(page);
+      assert.equal(
+        overflowZoom.ok,
+        true,
+        `speaker faces at 200% have no overflow: ${JSON.stringify(overflowZoom)}`,
+      );
+      speakerFaceZoom200 = await element.evaluate((host, turnId) => {
+        const root = host.shadowRoot;
+        const face = root?.querySelector(`article[data-turn-id="${turnId}"] .voice-face[data-q="1"]`);
+        const story = root?.querySelector(`article[data-turn-id="${turnId}"] .prose .tavola-story`);
+        const rect = face?.getBoundingClientRect();
+        const storyRect = story?.getBoundingClientRect();
+        const scrollerRect = root?.querySelector('[data-testid="story-scroll"]')?.getBoundingClientRect();
+        const firstSpan = face?.closest(".voice")?.querySelector("p span");
+        const firstTextNode = [...(firstSpan?.childNodes ?? [])].find(
+          (node) => node.nodeType === Node.TEXT_NODE && (node.textContent ?? "").trim().length > 0,
+        );
+        let firstTextRect = firstSpan?.getBoundingClientRect();
+        if (firstTextNode) {
+          const range = document.createRange();
+          range.selectNodeContents(firstTextNode);
+          firstTextRect =
+            [...range.getClientRects()].find((entry) => entry.width > 0 && entry.height > 0) ?? null;
+        }
+        return {
+          width: rect?.width ?? 0,
+          height: rect?.height ?? 0,
+          right: rect?.right ?? 0,
+          top: rect?.top ?? 0,
+          bottom: rect?.bottom ?? 0,
+          scrollerTop: scrollerRect?.top ?? 0,
+          scrollerBottom: scrollerRect?.bottom ?? 0,
+          firstTextLeft: firstTextRect?.left ?? 0,
+          proseVisibleHeight: storyRect?.height ?? 0,
+          rootFontSize: getComputedStyle(document.documentElement).fontSize,
+        };
+      }, lineBTurnId);
+      await writeFile(
+        path.join(ctx.evidenceDir, "cp7-speaker-face-zoom200.json"),
+        JSON.stringify(speakerFaceZoom200, null, 2) + "\n",
+        "utf8",
+      );
+      assert.equal(speakerFaceZoom200.width, 76);
+      assert.equal(speakerFaceZoom200.height, 95);
+      assert.ok(speakerFaceZoom200.right <= 390);
+      assert.ok(
+        speakerFaceZoom200.top >= speakerFaceZoom200.scrollerTop &&
+          speakerFaceZoom200.bottom <= speakerFaceZoom200.scrollerBottom,
+        `face visible inside story scroller: ${JSON.stringify(speakerFaceZoom200)}`,
+      );
+      assert.ok(
+        speakerFaceZoom200.firstTextLeft >= speakerFaceZoom200.right - 2,
+        `prose wraps beside floated face: ${JSON.stringify(speakerFaceZoom200)}`,
+      );
+      assert.ok(speakerFaceZoom200.proseVisibleHeight > 40);
+      await capture("cp7-speaker-faces-phone-390x700-zoom200.png");
+    } finally {
+      await page.evaluate((value) => {
+        document.documentElement.style.fontSize = value;
+      }, previousRootFont);
+      await delay(150);
+    }
 
     await openLook(page, element);
     await element.locator('[data-testid="art-off"]').click();
@@ -2461,7 +2546,7 @@ export async function runCp7ArtProof(ctx) {
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
 
     results.summary =
-      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; source priority assignment > sprite > avatar > no image; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, and stay live through speaker corrections with zero model calls; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
+      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; source priority assignment > sprite > avatar > no image; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
     results.campaignId = campaignId;
     results.lineATurnId = lineATurnId;
     results.lineBTurnId = lineBTurnId;
@@ -2474,10 +2559,17 @@ export async function runCp7ArtProof(ctx) {
     results.allFailStreamSnapshot = allFailStreamSnapshot;
     results.speakerFaceUrlsObserved = {
       q1: faceChecks.q1.imgSrc,
-      q3: faceChecks.q3.imgSrc,
       q2FaceCount: faceChecks.q2.faceCount,
+      q3FaceCount: faceChecks.q3.faceCount,
     };
     results.speakerFacesProseAndCorrectionVerified = true;
+    results.speakerFaceLargeFloatVerified = {
+      desktop: { width: faceChecks.q1.width, height: faceChecks.q1.height, float: faceChecks.q1.float },
+      zoom200: speakerFaceZoom200,
+    };
+    results.linkedPersonId = nerissaId;
+    results.correctionPersonId = hiddenNpcId;
+    results.correctionPersonName = hiddenNpc.name;
     results.unlabelledDomUnchangedAfterSpeakerOff = true;
     results.lightboxStartsOnTriggerActiveUrl = true;
     results.lightboxHonestMissingFallback = true;

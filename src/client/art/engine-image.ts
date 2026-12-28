@@ -5,16 +5,9 @@
 // and never sees connection keys. Unit and platform tests stub `engineImageGateway`
 // methods with deterministic fakes; no real Horde or paid call runs in tests.
 
-export interface EngineImageRequest {
-  connectionId: string;
-  name: string;
-  appearance: string;
-  purpose: "avatar" | "background";
-  referenceImages?: string[];
-  promptOverrides?: { id: string; prompt: string }[];
-  width?: number;
-  height?: number;
-}
+import { COMPATIBLE_IMAGE_ENGINE_MESSAGE, type TavolaImageRequest } from "../../core/art-generation.ts";
+
+export type EngineImageRequest = TavolaImageRequest;
 
 export interface EngineImageResult {
   image: string;
@@ -26,6 +19,7 @@ export interface EngineImageResult {
 
 export interface EngineImagePreviewResult {
   prompt: string;
+  negativePrompt?: string;
 }
 
 export interface EngineImageGateway {
@@ -40,10 +34,43 @@ const CSRF_VALUE = "1";
 const MAX_REFERENCE_IMAGES = 4;
 const MAX_ERROR_MESSAGE = 240;
 
+// Engine 2.5.4 sends encodeURIComponent(JSON.stringify(notice)). Older simple
+// values also count. Presence is the signal; an absent or empty header is not.
+export function hasGenerationFallbackHeader(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 function defaultFetch(input: string, init: RequestInit): Promise<Response> {
   return globalThis.fetch(input, init);
+}
+
+// Engine 2.5.4 applies promptOverrides during avatar generation. Later 2.x and
+// 3.x releases are accepted by Tavola's existing Engine range. Unknown versions
+// fail closed instead of risking an Engine-written prompt.
+export function engineVersionSupportsImageOverrides(version: unknown): boolean {
+  if (typeof version !== "string") return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/u.exec(version.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  return major > 2 || (major === 2 && (minor > 5 || (minor === 5 && patch >= 4)));
+}
+
+async function requireCompatibleImageEngine(options?: { fetchImpl?: FetchLike }): Promise<void> {
+  const fetchImpl = options?.fetchImpl ?? defaultFetch;
+  const response = await fetchImpl("/api/health", {
+    method: "GET",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) throw new Error(COMPATIBLE_IMAGE_ENGINE_MESSAGE);
+  const payload = (await response.json().catch(() => null)) as { version?: unknown } | null;
+  if (!engineVersionSupportsImageOverrides(payload?.version)) {
+    throw new Error(COMPATIBLE_IMAGE_ENGINE_MESSAGE);
+  }
 }
 
 function validateRequest(request: EngineImageRequest): void {
@@ -72,6 +99,7 @@ function requestBody(request: EngineImageRequest): Record<string, unknown> {
     body.promptOverrides = request.promptOverrides.map((entry) => ({
       id: entry.id,
       prompt: entry.prompt,
+      ...(entry.negativePrompt !== undefined ? { negativePrompt: entry.negativePrompt } : {}),
     }));
   }
   if (request.width !== undefined) body.width = request.width;
@@ -83,7 +111,7 @@ async function postGateway(
   url: string,
   body: Record<string, unknown>,
   options?: { signal?: AbortSignal; fetchImpl?: FetchLike },
-): Promise<Record<string, unknown>> {
+): Promise<{ payload: Record<string, unknown>; fallbackUsed: boolean }> {
   const fetchImpl = options?.fetchImpl ?? defaultFetch;
   const response = await fetchImpl(url, {
     method: "POST",
@@ -114,7 +142,10 @@ async function postGateway(
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("The image service returned an unreadable response.");
   }
-  return payload as Record<string, unknown>;
+  return {
+    payload: payload as Record<string, unknown>,
+    fallbackUsed: hasGenerationFallbackHeader(response.headers.get("x-marinara-fallback-used")),
+  };
 }
 
 export async function generateEngineImage(
@@ -122,7 +153,8 @@ export async function generateEngineImage(
   options?: { signal?: AbortSignal; fetchImpl?: FetchLike },
 ): Promise<EngineImageResult> {
   validateRequest(request);
-  const payload = await postGateway(AVATAR_GENERATION_URL, requestBody(request), options);
+  await requireCompatibleImageEngine(options);
+  const { payload, fallbackUsed } = await postGateway(AVATAR_GENERATION_URL, requestBody(request), options);
   if (typeof payload.image !== "string" || !payload.image.startsWith("data:image/")) {
     throw new Error("The image service did not return an image data URL.");
   }
@@ -131,7 +163,7 @@ export async function generateEngineImage(
     ...(typeof payload.prompt === "string" ? { prompt: payload.prompt } : {}),
     ...(typeof payload.model === "string" ? { model: payload.model } : {}),
     ...(typeof payload.provider === "string" ? { provider: payload.provider } : {}),
-    ...(typeof payload.usedFallback === "boolean" ? { usedFallback: payload.usedFallback } : {}),
+    usedFallback: fallbackUsed || payload.usedFallback === true,
   };
 }
 
@@ -140,7 +172,7 @@ export async function previewEngineImage(
   options?: { signal?: AbortSignal; fetchImpl?: FetchLike },
 ): Promise<EngineImagePreviewResult> {
   validateRequest(request);
-  const payload = await postGateway(AVATAR_GENERATION_PREVIEW_URL, requestBody(request), options);
+  const { payload } = await postGateway(AVATAR_GENERATION_PREVIEW_URL, requestBody(request), options);
   const items = Array.isArray(payload.items) ? payload.items : null;
   const first =
     items && items.length > 0 && items[0] !== null && typeof items[0] === "object"
@@ -149,12 +181,33 @@ export async function previewEngineImage(
   if (!first || typeof first.prompt !== "string" || !first.prompt.trim()) {
     throw new Error("The image preview service did not return a final prompt.");
   }
-  return { prompt: first.prompt };
+  return {
+    prompt: first.prompt,
+    ...(typeof (first as { negativePrompt?: unknown }).negativePrompt === "string"
+      ? { negativePrompt: (first as { negativePrompt: string }).negativePrompt }
+      : {}),
+  };
 }
 
 // Single shared seam object. Tests replace `engineImageGateway.generate` and
-// `.preview` with deterministic fakes and restore them afterwards.
+// `.preview` with deterministic fakes and restore them afterwards. A browser
+// proof may install the same two methods before the bundle loads; without that
+// explicit double, every call uses the real Engine route below.
+interface ImageGatewayGlobal {
+  __TAVOLA_IMAGE_FAKE__?: Partial<EngineImageGateway>;
+}
+
+function installedFake(): Partial<EngineImageGateway> | undefined {
+  return (globalThis as ImageGatewayGlobal).__TAVOLA_IMAGE_FAKE__;
+}
+
 export const engineImageGateway: EngineImageGateway = {
-  generate: (request, signal) => generateEngineImage(request, { signal }),
-  preview: (request, signal) => previewEngineImage(request, { signal }),
+  generate: (request, signal) => {
+    const fake = installedFake()?.generate;
+    return fake ? fake(request, signal) : generateEngineImage(request, { signal });
+  },
+  preview: (request, signal) => {
+    const fake = installedFake()?.preview;
+    return fake ? fake(request, signal) : previewEngineImage(request, { signal });
+  },
 };

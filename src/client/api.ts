@@ -2,7 +2,15 @@ import type { FeedbackRating, TurnBookmark, TurnFeedback } from "../core/annotat
 import type { ProgressLine } from "../core/progress.ts";
 import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
-import type { ArtOwnersView, ArtPlaceView, ArtPortraitView, CampaignArtView, OwnerRef } from "../core/art.ts";
+import type {
+  ArtAssignmentTarget,
+  ArtOwnersView,
+  ArtPlaceView,
+  ArtPortraitView,
+  CampaignArtView,
+  OwnerRef,
+} from "../core/art.ts";
+import type { TavolaImageRequest } from "../core/art-generation.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type { WorldTime } from "../core/world.ts";
@@ -987,6 +995,143 @@ export async function getCampaignArt(
     throw new TavolaApiError(clientError("The campaign art response was not valid."));
   }
   return parsed;
+}
+
+export interface ArtJobStart {
+  jobId: string;
+  assetId: string;
+  expectedRevision: number;
+  request: TavolaImageRequest;
+  expectedPrompt: string;
+  heartbeatAfterMs: number;
+  expiresAt: string;
+}
+
+export interface ArtCommitResult {
+  asset: {
+    id: string;
+    kind: "portrait" | "place";
+    mime: "image/png" | "image/jpeg" | "image/webp";
+    width: number;
+    height: number;
+    url: string;
+  };
+  revision: number;
+  replay?: boolean;
+}
+
+export interface ArtPoolAsset {
+  id: string;
+  kind: "place";
+  placeKey: string;
+  mime: "image/png" | "image/jpeg" | "image/webp";
+  width: number;
+  height: number;
+  url: string;
+  current: boolean;
+}
+
+export async function reserveArtJob(
+  campaignId: string,
+  target: ArtAssignmentTarget,
+  atTurnId: string,
+  signal?: AbortSignal,
+): Promise<ArtJobStart> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs`,
+    body: { target, atTurnId },
+    signal,
+  });
+  if (!isArtRecord(payload) || !isArtRecord(payload.request)) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  if (
+    typeof payload.jobId !== "string" ||
+    typeof payload.assetId !== "string" ||
+    typeof payload.expectedRevision !== "number" ||
+    !Number.isInteger(payload.expectedRevision) ||
+    typeof payload.expectedPrompt !== "string" ||
+    typeof payload.heartbeatAfterMs !== "number" ||
+    typeof payload.expiresAt !== "string"
+  ) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  return payload as unknown as ArtJobStart;
+}
+
+export async function heartbeatArtJob(campaignId: string, jobId: string): Promise<void> {
+  await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs/${encodeURIComponent(jobId)}/heartbeat`,
+    body: {},
+  });
+}
+
+export async function commitArtJob(
+  campaignId: string,
+  jobId: string,
+  image: string,
+  expectedRevision: number,
+): Promise<ArtCommitResult> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs/${encodeURIComponent(jobId)}/commit`,
+    body: { image, expectedRevision },
+  });
+  if (
+    !isArtRecord(payload) ||
+    !isArtRecord(payload.asset) ||
+    typeof payload.asset.id !== "string" ||
+    typeof payload.asset.url !== "string" ||
+    typeof payload.revision !== "number"
+  ) {
+    throw new TavolaApiError(clientError("The painting commit response was not valid."));
+  }
+  return payload as unknown as ArtCommitResult;
+}
+
+export async function assignCampaignArt(
+  campaignId: string,
+  input: { assetId: string; target: ArtAssignmentTarget; atTurnId: string; expectedRevision: number },
+): Promise<ArtCommitResult> {
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/assignments`,
+    body: input,
+  });
+  if (!isArtRecord(payload) || !isArtRecord(payload.asset) || typeof payload.revision !== "number") {
+    throw new TavolaApiError(clientError("The art assignment response was not valid."));
+  }
+  return payload as unknown as ArtCommitResult;
+}
+
+export async function getCampaignArtPool(
+  campaignId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): Promise<ArtPoolAsset[]> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/pool?kind=place&turnId=${encodeURIComponent(turnId)}`,
+    signal,
+  });
+  if (!isArtRecord(payload) || !Array.isArray(payload.assets)) {
+    throw new TavolaApiError(clientError("The art pool response was not valid."));
+  }
+  return payload.assets.filter((entry): entry is ArtPoolAsset => {
+    return (
+      isArtRecord(entry) &&
+      entry.kind === "place" &&
+      typeof entry.placeKey === "string" &&
+      typeof entry.id === "string" &&
+      typeof entry.url === "string" &&
+      isSameOriginImagePath(entry.url) &&
+      typeof entry.width === "number" &&
+      typeof entry.height === "number" &&
+      typeof entry.current === "boolean"
+    );
+  }) as ArtPoolAsset[];
 }
 
 export function parseArtOwnersView(payload: unknown): ArtOwnersView | null {

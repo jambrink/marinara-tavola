@@ -25,6 +25,7 @@ export async function activate(context: CapabilityActivationContext): Promise<()
     languageModels: runtime.languageModels,
     logger: runtime.logger,
     files: context.api.files,
+    ...(context.api.media ? { media: context.api.media } : {}),
     ...(runtime.resources ? { resources: runtime.resources } : {}),
     ...(runtime.sprites ? { sprites: runtime.sprites } : {}),
   });

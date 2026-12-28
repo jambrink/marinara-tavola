@@ -58,6 +58,7 @@ import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/m
 import {
   baseTurnsWithLiveCurrentProjection,
   liveCurrentReaderProjection,
+  projectReaderTurns,
   placeRunsForTurns,
   readerDueLine,
 } from "../src/client/reader/model.ts";
@@ -1933,6 +1934,7 @@ test("correction projection feeds Find, Story so far, Welcome back, and person p
   assert.equal(projT2.id, t2.id, "base Turn ID preserved");
   assert.equal(projT2.storyPoint, t2.storyPoint, "base storyPoint preserved");
   assert.equal(projT2.recap, t2.recap, "immutable recap preserved");
+  assert.equal(projT2.prose, t2.prose, "immutable prose preserved");
   assert.equal(projT2.chapterCard, t2.chapterCard, "chapter card reference preserved");
   assert.equal(projT2.scene.location, "Corrected Lantern Hall");
   assert.ok(projT2.hereNow.people.some((p) => p.label === "Corrected Keeper Zara"));
@@ -1987,6 +1989,20 @@ test("correction projection feeds Find, Story so far, Welcome back, and person p
   assert.equal(wbUnread?.location, "Old dock");
   assert.ok(!wbUnread?.people.some((p) => p.label === "Corrected Keeper Zara"));
 
+  const instantTurn = {
+    ...t2,
+    id: turnId(901),
+    request: { ...t2.request, action: { kind: "do", text: "Cross the flooded stair" } },
+  };
+  const streamTurns = projectReaderTurns([t2, instantTurn], new Map([[t2.id, projT2]]));
+  assert.equal(streamTurns.length, 2, "stream keeps the concealed instant Turn");
+  assert.equal(streamTurns[0]?.scene.location, "Corrected Lantern Hall", "stream keeps corrected scene");
+  assert.deepEqual(
+    streamTurns[1]?.request.action,
+    { kind: "do", text: "Cross the flooded stair" },
+    "stream projection preserves the instant action for the staged card",
+  );
+
   const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
   assert.ok(
     readerSource.includes(
@@ -1994,6 +2010,11 @@ test("correction projection feeds Find, Story so far, Welcome back, and person p
     ),
   );
   assert.ok(readerSource.includes("chainTurns={projectedSourceTurns}"));
+  assert.ok(readerSource.includes("{streamDisplayPageTurns.map((turn, index) => renderTurn(turn, index))}"));
+  assert.equal(
+    readerSource.includes("{currentPage.turns.map((turn, index) => renderTurn(turn, index))}"),
+    false,
+  );
 });
 
 test("Find searches all >2000 loaded recaps with unique oldest match and honest partial scope", () => {

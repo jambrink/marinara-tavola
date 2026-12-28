@@ -27,11 +27,13 @@ import type { CampaignQueue } from "./queue.ts";
 import type { TavolaDocumentStore } from "./store.ts";
 import type {
   CapabilityCharacterRowLike,
+  CapabilityMediaHostLike,
   CapabilityPackageFiles,
   CapabilityPersonaRecordLike,
   CapabilityResourceHostLike,
   CapabilitySpriteHostLike,
 } from "./host-types.ts";
+import { sweepCampaignArtFiles, type ArtReservationBook } from "./art-jobs.ts";
 
 // Art source priority (binding, also stated in src/core/art.ts):
 //   1. Campaign explicit assignment (portraits: introduction + source and
@@ -53,8 +55,17 @@ export interface ArtHost {
   loadCampaign: (
     campaignId: string,
   ) => Promise<{ ok: true; campaign: Campaign } | { ok: false; result: RouteResult }>;
+  loadCampaignWrite?: (
+    campaignId: string,
+  ) => Promise<
+    | { ok: true; record: import("./host-types.ts").CapabilityDocumentRecord; campaign: Campaign }
+    | { ok: false; result: RouteResult }
+  >;
+  now?: () => string;
+  reservations?: ArtReservationBook;
   resources?: CapabilityResourceHostLike;
   sprites?: CapabilitySpriteHostLike;
+  media?: CapabilityMediaHostLike;
 }
 
 function queryString(query: Record<string, string | string[] | undefined>, key: string): string | undefined {
@@ -240,6 +251,7 @@ export async function getArtForTurn(
     if (!loaded.ok) return loaded.result;
     if (loaded.campaign.lifecycle === "importing") return notFoundResult("Campaign not found.");
     const campaign = loaded.campaign;
+    await sweepCampaignArtFiles(host, cid, campaign.art);
     const progressRead = await host.store.readProgress(cid);
     if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
     const progress = progressRead.progress;

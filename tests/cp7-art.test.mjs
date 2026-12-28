@@ -48,13 +48,18 @@ import {
   portraitTriggerTabIndex,
   recordFailedImageUrl,
 } from "../src/client/art/image-candidates.ts";
-import { speakerFacePersonId, speakerFaceUrlsByQuote } from "../src/client/art/speaker-face.ts";
+import {
+  speakerFacePersonId,
+  speakerFaceQForParagraph,
+  speakerFaceResolutionsByQuote,
+} from "../src/client/art/speaker-face.ts";
 import { publicSpeakerLabelText } from "../src/core/speaker-labels.ts";
 import {
   aliasArtViewsToDisplayIds,
   artSourceTurnIdForRow,
   buildTurnArtPlan,
   correctionArtBindingFor,
+  retryCancelledArtFetchIds,
 } from "../src/client/art/turn-art-source.ts";
 import { CAMPAIGN_BODY_MAX_BYTES } from "../src/server/service.ts";
 import { jsonByteLength } from "../src/server/http.ts";
@@ -723,7 +728,7 @@ test("artFetchTurnIds requests only stored Tavola Turn ids and deduplicates them
   assert.deepEqual(artFetchTurnIds([TURN_A, bareUuid, "npc:1", "", TURN_A, TURN_B]), [TURN_A, TURN_B]);
 });
 
-test("speakerFacePersonId and speakerFaceUrlsByQuote resolve known same-Turn people only and never unknown labels", () => {
+test("speakerFacePersonId and speakerFaceResolutionsByQuote resolve known same-Turn people only", () => {
   const people = [
     { id: "npc:1", known: true, name: "Nerissa Vale", label: "Nerissa Vale" },
     { id: "npc:2", known: true, name: "Bram Ostrin", label: "Bram Ostrin" },
@@ -756,7 +761,7 @@ test("speakerFacePersonId and speakerFaceUrlsByQuote resolve known same-Turn peo
   ];
   assert.equal(speakerFacePersonId(maskedHiddenLabel, maskedPeople), null);
   assert.deepEqual(
-    speakerFaceUrlsByQuote(
+    speakerFaceResolutionsByQuote(
       [{ q: 1, label: maskedHiddenLabel }],
       maskedPeople,
       { "npc:3": { urls: ["/api/avatars/file/secret.png"] } },
@@ -779,26 +784,86 @@ test("speakerFacePersonId and speakerFaceUrlsByQuote resolve known same-Turn peo
     { q: 5, label: "Unknown watcher" },
     { q: 6, label: "Not spoken" },
   ];
-  assert.deepEqual(speakerFaceUrlsByQuote(quotes, people, portraits, true), {
-    1: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"],
-    2: ["/api/avatars/file/player.png"],
+  const resolutions = speakerFaceResolutionsByQuote(quotes, people, portraits, true);
+  assert.deepEqual(resolutions, {
+    1: {
+      personId: "npc:1",
+      urls: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"],
+    },
+    2: { personId: "player", urls: ["/api/avatars/file/player.png"] },
   });
   assert.deepEqual(
-    speakerFaceUrlsByQuote(quotes, people, portraits, false),
+    speakerFaceResolutionsByQuote(quotes, people, portraits, false),
     {},
     "Art Off produces zero speaker face URLs",
   );
-  assert.deepEqual(speakerFaceUrlsByQuote(quotes, people, undefined, true), {});
+  assert.deepEqual(speakerFaceResolutionsByQuote(quotes, people, undefined, true), {});
   // Only relative non-protocol-relative URLs pass normalization.
   assert.deepEqual(
-    speakerFaceUrlsByQuote(
+    speakerFaceResolutionsByQuote(
       [{ q: 1, label: "Nerissa Vale" }],
       people,
       { "npc:1": { urls: ["https://evil.invalid/x.png", "//cdn.invalid/x.png", "/ok.png"] } },
       true,
     ),
-    { 1: ["/ok.png"] },
+    { 1: { personId: "npc:1", urls: ["/ok.png"] } },
   );
+});
+
+test("speaker faces require one known person across every labelled quote in the paragraph", () => {
+  const people = [
+    { id: "npc:1", known: true, name: "Nerissa Vale", label: "Nerissa Vale" },
+    { id: "npc:2", known: true, name: "Bram Ostrin", label: "Bram Ostrin" },
+  ];
+  const portraits = {
+    "npc:1": { urls: ["/shared-portrait.png"] },
+    "npc:2": { urls: ["/shared-portrait.png"] },
+    player: { urls: ["/player.png"] },
+  };
+  const resolve = (quotes) => speakerFaceResolutionsByQuote(quotes, people, portraits, true);
+
+  const mixed = resolve([
+    { q: 1, label: "Nerissa Vale" },
+    { q: 2, label: "Bram Ostrin" },
+  ]);
+  assert.equal(
+    speakerFaceQForParagraph([1, 2], mixed),
+    null,
+    "different people suppress the face even when their portrait URLs are identical",
+  );
+  assert.equal(speakerFaceQForParagraph([1], mixed), 1, "a one-speaker paragraph keeps its face");
+  assert.equal(
+    speakerFaceQForParagraph([1, 3], mixed),
+    null,
+    "an unknown labelled quote suppresses the face",
+  );
+
+  const correctedToSameSpeaker = resolve([
+    { q: 1, label: "Bram Ostrin" },
+    { q: 2, label: "Bram Ostrin" },
+  ]);
+  assert.equal(
+    speakerFaceQForParagraph([1, 2], correctedToSameSpeaker),
+    1,
+    "q1 correction can restore a face only when q2 has the same known speaker",
+  );
+  const correctedToUnknown = resolve([
+    { q: 1, label: "Not sure" },
+    { q: 2, label: "Bram Ostrin" },
+  ]);
+  assert.equal(
+    speakerFaceQForParagraph([1, 2], correctedToUnknown),
+    null,
+    "q1 correction to an unknown speaker removes the paragraph face",
+  );
+
+  const sameSpeaker = resolve([
+    { q: 1, label: "Nerissa Vale" },
+    { q: 2, label: "Nerissa Vale" },
+  ]);
+  assert.equal(speakerFaceQForParagraph([1, 2], sameSpeaker), 1);
+  assert.equal(speakerFaceQForParagraph([], sameSpeaker), null);
+  assert.equal(speakerFaceQForParagraph([1, 2], null), null);
 });
 
 test("lightboxStartingFailedUrls starts lightbox on trigger active candidate and falls back honestly", () => {
@@ -886,14 +951,24 @@ test("honest copy, lightbox fallback wiring, non-tabbable portrait focus, and r2
   assert.ok(stylesSource.includes('.play-ui[data-art="off"] .voice-face'));
 
   const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
-  assert.ok(readerSource.includes("speakerFaceUrlsByQuote("));
-  assert.ok(readerSource.includes("speakerFaceUrls={speakerFaceUrls}"));
+  assert.ok(readerSource.includes("speakerFaceResolutionsByQuote("));
+  assert.ok(readerSource.includes("speakerFaceResolutions={speakerFaceResolutions}"));
+  const sharedSource = readFileSync(new URL("../src/client/views/shared.tsx", import.meta.url), "utf8");
+  assert.ok(sharedSource.includes("speakerFaceQForParagraph(labelledQs, resolutions)"));
+  assert.equal(sharedSource.includes("speakerFaceUrls="), false);
 });
 
 test("component wiring pins separate art-source IDs and explicit NPC link intent map", () => {
   const reader = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
   assert.ok(reader.includes("correctionArtBindingFor("));
   assert.ok(reader.includes("buildTurnArtPlan("));
+  assert.ok(
+    reader.includes("usesCorrectionProjection: correctionArtBinding?.projectedBaseTurnId === turn.id"),
+  );
+  assert.ok(
+    reader.includes("turnId: artSourceTurnIdForRow({"),
+    "Paint target uses correction-head art-source Turn ID",
+  );
   assert.ok(reader.includes("useTurnArt(campaignId, artPlan.fetchTurnIds, artEnabled, detail.revision)"));
   assert.ok(reader.includes("aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource)"));
   assert.ok(
@@ -1185,6 +1260,27 @@ test("turn-art-source separates correction art-source Turn ID from base display 
   assert.deepEqual(mixedPlan.fetchTurnIds.sort(), [TURN_A, TURN_B].sort());
 });
 
+test("cancelled art reads are retryable while settled failures stay attempted", () => {
+  const attempted = new Set([TURN_A, TURN_B]);
+  const pending = new Set([TURN_B]);
+  retryCancelledArtFetchIds(attempted, pending);
+  assert.deepEqual([...attempted], [TURN_A], "only the unsettled read becomes eligible for retry");
+
+  attempted.add(TURN_B);
+  pending.clear();
+  retryCancelledArtFetchIds(attempted, pending);
+  assert.deepEqual(
+    [...attempted].sort(),
+    [TURN_A, TURN_B].sort(),
+    "settled outcomes stay attempted and do not create a retry loop",
+  );
+
+  const hook = readFileSync(new URL("../src/client/art/use-turn-art.ts", import.meta.url), "utf8");
+  assert.ok(hook.includes("const pending = new Set(batch);"));
+  assert.ok(hook.includes("pending.delete(turnId);"));
+  assert.ok(hook.includes("retryCancelledArtFetchIds(attempted, pending);"));
+});
+
 test("Campaign body byte cap covers complete schema Unicode worst case and stays bounded", () => {
   assert.ok(CAMPAIGN_BODY_MAX_BYTES % 4096 === 0, "cap rounded to 4 KiB blocks");
   assert.ok(CAMPAIGN_BODY_MAX_BYTES >= 160 * 1024, "cap fits max NPC link Unicode patch");
@@ -1252,6 +1348,7 @@ test("isEngineImageUrl canonicalizes once and rejects encoded SVG, dot, slash, b
 test("engine-image seam calls avatar-generation with purpose avatar/background and no provider branches", async () => {
   const calls = [];
   const fakeFetch = async (url, init) => {
+    if (url === "/api/health") return Response.json({ status: "ok", version: "2.5.4" });
     const body = JSON.parse(init.body);
     calls.push({ url, init, body });
     if (url.endsWith("/preview")) {
@@ -1313,9 +1410,15 @@ test("engine-image seam calls avatar-generation with purpose avatar/background a
   }
 
   await assert.rejects(() => generateEngineImage({ ...bgReq, purpose: "outfit" }, { fetchImpl: fakeFetch }));
-  const failFetch = async () => Response.json({ error: "Engine rejected request" }, { status: 400 });
+  const failFetch = async (url) =>
+    url === "/api/health"
+      ? Response.json({ status: "ok", version: "2.5.4" })
+      : Response.json({ error: "Engine rejected request" }, { status: 400 });
   await assert.rejects(() => generateEngineImage(bgReq, { fetchImpl: failFetch }), /Engine rejected request/);
-  const badDataFetch = async () => Response.json({ image: "data:image/gif;base64,AAAA" });
+  const badDataFetch = async (url) =>
+    url === "/api/health"
+      ? Response.json({ status: "ok", version: "2.5.4" })
+      : Response.json({ image: "data:image/gif;base64,AAAA" });
   const gifResult = await generateEngineImage(bgReq, { fetchImpl: badDataFetch });
   assert.ok(
     gifResult.image.startsWith("data:image/"),
@@ -1334,7 +1437,7 @@ test("engine-image seam calls avatar-generation with purpose avatar/background a
 
 // ---------- source-level boundary pins ----------
 
-test("art source priority, no fake Paint action, and no private card REST in product sources", () => {
+test("art source priority, real painting routes, and no private card REST in product sources", () => {
   const coreArtSource = readFileSync(new URL("../src/core/art.ts", import.meta.url), "utf8");
   assert.ok(coreArtSource.includes("1. Campaign explicit assignment"));
   assert.ok(coreArtSource.includes("2. Sprite resolver"));
@@ -1361,11 +1464,13 @@ test("art source priority, no fake Paint action, and no private card REST in pro
   assert.equal(drawersSource.includes("<SpeakerPortrait url={null}"), false);
   assert.equal(drawersSource.includes("initials"), false);
 
-  // This foundation exposes no painting job route or asset-creation route.
-  assert.equal(serverArtSource.includes("/art/jobs"), false);
+  // CP8 adds explicit reservation/commit and assignment routes; the existing
+  // linked-art read route and source priority stay unchanged.
   const routesSource = readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8");
-  assert.equal(routesSource.includes("/art/jobs"), false);
-  assert.equal(routesSource.includes("/art/assignments"), false);
+  assert.equal(routesSource.includes("/campaigns/:id/art/jobs"), true);
+  assert.equal(routesSource.includes("/campaigns/:id/art/assignments"), true);
+  const artJobsSource = readFileSync(new URL("../src/server/art-jobs.ts", import.meta.url), "utf8");
+  assert.equal(/\bfetch\s*\(/u.test(artJobsSource), false, "painting routes use host facades only");
 
   // avatar-generation URL is isolated to engine-image.ts only.
   const walk = (dir) => {

@@ -561,6 +561,16 @@ export function liveCurrentReaderProjection(
   };
 }
 
+// Maps already-resolved public projections onto reader rows while preserving
+// each base row when no projection exists. The live stream calls this with its
+// unfiltered rows so a concealed instant Turn keeps its action and staged card.
+export function projectReaderTurns(
+  turns: readonly ReaderTurnView[],
+  projectedById: ReadonlyMap<string, ReaderTurnView>,
+): ReaderTurnView[] {
+  return turns.map((turn) => projectedById.get(turn.id) ?? turn);
+}
+
 // Applies a correction head's public scene/story/hereNow projection onto its
 // base reader story Turn for Story so far, Find, and Welcome back while keeping
 // base Turn ID, storyPoint, immutable prose/recap, and chapterCard identity so

@@ -52,6 +52,7 @@ function isObjectLike(value: unknown): value is Record<string, unknown> {
 // calls a host setter.
 export interface HostUiStoreLike {
   readReduceAmbientEffects(): boolean | null;
+  readReviewImagePromptsBeforeSend(): boolean;
   subscribe(listener: () => void): () => void;
 }
 
@@ -72,6 +73,14 @@ export function readHostUiStore(raw?: unknown): HostUiStoreLike | null {
         return state.reduceAmbientEffects;
       } catch {
         return null;
+      }
+    },
+    readReviewImagePromptsBeforeSend(): boolean {
+      try {
+        const state: unknown = (getState as () => unknown).call(uiStore);
+        return isRecord(state) && state.reviewImagePromptsBeforeSend === true;
+      } catch {
+        return false;
       }
     },
     subscribe(listener: () => void): () => void {

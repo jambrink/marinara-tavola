@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CampaignArtView } from "../../core/art.ts";
 import { getCampaignArt } from "../api.ts";
 import { artFetchTurnIds } from "./image-candidates.ts";
+import { retryCancelledArtFetchIds } from "./turn-art-source.ts";
 
 const EMPTY_ART_VIEWS: Record<string, CampaignArtView> = Object.freeze({});
 const BATCH_SIZE = 40;
@@ -58,6 +59,7 @@ export function useTurnArt(
     if (ids.length === 0) return;
     const batch = ids.slice(0, BATCH_SIZE);
     for (const id of batch) attempted.add(id);
+    const pending = new Set(batch);
 
     let cancelled = false;
     let cursor = 0;
@@ -74,6 +76,8 @@ export function useTurnArt(
           });
         } catch {
           // A failed art read leaves words-only presentation for that Turn.
+        } finally {
+          pending.delete(turnId);
         }
       }
     };
@@ -82,6 +86,7 @@ export function useTurnArt(
     });
     return () => {
       cancelled = true;
+      retryCancelledArtFetchIds(attempted, pending);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, campaignId, resetKey, turnIdsKey, batchTick]);
