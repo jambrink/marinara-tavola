@@ -1907,6 +1907,17 @@ export function recordsFailureNotice<T extends { code: string }>(notices: readon
   return notices.find((notice) => notice.code === NOTICE_CODES.recordsFailed) ?? null;
 }
 
+// The Records recovery control regenerates the head Turn, so it must follow the
+// same eligibility rule the server enforces. A Roll Turn stored a revealed
+// check result, and the regenerate route refuses it with regenerate_revealed.
+// A correction Turn is refused with regenerate_correction. Offering Try again
+// on either kind would promise an operation the server must reject; the player
+// keeps the Correct and History controls on the records-failed notice instead.
+export function recordsRecoveryRegenerateEligible(turnKind: string | null | undefined): boolean {
+  if (turnKind === null || turnKind === undefined) return false;
+  return turnKind !== "roll" && turnKind !== "correction" && turnKind !== "back_off";
+}
+
 export const PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE = NOTICE_CODES.planOutputExhausted;
 export const PLAN_OUTPUT_EXHAUSTED_NOTICE_MESSAGE =
   "The story director could not refresh: the model ran out of output. Try a different Plan model in Settings.";
@@ -5394,27 +5405,8 @@ export function groupQuestsByStatus<T extends { status: string }>(
   return { leads, quests: rest };
 }
 
-// One shared player-facing label for quest statuses. Every stored `abandoned`
-// status reads as "Left unfinished" on player surfaces, whether the quest was
-// closed automatically when its thread closed or abandoned through another
-// path. The wording never suggests the player gave up. GM and raw views may
-// show the stored status instead.
-export function playerQuestStatusLabel(status: string): string {
-  switch (status) {
-    case "offered":
-      return "Offered";
-    case "active":
-      return "Active";
-    case "resolved":
-      return "Resolved";
-    case "failed":
-      return "Failed";
-    case "abandoned":
-      return "Left unfinished";
-    default:
-      return status;
-  }
-}
+import { playerQuestStatusLabel } from "../core/limits.ts";
+export { playerQuestStatusLabel };
 
 export const SETUP_STAGES = ["guided", "edit", "review"] as const;
 export type SetupStage = (typeof SETUP_STAGES)[number];

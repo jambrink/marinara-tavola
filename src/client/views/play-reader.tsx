@@ -57,6 +57,7 @@ import {
   readTurnFlagsForChain,
   recordsCorrectionTarget,
   recordsFailureNotice,
+  recordsRecoveryRegenerateEligible,
   RECORDS_FAILURE_NOTICE_CODE,
   decideHeadMoveError,
   searchFindPool,
@@ -1427,6 +1428,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     setIdeasOpen((value) => !value);
   };
   const recordsFailure = headTurnView ? recordsFailureNotice(headTurnView.notices) : null;
+  const recordsRecoveryEligible = recordsRecoveryRegenerateEligible(headTurnView?.kind);
   const recordsCorrectionTab = recordsCorrectionTarget(headTurnView?.stateAfter);
   const planOutputExhausted = planOutputExhaustedNotice(headTurnView?.stateAfter);
 
@@ -4311,7 +4313,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 No ideas were offered.
                               </p>
                             )}
-                            {recordsFailure && onRetryRecords && headTurnId ? (
+                            {recordsFailure && onRetryRecords && headTurnId && recordsRecoveryEligible ? (
                               <div className="records-recovery" data-testid="records-recovery">
                                 {!recordsRecoveryConfirmOpen ? (
                                   <button
