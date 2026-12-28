@@ -1403,7 +1403,14 @@ export async function runStoryStep(ctx) {
   assert.equal(failTurnResponse.status, 200, "Records failure GET turn");
   const failView = failTurnResponse.json?.turn;
   assert.equal(failView?.prose, SCRIPTED_PROSE.recordsFail, "Records failure turn stores the prose");
-  assert.deepEqual(failView?.suggestions, [], "Records failure turn has no Ideas");
+  assert.deepEqual(
+    failView?.suggestions,
+    [
+      { kind: "say", text: "I ask Nerissa Vale what they make of this." },
+      { kind: "do", text: "I take a moment to look around and take stock." },
+    ],
+    "Records failure turn stores deterministic fallback Ideas",
+  );
   assert.ok(
     (failView?.notices ?? []).some((entry) => entry.code === "records_failed"),
     "Records failure notice code is stored",
@@ -1416,6 +1423,38 @@ export async function runStoryStep(ctx) {
   assert.equal(failGm.gm.checkDecision?.status, "none", "Records failure decision status");
   assertIso(failGm.gm.timing?.requestedAt, "Records failure requestedAt");
   assertIso(failGm.gm.timing?.proseReadyAt, "Records failure proseReadyAt");
+
+  // The player can open and use the fallback Ideas on the Records-failure Turn.
+  const callsBeforeFailIdeas = provider.totalCalls();
+  const failIdeasDetails = element.locator('[data-testid="ideas"]');
+  await failIdeasDetails.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await failIdeasDetails.evaluate((node) => node.open),
+    false,
+    "Records failure Ideas start collapsed",
+  );
+  await element.locator('[data-testid="ideas-toggle"]').click();
+  await waitForCondition(
+    async () => await failIdeasDetails.evaluate((node) => node.open),
+    5_000,
+    "Records failure Ideas opened",
+  );
+  const failIdeaKind = await browserProof.clickIdeaButton(page, 0);
+  await delay(300);
+  const afterFailIdea = await browserProof.composerState(page);
+  assert.equal(failIdeaKind, "say", "Records failure fallback Say Idea exposes its kind");
+  assert.equal(afterFailIdea.sayChecked, true, "Records failure fallback Say Idea fills Say");
+  assert.equal(
+    afterFailIdea.text,
+    "I ask Nerissa Vale what they make of this.",
+    "Records failure fallback Say Idea fills the composer",
+  );
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeFailIdeas,
+    "Records failure Idea fill made no provider call",
+  );
+
   const callsBeforeCorrectLink = provider.totalCalls();
   const correctLink = element.locator('[data-testid="records-failed-correct"]');
   await correctLink.focus();

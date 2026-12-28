@@ -2200,10 +2200,96 @@ test("an instant act Records failure keeps roll and response.check with fallback
   assert.ok(turn.response.check);
   assert.equal(turn.response.check.stake, "Lift the purse");
   assert.equal(turn.response.check.backOff, "allowed");
-  assert.ok(turn.response.suggestions.length > 0, "Records failure still provides fallback Ideas");
-  assert.ok(turn.response.suggestions.every((s) => s.kind === "say" || s.kind === "do"));
+  assert.deepEqual(
+    turn.response.suggestions,
+    [
+      { kind: "say", text: "I ask Ferryman what they make of this." },
+      { kind: "do", text: "I take a moment to look around and take stock." },
+    ],
+    "Records failure provides exact deterministic fallback Ideas",
+  );
   assert.equal(turn.checkDecision.status, "check");
   assert.ok(turn.notices.some((notice) => notice.code === "records_failed"));
+});
+
+test("Records failure fallback Ideas omit unknown, absent, and inactive NPCs", async (t) => {
+  const { chat } = queueChat({
+    decision: [decisionReply(null)],
+    narrator: [proseReply("Rain falls."), proseReply("You wait.")],
+    records: [
+      openingRecordsReply({
+        scene: { location: "River dock", present: ["new:npc:0", "new:npc:1", "new:npc:2"] },
+        npcs: [
+          { op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: true, role: "Guide" },
+          { op: "create", ref: "new:npc:1", name: "Stranger", knownToPlayer: false, role: "Watcher" },
+          {
+            op: "create",
+            ref: "new:npc:2",
+            name: "Guard",
+            knownToPlayer: true,
+            role: "Guard",
+            status: "inactive",
+          },
+        ],
+      }),
+      { content: "not json", finishReason: "stop" },
+      { content: "not json", finishReason: "stop" },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-fallback-no-eligible", opened.requestId, {
+    kind: "do",
+    text: "Wait.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  assert.equal(turn.records.status, "failed");
+  // Only the Do fallback: the known Ferryman is present, but the unknown
+  // Stranger and the inactive Guard must not leak into an Idea. The first
+  // eligible NPC in snapshot order is the Ferryman.
+  assert.deepEqual(
+    turn.response.suggestions,
+    [
+      { kind: "say", text: "I ask Ferryman what they make of this." },
+      { kind: "do", text: "I take a moment to look around and take stock." },
+    ],
+    "unknown and inactive NPCs never leak into fallback Ideas",
+  );
+  const suggestionText = turn.response.suggestions.map((s) => s.text).join(" ");
+  assert.ok(!suggestionText.includes("Stranger"), "unknown NPC name absent from Ideas");
+  assert.ok(!suggestionText.includes("Guard"), "inactive NPC name absent from Ideas");
+});
+
+test("Records failure fallback Ideas with no eligible present NPC give only the Do Idea", async (t) => {
+  const { chat } = queueChat({
+    decision: [decisionReply(null)],
+    narrator: [proseReply("Rain falls."), proseReply("You stand alone.")],
+    records: [
+      openingRecordsReply({
+        scene: { location: "Empty dock", present: [] },
+        npcs: [],
+      }),
+      { content: "not json", finishReason: "stop" },
+      { content: "not json", finishReason: "stop" },
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  const act = await commitAct(host, campaignId, "req-fallback-no-npc", opened.requestId, {
+    kind: "do",
+    text: "Look around.",
+  });
+  const turn = host.documents.peek(act.turnId).data;
+  assert.equal(turn.records.status, "failed");
+  assert.deepEqual(
+    turn.response.suggestions,
+    [{ kind: "do", text: "I take a moment to look around and take stock." }],
+    "no eligible NPC gives only the Do fallback Idea",
+  );
 });
 
 test("a Roll job shows its roll at start", async (t) => {

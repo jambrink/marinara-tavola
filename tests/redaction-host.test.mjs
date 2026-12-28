@@ -281,6 +281,12 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   assert.equal(gm.checkDecision.status, "none");
   assert.equal(gm.records.status, "applied");
   assert.equal(gm.notices.length, hiddenNotices.length);
+  assert.ok(
+    gm.notices.some(
+      (notice) => notice.code === "thread_left_behind" && notice.message === "Left behind: The Side Road.",
+    ),
+    "thread_left_behind stays in the GM view",
+  );
   assert.equal(gm.model.promptCharacters > 0, true);
   assert.equal(gm.checkDecision.model.promptCharacters > 0, true);
   assert.equal(gm.records.model.promptCharacters > 0, true);

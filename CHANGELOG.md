@@ -69,6 +69,12 @@ This release adds the play-screen UI: a paged public reader, the new play screen
 - Plan-family prompts now write conclusions as decisive situations with incompatible wants. They state what refusal or escape changes. A conclusion may name a place, but never requires the player character to travel there or be present. Other people can still act when the player character is away. New system caps and lengths are listed below.
 - Records asks for `advanced` (`Put a live thread in advanced when...`) when prose materially changes a live thread, including approach, resistance, flight, and refusal. Records validation also accepts the narrow `advancedThreads` alias only when `advanced` is absent. Canonical `advanced` always wins.
 
+### Soak fixes
+
+- A Records failure no longer leaves the turn with zero Ideas. The turn keeps deterministic fallback Ideas: a Say Idea for a present known person and a Do Idea to take stock. A pending check still shows no Ideas because you must Roll or Back off first. The `records_failed` notice and its Correct and History actions stay visible.
+- A quest may now go directly from `offered` to `resolved` when the story treats the goal as settled. A Records proposal to set a `triggered` pressure back to `active` is a harmless no-op because code resolves triggered pressures at chapter end, so code ignores it instead of rejecting it. Other invalid transitions still fail.
+- The `thread_left_behind` notice now appears only in GM notes, never on player surfaces. Overlong notice text cuts at the last sentence end within the 300-code-point cap, else at a word boundary with an ellipsis, never mid-word.
+
 ### System caps and versions
 
 - System caps in UTF-16 characters are Narrator 6,200, Records 7,015, Decision 4,150, Plan 4,400, Story Plan 5,600, Replan 3,500, and chapter Replan 4,600.
