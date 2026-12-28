@@ -2180,7 +2180,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.equal(recordsText.includes("thread:3"), false);
   assert.ok(
     recordsText.includes(
-      "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it. If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.",
+      "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Put a live thread in advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it. If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.",
     ),
   );
   const nonFinaleRecords = buildRecordsMessages({
@@ -5286,6 +5286,88 @@ test("Records parser drops raw sayCovered with records_item_dropped and never re
   }
 });
 
+test("Records validator maps raw advancedThreads alias only when canonical advanced is absent", () => {
+  const context = {
+    probeId: "req-advanced-alias",
+    opening: false,
+    existing: {
+      npcs: {},
+      quests: {},
+      pressures: {},
+      facts: {},
+      threads: { "thread:1": {}, "thread:2": {} },
+    },
+    parentSceneLocation: "Vault door",
+    playerName: "Mira",
+    checkPending: false,
+  };
+  const baseReply = {
+    recap: "Mira turns from the door and runs.",
+    usedComplication: false,
+    scene: { location: "Side street" },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [],
+  };
+  const aliasNotice = {
+    code: NOTICE_CODES.recordsItemDropped,
+    path: "records.advancedThreads",
+    message: "An unknown top-level field was removed.",
+  };
+  const aliasNotices = (result) =>
+    result.notices.filter((notice) => notice.path === "records.advancedThreads");
+
+  // (a) advancedThreads alone supplies validated advanced ids and keeps the drop notice.
+  {
+    const result = validateRecordsResponse({ ...baseReply, advancedThreads: ["thread:1", "2"] }, context);
+    assert.equal(result.ok, true, JSON.stringify(result.formatErrors));
+    assert.equal(responseRequiresRepair(result), false);
+    assert.deepEqual(result.value.changes.threads, {
+      advanced: ["thread:1", "thread:2"],
+      closed: [],
+    });
+    assert.deepEqual(aliasNotices(result), [aliasNotice]);
+  }
+
+  // (b) Canonical advanced plus alias: canonical wins, alias is dropped with notice, never merged.
+  for (const [canonical, expected] of [
+    [["thread:2"], ["thread:2"]],
+    [[], []],
+    [null, []],
+  ]) {
+    const result = validateRecordsResponse(
+      { ...baseReply, advanced: canonical, advancedThreads: ["thread:1"] },
+      context,
+    );
+    assert.equal(result.ok, true, JSON.stringify(result.formatErrors));
+    assert.equal(responseRequiresRepair(result), false);
+    assert.deepEqual(result.value.changes.threads, { advanced: expected, closed: [] });
+    assert.deepEqual(aliasNotices(result), [aliasNotice]);
+  }
+
+  // (c) Unrelated unknown top-level keys (including raw `closed`) are still dropped and never mapped.
+  for (const key of ["closed", "unrelatedThreadProgress"]) {
+    const result = validateRecordsResponse({ ...baseReply, [key]: ["thread:1"] }, context);
+    assert.equal(result.ok, true, JSON.stringify(result.formatErrors));
+    assert.equal(responseRequiresRepair(result), false);
+    assert.deepEqual(result.value.changes.threads, { advanced: [], closed: [] });
+    assert.equal(key in result.value, false);
+    assert.deepEqual(aliasNotices(result), []);
+    assert.deepEqual(
+      result.notices.filter((notice) => notice.path === `records.${key}`),
+      [
+        {
+          code: NOTICE_CODES.recordsItemDropped,
+          path: `records.${key}`,
+          message: "An unknown top-level field was removed.",
+        },
+      ],
+    );
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Main plan detail gating on the Narrator main thread line.
 
@@ -5832,7 +5914,7 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
 
   // Records closed-thread line and finaleStarting behavior.
   const recordsClosedLine =
-    "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+    "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Put a live thread in advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
   const finaleHowSentence =
     " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
   const turnedPlan = plan({

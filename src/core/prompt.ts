@@ -464,7 +464,7 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
 }
 
 export const RECORDS_CLOSED_THREAD_LINE =
-  "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+  "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Put a live thread in advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
 
 export const RECORDS_FINALE_HOW_SENTENCE =
   " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
