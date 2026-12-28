@@ -380,8 +380,8 @@ export async function runStoryEndStep(ctx) {
   assert.equal(oldQuest?.pressureId, "pressure:1", "the old quest still references its pressure");
   assert.equal(
     storyPlanAct.detail.headTurn?.stateAfter?.quests?.find((quest) => quest.id === "quest:1")?.status,
-    "active",
-    "the old quest stays active in the new story",
+    "abandoned",
+    "the old quest is abandoned when its story thread closes",
   );
 
   // New story UI and prose.
@@ -408,6 +408,18 @@ export async function runStoryEndStep(ctx) {
     "Story 2 · Chapter 1 of 2",
     "World tab shows the new story line",
   );
+  await browserProof.openCampaignTab(page, "quests");
+  const abandonedQuestCard = element.locator('[data-testid="quest-record"][data-record-id="quest:1"]');
+  await abandonedQuestCard.waitFor({ state: "visible", timeout: 15_000 });
+  const abandonedQuestText = (await abandonedQuestCard.textContent()) ?? "";
+  assert.ok(
+    abandonedQuestText.includes("Left unfinished"),
+    "Quests tab shows the player-safe label for the abandoned quest",
+  );
+  assert.ok(
+    !abandonedQuestText.includes("Abandoned"),
+    "Quests tab never shows the raw stored status for the abandoned quest",
+  );
 
   const campaignCalls = provider.callsSince(callsBeforeOpening);
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
@@ -430,7 +442,7 @@ export async function runStoryEndStep(ctx) {
   assert.equal(provider.callsForScenario("storyPlan").length, 1, "the campaign ran one Story Plan");
 
   return {
-    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest stayed active, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
+    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     storyEnd: {

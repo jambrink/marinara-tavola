@@ -1455,6 +1455,56 @@ export async function runStoryStep(ctx) {
     "Records failure Idea fill made no provider call",
   );
 
+  // The Records recovery control sits beside the open fallback Ideas. It opens
+  // a confirmation that states a new Turn version is created. Cancel makes no
+  // provider call and preserves the current Turn and Ideas. The control can be
+  // reopened after Cancel.
+  const callsBeforeRecovery = provider.totalCalls();
+  const recoveryControl = element.locator('[data-testid="records-recovery"]');
+  await recoveryControl.waitFor({ state: "visible", timeout: 10_000 });
+  const recoveryOpenButton = element.locator('[data-testid="records-recovery-open"]');
+  assert.equal(
+    await recoveryOpenButton.isVisible(),
+    true,
+    "Records recovery Try again button is visible beside the fallback Ideas",
+  );
+  await recoveryOpenButton.click();
+  const recoveryConfirm = element.locator('[data-testid="records-recovery-confirm"]');
+  await recoveryConfirm.waitFor({ state: "visible", timeout: 10_000 });
+  const recoveryConfirmText = (await recoveryConfirm.textContent()) ?? "";
+  assert.ok(
+    recoveryConfirmText.includes("creates a new version of"),
+    "Records recovery confirmation states a new Turn version is created",
+  );
+  const recoveryCancelButton = element.locator('[data-testid="records-recovery-cancel"]');
+  await recoveryCancelButton.click();
+  await recoveryConfirm.waitFor({ state: "hidden", timeout: 10_000 });
+  assert.equal(provider.totalCalls(), callsBeforeRecovery, "Records recovery Cancel made no provider call");
+  // The current Turn and its fallback Ideas are preserved after Cancel.
+  const failViewAfterCancel = await ctx.api(
+    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(failTurnId)}`,
+  );
+  assert.equal(failViewAfterCancel.status, 200, "Records failure GET turn after recovery Cancel");
+  assert.deepEqual(
+    failViewAfterCancel.json?.turn?.suggestions,
+    [
+      { kind: "say", text: "I ask Nerissa Vale what they make of this." },
+      { kind: "do", text: "I take a moment to look around and take stock." },
+    ],
+    "Records failure fallback Ideas are preserved after recovery Cancel",
+  );
+  // The control can be reopened after Cancel.
+  await recoveryOpenButton.click();
+  await recoveryConfirm.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(await recoveryConfirm.isVisible(), true, "Records recovery confirmation reopens after Cancel");
+  await recoveryCancelButton.click();
+  await recoveryConfirm.waitFor({ state: "hidden", timeout: 10_000 });
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeRecovery,
+    "Records recovery second Cancel made no provider call",
+  );
+
   const callsBeforeCorrectLink = provider.totalCalls();
   const correctLink = element.locator('[data-testid="records-failed-correct"]');
   await correctLink.focus();

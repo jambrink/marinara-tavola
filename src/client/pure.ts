@@ -5394,10 +5394,11 @@ export function groupQuestsByStatus<T extends { status: string }>(
   return { leads, quests: rest };
 }
 
-// One shared player-facing label for quest statuses. A quest closed
-// automatically when its thread closed reads as "Left unfinished" so the
-// wording never suggests the player gave up. GM and raw views may show the
-// stored status instead.
+// One shared player-facing label for quest statuses. Every stored `abandoned`
+// status reads as "Left unfinished" on player surfaces, whether the quest was
+// closed automatically when its thread closed or abandoned through another
+// path. The wording never suggests the player gave up. GM and raw views may
+// show the stored status instead.
 export function playerQuestStatusLabel(status: string): string {
   switch (status) {
     case "offered":
