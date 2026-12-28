@@ -263,6 +263,7 @@ export interface PlayReaderViewProps {
   regenerateProgressElement: ReactNode;
   playChecking: boolean;
   onRefreshCampaignDetail: () => Promise<CampaignDetailResponse | null>;
+  onRetryRecords: ((targetTurnId: string) => void) | null;
 }
 
 function turnDomId(id: string): string {
@@ -366,6 +367,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     regenerateProgressElement,
     playChecking,
     onRefreshCampaignDetail,
+    onRetryRecords,
   } = props;
 
   const headTurnView: TurnView | null = detail.headTurn;
@@ -1399,10 +1401,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // summary button is on the writing bar: Shown restores it collapsed, Hidden
   // removes it. Only explicit clicks write it. Scroll never writes it.
   const [ideasOpen, setIdeasOpen] = useState(false);
+  const [recordsRecoveryConfirmOpen, setRecordsRecoveryConfirmOpen] = useState(false);
   const [ideasHeadTurnId, setIdeasHeadTurnId] = useState<string | null>(headTurnId);
   if (ideasHeadTurnId !== headTurnId) {
     setIdeasHeadTurnId(headTurnId);
     setIdeasOpen(false);
+    setRecordsRecoveryConfirmOpen(false);
   }
   const showIdeas =
     isLiveView &&
@@ -4307,6 +4311,51 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 No ideas were offered.
                               </p>
                             )}
+                            {recordsFailure && onRetryRecords && headTurnId ? (
+                              <div className="records-recovery" data-testid="records-recovery">
+                                {!recordsRecoveryConfirmOpen ? (
+                                  <button
+                                    type="button"
+                                    data-testid="records-recovery-open"
+                                    disabled={composerLocked || !liveActionReady}
+                                    onClick={() => setRecordsRecoveryConfirmOpen(true)}
+                                  >
+                                    Try again
+                                  </button>
+                                ) : (
+                                  <div
+                                    className="records-recovery-confirm"
+                                    data-testid="records-recovery-confirm"
+                                  >
+                                    <p>
+                                      The GM could not refresh ideas. Try again creates a new version of this
+                                      turn.
+                                    </p>
+                                    <div className="tavola-actions">
+                                      <button
+                                        type="button"
+                                        className="tavola-primary"
+                                        data-testid="records-recovery-confirm-button"
+                                        disabled={composerLocked || !liveActionReady}
+                                        onClick={() => {
+                                          setRecordsRecoveryConfirmOpen(false);
+                                          onRetryRecords(headTurnId);
+                                        }}
+                                      >
+                                        Try again
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid="records-recovery-cancel"
+                                        onClick={() => setRecordsRecoveryConfirmOpen(false)}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
 

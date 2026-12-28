@@ -1966,6 +1966,77 @@ test("Records failure preserves exact prose while a code-owned push still commit
   );
 });
 
+test("regenerating a Records-failure turn runs Records again and restores normal Ideas", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    records: [
+      openingRecordsReply(),
+      recordsReply({ recap: "First idle." }),
+      recordsReply({ recap: "Second idle." }),
+      // The format failure is repeated so the one repair attempt also fails.
+      { content: "not json", finishReason: "stop" },
+      { content: "not json", finishReason: "stop" },
+      recordsReply({
+        recap: "Recovered.",
+        suggestions: [
+          { kind: "say", text: "I ask the ferryman about the road." },
+          { kind: "do", text: "I study the dock." },
+        ],
+      }),
+    ],
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  const act1 = await commitAct(host, campaignId, "req-recovery-1", opening.requestId, {
+    kind: "do",
+    text: "Wait one.",
+  });
+  const act2 = await commitAct(host, campaignId, "req-recovery-2", act1.requestId, {
+    kind: "do",
+    text: "Wait two.",
+  });
+
+  // The third act fails Records and commits with fallback Ideas.
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/turns`, {
+    requestId: "req-recovery-3",
+    expectedHeadRequestId: act2.requestId,
+    action: { kind: "do", text: "Wait three." },
+  });
+  assert.equal(started.status, 202);
+  const settled = await waitForJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "committed");
+  const failedTurn = host.documents.peek(started.body.turnId).data;
+  assert.equal(failedTurn.records.status, "failed");
+  assert.ok(failedTurn.response.suggestions.length > 0, "fallback Ideas are present");
+  assert.equal(
+    failedTurn.notices.some((notice) => notice.code === "records_failed"),
+    true,
+  );
+
+  // Regenerating the failed turn re-runs Records. The scripted reply now
+  // succeeds, so the regenerated turn carries normal GM Ideas and no
+  // records_failed notice.
+  const regenerated = await commitRegenerate(
+    host,
+    campaignId,
+    "req-recovery-regen",
+    started.body.turnId,
+    "req-recovery-3",
+  );
+  const regeneratedTurn = host.documents.peek(regenerated.turnId).data;
+  assert.equal(regeneratedTurn.records.status, "applied");
+  assert.equal(
+    regeneratedTurn.notices.some((notice) => notice.code === "records_failed"),
+    false,
+  );
+  assert.deepEqual(
+    regeneratedTurn.response.suggestions.map((entry) => entry.text),
+    ["I ask the ferryman about the road.", "I study the dock."],
+  );
+});
+
 test("ROLL and Back off suppress push, and cancelling during deciding leaves no Turn", async (t) => {
   let resolveDecision;
   const pendingDecision = new Promise((resolve) => {

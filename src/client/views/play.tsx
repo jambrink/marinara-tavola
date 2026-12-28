@@ -2556,6 +2556,7 @@ export function PlayView({
               regenerateProgressElement={regenerateProgressElement}
               playChecking={checking}
               onRefreshCampaignDetail={refreshDetail}
+              onRetryRecords={(targetTurnId) => void startRegenerateRequest(targetTurnId)}
             />
           ) : (turnLost || headMissingActive) && (detail.progress?.nodeCount ?? 0) > 0 ? (
             <div className="tavola-stack" data-testid="play-turn">
