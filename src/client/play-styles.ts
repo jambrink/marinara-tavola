@@ -272,7 +272,9 @@ export const PLAY_STYLES = `
 
   /* Turns */
   .play-ui .turn {
-    display: grid; grid-template-columns: minmax(24px, 1fr) minmax(0, var(--prose-w)) minmax(24px, 1fr);
+    /* Keep the notes' 2rem margin and the stream gutter inside the scroller.
+       Large host text can shrink the flexible side tracks. */
+    display: grid; grid-template-columns: minmax(24px, 1fr) minmax(0, var(--prose-w)) minmax(max(24px, 2rem), 1fr);
     margin: 0 0 46px;
   }
   .play-ui .turn-main { grid-column: 2; min-width: 0; padding-top: 24px; border-top: 2px solid var(--line-strong); }

@@ -1737,6 +1737,77 @@ export async function runResponsiveStep(ctx) {
     );
     await captureOn(zoomPage, "cp3-zoom200-reading-390.png", ".play-ui", { block: "nearest" });
 
+    await zoomPage.setViewportSize({ width: 1440, height: 900 });
+    await delay(400);
+    const desktopTurnContainmentAt200 = await zoomPage.evaluate(() => {
+      const host = document.querySelector("marinara-capability-tavola");
+      const root = host?.shadowRoot;
+      const scroller = root?.querySelector('[data-testid="story-scroll"]');
+      const article = root?.querySelector("article.turn.is-current");
+      if (!host || !root || !scroller || !article) {
+        return { ok: false, error: "200% desktop current Turn or story scroller is missing" };
+      }
+      scroller.scrollLeft = 0;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const notes = article.querySelector(":scope > .turn-notes");
+      const notesRect = notes?.getBoundingClientRect();
+      const controlsOutside = Array.from(
+        article.querySelectorAll("button, textarea, input, select, summary, a[href]"),
+      ).flatMap((control) => {
+        const rect = control.getBoundingClientRect();
+        if (
+          (rect.width === 0 && rect.height === 0) ||
+          (rect.left >= scrollerRect.left - 1 && rect.right <= scrollerRect.right + 1)
+        ) {
+          return [];
+        }
+        return [
+          {
+            name: (control.getAttribute("aria-label") ?? control.textContent ?? "")
+              .trim()
+              .replace(/\s+/gu, " ")
+              .slice(0, 80),
+            left: rect.left,
+            right: rect.right,
+          },
+        ];
+      });
+      const result = {
+        rootFontSize: getComputedStyle(document.documentElement).fontSize,
+        viewportWidth: window.innerWidth,
+        documentScrollWidth: document.documentElement.scrollWidth,
+        hostClientWidth: host.clientWidth,
+        hostScrollWidth: host.scrollWidth,
+        scrollerClientWidth: scroller.clientWidth,
+        scrollerScrollWidth: scroller.scrollWidth,
+        scrollerLeft: scrollerRect.left,
+        scrollerRight: scrollerRect.right,
+        notesDisplay: notes ? getComputedStyle(notes).display : null,
+        notesLeft: notesRect?.left ?? null,
+        notesRight: notesRect?.right ?? null,
+        articleClientWidth: article.clientWidth,
+        articleScrollWidth: article.scrollWidth,
+        controlsOutside,
+      };
+      return {
+        ...result,
+        ok:
+          result.rootFontSize === "34px" &&
+          result.notesDisplay === "block" &&
+          result.documentScrollWidth <= result.viewportWidth + 1 &&
+          result.hostScrollWidth <= result.hostClientWidth + 1 &&
+          result.scrollerScrollWidth <= result.scrollerClientWidth + 1 &&
+          result.notesLeft >= result.scrollerLeft - 1 &&
+          result.notesRight <= result.scrollerRight + 1 &&
+          result.controlsOutside.length === 0,
+      };
+    });
+    assert.equal(
+      desktopTurnContainmentAt200.ok,
+      true,
+      `200% desktop Turn content stays inside the story scroller: ${JSON.stringify(desktopTurnContainmentAt200)}`,
+    );
+
     zoom = {
       hostFontSizeBefore,
       rootFontSize,
@@ -1746,6 +1817,7 @@ export async function runResponsiveStep(ctx) {
       fontScaleRatios,
       overflowAt200Expanded,
       overflowAt200Tucked,
+      desktopTurnContainmentAt200,
       readingAt200,
       ...zoomCheck,
     };
@@ -1768,7 +1840,7 @@ export async function runResponsiveStep(ctx) {
 
   return {
     summary:
-      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors. CP7 checks verified the shared Art generation foundation, owner link controls, art source priority, linked art without an image connection, image-error fallback, original unlinked and unintroduced NPC no-image rules, Art Off with no images or figure triggers, cross-line place painting reuse and lightbox focus, large floated speaker faces at phone and 200% zoom, and admin-secret-only <img> loading. CP8 checks used the deterministic image-gateway fake for exact prompt preview/review, linked and original portrait painting, place generation and measured grades, exact-place manual reuse, old-art retention on preview/provider failure, no automatic paid retry, no generation on re-entry, and neutral canvas-failure colours.",
+      "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. At 200% desktop width, margin notes and every current turn control stayed inside the story scroller. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors. CP7 checks verified the shared Art generation foundation, owner link controls, art source priority, linked art without an image connection, image-error fallback, original unlinked and unintroduced NPC no-image rules, Art Off with no images or figure triggers, cross-line place painting reuse and lightbox focus, large floated speaker faces at phone and 200% zoom, and admin-secret-only <img> loading. CP8 checks used the deterministic image-gateway fake for exact prompt preview/review, linked and original portrait painting, place generation and measured grades, exact-place manual reuse, old-art retention on preview/provider failure, no automatic paid retry, no generation on re-entry, and neutral canvas-failure colours.",
     viewport: { width: 390, height: 844 },
     normal,
     zoom,
