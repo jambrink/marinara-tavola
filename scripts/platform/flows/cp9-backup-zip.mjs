@@ -363,5 +363,117 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     naturalWidth,
   };
 
+  // 8. Forced-colors pass (CP10): one Chromium forced-colors emulation over
+  // Play (reading + composer), one modal (Look drawer), and the Settings backup
+  // section. Checks visible focus, element bounds within the viewport,
+  // actionable controls, and zero page errors. Deliberately small: no
+  // restyling, no expanded matrix. Uses targeted bounding-rect checks so
+  // pre-existing overflow elsewhere on the page is not misattributed.
+  const forcedColorsErrors = [];
+  const onForcedColorsPageError = (err) => forcedColorsErrors.push(String(err?.stack ?? err));
+  page.on("pageerror", onForcedColorsPageError);
+
+  await page.emulateMedia({ forcedColors: "active" });
+
+  // Play: story prose and composer remain visible; composer focus is visible.
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 10_000 });
+  const composerText = element.locator('[data-testid="composer-text"]');
+  await composerText.waitFor({ state: "visible", timeout: 10_000 });
+  await composerText.focus();
+  const composerFocusVisible = await composerText.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return (
+      (style.outlineStyle !== "none" && style.outlineWidth !== "0px") ||
+      (style.borderStyle !== "none" && style.borderWidth !== "0px")
+    );
+  });
+  assert.ok(composerFocusVisible, "forced-colors composer shows a visible focus indicator");
+  const storyBounds = await element.locator('[data-testid="story"]').evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
+  });
+  assert.ok(
+    storyBounds.left >= -1 && storyBounds.right <= storyBounds.viewportWidth + 1,
+    `forced-colors story stays within the viewport: ${JSON.stringify(storyBounds)}`,
+  );
+  await ui.capture("cp10-forced-colors-play.png", '[data-testid="story"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="story"]', '[data-testid="composer-text"]'],
+  });
+
+  // One modal: Look drawer opens, focus stays visible inside, Escape closes.
+  // Wait for the 0.18s opening animation (translateX(14px) to none) to finish
+  // before measuring bounds.
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await page.waitForTimeout(250);
+  const drawerBounds = await element.locator('[data-testid="play-drawer"]').evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
+  });
+  assert.ok(
+    drawerBounds.left >= -1 && drawerBounds.right <= drawerBounds.viewportWidth + 1,
+    `forced-colors drawer stays within the viewport: ${JSON.stringify(drawerBounds)}`,
+  );
+  await page.keyboard.press("Tab");
+  const drawerFocusVisible = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const active = root?.activeElement;
+    if (!active) return false;
+    const style = getComputedStyle(active);
+    return (
+      (style.outlineStyle !== "none" && style.outlineWidth !== "0px") ||
+      (style.borderStyle !== "none" && style.borderWidth !== "0px")
+    );
+  });
+  assert.ok(drawerFocusVisible, "forced-colors drawer control shows a visible focus indicator");
+  await ui.capture("cp10-forced-colors-drawer.png", '[data-testid="play-drawer"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="play-drawer"]'],
+  });
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+  // Backup: Settings backup section stays visible with enabled export buttons.
+  await element.locator('[data-testid="tab-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  const backupSection = element.locator('[aria-labelledby="tavola-settings-backup-heading"]');
+  await backupSection.waitFor({ state: "visible", timeout: 10_000 });
+  const backupBounds = await backupSection.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
+  });
+  assert.ok(
+    backupBounds.left >= -1 && backupBounds.right <= backupBounds.viewportWidth + 1,
+    `forced-colors backup section stays within the viewport: ${JSON.stringify(backupBounds)}`,
+  );
+  const exportButton = element.locator('[data-testid="export-backup"]');
+  await exportButton.waitFor({ state: "visible", timeout: 10_000 });
+  assert.ok(await exportButton.isEnabled(), "forced-colors export button is enabled");
+  const exportZipButton = element.locator('[data-testid="export-backup-zip"]');
+  assert.ok(await exportZipButton.isEnabled(), "forced-colors ZIP export button is enabled");
+  await ui.capture("cp10-forced-colors-backup.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
+  });
+
+  // Reset forced colors and verify zero page errors across the pass.
+  await page.emulateMedia({ forcedColors: "none" });
+  page.off("pageerror", onForcedColorsPageError);
+  assert.deepEqual(forcedColorsErrors, [], "no page errors during forced-colors pass");
+
+  results.forcedColors = {
+    playVisible: true,
+    storyWithinViewport: true,
+    composerFocusVisible,
+    drawerVisible: true,
+    drawerWithinViewport: true,
+    drawerFocusVisible,
+    backupVisible: true,
+    backupWithinViewport: true,
+    exportButtonsEnabled: true,
+    noPageErrors: true,
+  };
+
   return results;
 }
