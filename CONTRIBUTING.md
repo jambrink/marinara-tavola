@@ -201,11 +201,11 @@ Timing and direction rules live in `src/core/rules.ts`, `src/core/arcs.ts`, and 
   - On the final chapter both branches make `storyEnded(plan)` true on that turn. `narratorStoryEndLineFor` emits the single `STORY END` line on that `world_resolves` turn. The next eligible fresh act runs the Story Plan (`trigger` `"story"`) with `new_story`, not `aftermath`.
 - **Turn and backup validation of new closes.** `validateTurnDocument` in `src/core/turn.ts` owns the cross-field `world_resolves` card rule (error code `chapterCard.choice_world_resolves`). When `direction.kind === "world_resolves"` and `chapterCard.choice !== null`, it requires:
   - `kind === "act"`, `chapterEnd !== null`, `snapshot.plan.mainVacant` true, `pendingChapterEnd` null, and `closeHow` null.
-  - `operations.threads.closed` containing `direction.threadId` (explicit main close recorded on this Turn).
+  - `operations.threads.closed` containing `direction.threadId` (the main id recorded closed on this Turn; the world close records the same id, so this alone does not distinguish the branches).
   - Non-blank `choice` within `PROBE_LIMITS.closeHowMax` and no `world_resolves` notice in `notices`.
   - When `options.parentSnapshot` is non-null, parent live main id equal to `direction.threadId`.
 
-  `checkChapterCard` and the snapshot checks still enforce card shape and chapter and story counters. `validateBackupEnvelope` runs `validateTurnDocument` on every Turn. Its own cross-document pass also checks a non-null `world_resolves` choice against the parent main id (`backup.chapter_card`). Neither validator restricts main closes by parent thread `stage`. Thus `startsFinale` closes and existing synthetic parent states pass.
+  `checkChapterCard` and the snapshot checks still enforce card shape and chapter and story counters. `validateBackupEnvelope` runs `validateTurnDocument` on every Turn. Its own cross-document pass also checks a non-null `world_resolves` choice against the parent main id (`backup.chapter_card`). Neither validator restricts main closes by parent thread `stage`. Thus `startsFinale` closes and existing synthetic parent states pass. The stored Turn keeps no separate `finaleHow`; the card `choice` carries the cut text. These checks are the stored evidence of the player branch, an accepted trust boundary rather than independent proof of an explicit close.
 
 ## Build options
 

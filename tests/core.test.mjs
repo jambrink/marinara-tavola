@@ -1385,8 +1385,10 @@ test("caps fixture renders within the shared prompt budget", () => {
     assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
   }
 
-  // Near-max prose still fits. After all Records cut steps, an 8,900-unit
-  // prose keeps a small margin under the 8,000-token unknown-context budget.
+  // Near-max prose still fits. After all Records cut steps, the largest
+  // fitting prose under the 8,000-token unknown-context budget measures
+  // 8,997 units. This 8,900-unit fixture keeps a small margin under that
+  // maximum.
   const longProse = fitSideMessages(
     { ...recordsInput, prose: "w".repeat(8900) },
     {

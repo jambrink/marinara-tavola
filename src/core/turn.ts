@@ -3221,9 +3221,14 @@ export function validateTurnDocument(
       );
     }
     if (direction.kind === "world_resolves" && chapterCard !== null && chapterCard.choice !== null) {
-      // A non-null choice on a world_resolves chapter card records the player's
-      // last-moment choice: an explicit main close with a non-empty finaleHow
-      // (carried as choice) that ended the chapter at once on this Turn.
+      // A non-null choice on a world_resolves chapter card is accepted only with
+      // the stored evidence of the player branch: main id in
+      // operations.threads.closed, an immediate chapter end with null
+      // pendingChapterEnd and closeHow, a non-blank bounded choice, no
+      // world_resolves notice, and (with a parent) the matching parent main. The
+      // choice carries the cut finaleHow, but finaleHow is not stored on the Turn
+      // and the world close records the same closed id, so these checks are a
+      // stored-mechanics trust boundary, not proof of an explicit close.
       const parent = options.parentSnapshot ?? null;
       const parentMainId =
         parent !== null && !parent.plan.mainVacant ? (parent.plan.threads[0]?.id ?? null) : null;
