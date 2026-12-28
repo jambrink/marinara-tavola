@@ -5,6 +5,7 @@ import { campaignArtFilePath } from "../src/core/art.ts";
 import { validateCampaignDocument } from "../src/core/campaign.ts";
 import { buildBackupZip, readBackupZip } from "../src/server/backup-zip.ts";
 import { makeTestPng } from "../scripts/lib/png-fixture.mjs";
+import { createFakeFiles } from "./fake-host.mjs";
 import {
   commitAct,
   createCampaign,
@@ -62,11 +63,11 @@ async function updateStoredCampaign(host, campaignId, mutate) {
 // Creates a source host with one campaign: opening plus one act, a linked
 // owner for the known NPC, a portrait asset with its assignment and file, a
 // player owner, and a bookmark on the opening Turn.
-async function seedArtCampaign(t) {
+async function seedArtCampaign(t, hostOptions = {}) {
   const host = await createHost(
     t,
     { "conn-1": { chat: queueChat() } },
-    { now: () => FIXED_NOW, randomUUID: fixedUuidSequence("aaaaaaaa-aaaa-4aaa-8aaa-") },
+    { now: () => FIXED_NOW, randomUUID: fixedUuidSequence("aaaaaaaa-aaaa-4aaa-8aaa-"), ...hostOptions },
   );
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
@@ -347,4 +348,231 @@ test("ZIP import failures write nothing: corrupt, missing art, collisions, path 
     assert.ok(response.body.message.length > 0, `${entry.label}: clear message`);
     assertNoImportWrites(target, entry.label);
   }
+});
+
+function readU16(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readU32(bytes, offset) {
+  return (
+    (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0
+  );
+}
+
+function writeU16(bytes, offset, value) {
+  bytes[offset] = value & 0xff;
+  bytes[offset + 1] = (value >>> 8) & 0xff;
+}
+
+function writeU32(bytes, offset, value) {
+  bytes[offset] = value & 0xff;
+  bytes[offset + 1] = (value >>> 8) & 0xff;
+  bytes[offset + 2] = (value >>> 16) & 0xff;
+  bytes[offset + 3] = (value >>> 24) & 0xff;
+}
+
+function findEocd(bytes) {
+  for (let pos = bytes.length - 22; pos >= Math.max(0, bytes.length - 22 - 65535); pos -= 1) {
+    if (readU32(bytes, pos) === 0x06054b50 && pos + 22 + readU16(bytes, pos + 20) === bytes.length) {
+      return pos;
+    }
+  }
+  throw new Error("end record not found");
+}
+
+// Locates one central-directory record by its exact entry name bytes.
+function findCentralRecord(bytes, nameBytes) {
+  const eocd = findEocd(bytes);
+  let pos = readU32(bytes, eocd + 16);
+  while (pos < eocd) {
+    const nameLength = readU16(bytes, pos + 28);
+    const extraLength = readU16(bytes, pos + 30);
+    const commentLength = readU16(bytes, pos + 32);
+    const name = bytes.subarray(pos + 46, pos + 46 + nameLength);
+    if (name.length === nameBytes.length && name.every((byte, index) => byte === nameBytes[index])) {
+      return { recordPos: pos, localOffset: readU32(bytes, pos + 42) };
+    }
+    pos += 46 + nameLength + extraLength + commentLength;
+  }
+  throw new Error("central record not found");
+}
+
+test("ZIP import refuses central-directory and integrity failures with zero writes", async (t) => {
+  const source = await seedArtCampaign(t);
+  const zipBytes = await exportZip(source.host, source.campaignId);
+  const artNameBytes = new TextEncoder().encode(`art/${ASSET_ID}.png`);
+
+  const cases = [
+    {
+      label: "missing central directory",
+      mutate: (bytes) => {
+        const eocd = findEocd(bytes);
+        writeU32(bytes, eocd + 12, 0);
+        writeU32(bytes, eocd + 16, 0);
+      },
+      code: "backup.zip_corrupt",
+    },
+    {
+      label: "inconsistent central directory",
+      mutate: (bytes) => {
+        const record = findCentralRecord(bytes, artNameBytes);
+        writeU16(bytes, record.recordPos + 10, 99);
+      },
+      code: "backup.zip_corrupt",
+    },
+    {
+      label: "CRC mismatch",
+      mutate: (bytes) => {
+        const record = findCentralRecord(bytes, artNameBytes);
+        writeU32(bytes, record.recordPos + 16, readU32(bytes, record.recordPos + 16) ^ 0xffffffff);
+      },
+      code: "backup.zip_integrity",
+    },
+    {
+      label: "stored art corruption",
+      mutate: (bytes) => {
+        const record = findCentralRecord(bytes, artNameBytes);
+        const dataStart =
+          record.localOffset +
+          30 +
+          readU16(bytes, record.localOffset + 26) +
+          readU16(bytes, record.localOffset + 28);
+        bytes[dataStart] = bytes[dataStart] ^ 0xff;
+      },
+      code: "backup.zip_integrity",
+    },
+  ];
+
+  for (const entry of cases) {
+    const mutated = zipBytes.slice();
+    entry.mutate(mutated);
+    const target = await createHost(t, { "conn-1": {} });
+    const response = await target.invoke("POST", "/campaigns/import?format=zip", undefined, {
+      rawBody: mutated,
+    });
+    assert.equal(response.status, 400, entry.label);
+    assert.equal(response.body.error, "invalid_backup", entry.label);
+    assert.equal(response.body.issues[0].code, entry.code, entry.label);
+    assert.ok(response.body.message.length > 0, `${entry.label}: clear message`);
+    assertNoImportWrites(target, entry.label);
+  }
+});
+
+test("ZIP export and import honor the configured backup cap", async (t) => {
+  // Over-cap host: the campaign envelope far exceeds the injected cap, so both
+  // exports must refuse with that cap (export parity) and the ZIP import must
+  // refuse the over-cap campaign.json with zero writes.
+  const smallCap = 1024;
+  const over = await seedArtCampaign(t, { backupMaxBytes: smallCap });
+  const jsonExport = await over.host.invoke("GET", `/campaigns/${over.campaignId}/backup`);
+  assert.equal(jsonExport.status, 413, "JSON export refuses over the configured cap");
+  assert.equal(jsonExport.body.error, "backup_too_large");
+  assert.equal(jsonExport.body.maxBytes, smallCap);
+  const zipExport = await over.host.invoke(
+    "GET",
+    `/campaigns/${over.campaignId}/backup?format=zip`,
+    undefined,
+    {
+      rawResponse: true,
+    },
+  );
+  assert.equal(zipExport.status, 413, "ZIP export refuses over the configured cap too");
+  const zipExportBody = JSON.parse(await zipExport.response.text());
+  assert.equal(zipExportBody.error, "backup_too_large");
+  assert.equal(zipExportBody.maxBytes, smallCap);
+
+  // A valid archive exported under the default cap is refused on the over-cap
+  // host at import, with zero writes, while the JSON import refuses as well.
+  const defaultSource = await seedArtCampaign(t);
+  const validZip = await exportZip(defaultSource.host, defaultSource.campaignId);
+  const read = await readBackupZip(validZip);
+  assert.equal(read.ok, true);
+  const envelopeBytes = read.value.campaignJson.byteLength;
+  assert.ok(envelopeBytes > smallCap, "envelope exceeds the small cap (non-vacuous)");
+  const overTarget = await createHost(t, { "conn-1": {} }, { backupMaxBytes: smallCap });
+  const zipImport = await overTarget.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: validZip,
+  });
+  assert.equal(zipImport.status, 400);
+  assert.equal(zipImport.body.error, "invalid_backup");
+  assert.equal(zipImport.body.issues[0].code, "backup.zip_entry_too_large");
+  assertNoImportWrites(overTarget, "over-cap ZIP import");
+  const envelope = JSON.parse(new TextDecoder().decode(read.value.campaignJson));
+  const jsonImport = await overTarget.invoke("POST", "/campaigns/import", envelope);
+  assert.equal(jsonImport.status, 413, "JSON import refuses over the configured cap");
+  assertNoImportWrites(overTarget, "over-cap JSON import");
+
+  // Under-cap host: the same campaign exports and imports cleanly on both
+  // formats when the configured cap covers the envelope.
+  const bigCap = 4 * 1024 * 1024;
+  assert.ok(envelopeBytes < bigCap, "envelope fits the big cap (non-vacuous)");
+  const under = await seedArtCampaign(t, { backupMaxBytes: bigCap });
+  const underJson = await under.host.invoke("GET", `/campaigns/${under.campaignId}/backup`);
+  assert.equal(underJson.status, 200);
+  const underZipBytes = await exportZip(under.host, under.campaignId);
+  const underTarget = await createHost(t, { "conn-1": {} }, { backupMaxBytes: bigCap });
+  const underImport = await underTarget.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: underZipBytes,
+  });
+  assert.equal(underImport.status, 201, JSON.stringify(underImport.body));
+});
+
+test("ZIP import removes all new documents and art when a later art file write fails", async (t) => {
+  // Source campaign with two art assets so the import writes more than one file.
+  const source = await seedArtCampaign(t);
+  const secondAssetId = "223e4567-e89b-42d3-a456-426614174000";
+  const secondPng = makeTestPng(10, 8, [200, 120, 60]);
+  await updateStoredCampaign(source.host, source.campaignId, (draft) => {
+    draft.art.assets.push({
+      id: secondAssetId,
+      kind: "place",
+      path: campaignArtFilePath(source.campaignId, secondAssetId, "image/png"),
+      mime: "image/png",
+      width: 10,
+      height: 8,
+      sourceTurnId: source.opened.turnId,
+    });
+    draft.art.assignments.push({
+      assetId: secondAssetId,
+      target: { kind: "place", placeKey: "harbor" },
+      atTurnId: source.opened.turnId,
+    });
+  });
+  await source.host.files.write(
+    campaignArtFilePath(source.campaignId, secondAssetId, "image/png"),
+    secondPng,
+  );
+  const zipBytes = await exportZip(source.host, source.campaignId);
+
+  // Target host with a pre-existing campaign and a files facade whose second
+  // write fails, injected during the later art file write.
+  const baseFiles = createFakeFiles();
+  let writes = 0;
+  const failingFiles = {
+    ...baseFiles,
+    async write(path, data) {
+      writes += 1;
+      if (writes === 2) throw new Error("injected art write failure");
+      return baseFiles.write(path, data);
+    },
+  };
+  const target = await createHost(t, { "conn-1": {} }, { files: failingFiles });
+  const other = await createCampaign(target);
+  const otherBefore = await target.invoke("GET", `/campaigns/${other.campaign.id}`);
+  assert.equal(otherBefore.status, 200);
+  const documentsBefore = target.documents.records.size;
+  const filesBefore = target.files.store.size;
+
+  const response = await target.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: zipBytes,
+  });
+  assert.equal(response.status, 500, JSON.stringify(response.body));
+  assert.equal(response.body.error, "import_failed");
+  assert.equal(writes, 2, "the later art write was attempted and failed");
+  assert.equal(target.documents.records.size, documentsBefore, "no new documents remain after cleanup");
+  assert.equal(target.files.store.size, filesBefore, "no new art files remain after cleanup");
+  const otherAfter = await target.invoke("GET", `/campaigns/${other.campaign.id}`);
+  assert.equal(otherAfter.status, 200, "the other campaign still reads");
+  assert.equal(otherAfter.body.revision, otherBefore.body.revision, "the other campaign is untouched");
 });

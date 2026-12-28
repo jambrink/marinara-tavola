@@ -23,6 +23,7 @@ import type {
   TurnSuggestion,
 } from "../core/limits.ts";
 import {
+  BACKUP_ZIP_BODY_MAX_BYTES,
   clientError,
   mapApiError,
   mapImportBackupError,
@@ -829,7 +830,7 @@ export async function exportCampaignBackupZip(campaignId: string, signal?: Abort
     return new Uint8Array(await response.arrayBuffer());
   } catch (error: unknown) {
     if (error instanceof TavolaApiError) {
-      throw new TavolaApiError(normalizeBackupError(error.mapped));
+      throw new TavolaApiError(normalizeBackupError(error.mapped, BACKUP_ZIP_BODY_MAX_BYTES));
     }
     throw error;
   }
@@ -896,7 +897,7 @@ export async function importCampaignBackupZip(
     return payload as CampaignWriteResponse;
   } catch (error: unknown) {
     if (error instanceof TavolaApiError) {
-      throw new TavolaApiError(mapImportBackupError(error.mapped));
+      throw new TavolaApiError(mapImportBackupError(error.mapped, BACKUP_ZIP_BODY_MAX_BYTES));
     }
     throw error;
   }

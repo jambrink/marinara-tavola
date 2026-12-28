@@ -4046,6 +4046,21 @@ test("backup error mapping is bounded and shows counts, limits, and issue codes"
   assert.match(normalized.message, /size limit is 128 MiB/);
   assert.equal(mapImportBackupError(hostTooLarge).kind, "backup_too_large");
 
+  // ZIP flows normalize against the ZIP body cap, not the JSON backup cap.
+  const zipNormalized = normalizeBackupError(hostTooLarge, BACKUP_ZIP_BODY_MAX_BYTES);
+  assert.equal(zipNormalized.kind, "backup_too_large");
+  assert.match(zipNormalized.message, /size limit is 257 MiB/);
+  const zipImportNormalized = mapImportBackupError(hostTooLarge, BACKUP_ZIP_BODY_MAX_BYTES);
+  assert.equal(zipImportNormalized.kind, "backup_too_large");
+  assert.match(zipImportNormalized.message, /size limit is 257 MiB/);
+  const zipExportTooLarge = mapApiError(413, {
+    error: "backup_too_large",
+    maxBytes: BACKUP_ZIP_BODY_MAX_BYTES,
+  });
+  assert.equal(zipExportTooLarge.kind, "backup_too_large");
+  assert.match(zipExportTooLarge.message, /size limit is 257 MiB/);
+  assert.ok(!zipExportTooLarge.message.includes("export"), "the message fits export and import");
+
   const invalid = mapApiError(400, {
     error: "invalid_backup",
     issues: [

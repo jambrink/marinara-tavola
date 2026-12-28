@@ -8,6 +8,7 @@ import {
   checkBackupZipManifest,
   classifyZipEntryName,
   readBackupZip,
+  ZIP_READ_SLICE_BYTES,
 } from "../src/server/backup-zip.ts";
 import { crc32 } from "../scripts/lib/zip.mjs";
 import { makeTestPng } from "../scripts/lib/png-fixture.mjs";
@@ -271,6 +272,81 @@ test("readBackupZip refuses corrupt deflate streams", async () => {
   const read = await readBackupZip(zip);
   assert.equal(read.ok, false);
   assert.equal(read.code, "backup.zip_corrupt");
+});
+
+// A bomb whose local and central headers both declare a tiny size while the
+// compressed data expands far beyond the cap. `expanded` is the true
+// uncompressed size; the read must stop after bounded work near the cap
+// instead of inflating the whole bomb.
+function lyingBomb(expandedBytes) {
+  const expanded = new Uint8Array(expandedBytes);
+  const compressed = deflateRawSync(expanded);
+  return { expanded, compressed };
+}
+
+test("readBackupZip bounds inflation work near the cap when a declared size lies", async () => {
+  const cap = 1024 * 1024;
+  const bomb = lyingBomb(64 * 1024 * 1024);
+  const zip = craftZip([
+    {
+      name: "campaign.json",
+      data: bomb.compressed,
+      method: 8,
+      declaredSize: 1024,
+    },
+  ]);
+  let measuredTotal = 0;
+  const read = await readBackupZip(zip, {
+    campaignJsonMaxBytes: cap,
+    onEntryInflated: (_name, _entryBytes, totalBytes) => {
+      measuredTotal = totalBytes;
+    },
+  });
+  assert.equal(read.ok, false);
+  assert.equal(read.code, "backup.zip_entry_too_large");
+  // One slice of compressed input expands to about expandedBytes * slice /
+  // compressedBytes; the read must stop within the cap plus about one slice
+  // of expansion, not after inflating the whole bomb.
+  const sliceExpansion = (bomb.expanded.byteLength * ZIP_READ_SLICE_BYTES) / bomb.compressed.byteLength;
+  assert.ok(
+    measuredTotal <= cap + sliceExpansion * 1.5,
+    `inflated ${measuredTotal} bytes, cap ${cap}, slice expansion ${sliceExpansion}`,
+  );
+  assert.ok(
+    measuredTotal < bomb.expanded.byteLength / 2,
+    `inflated ${measuredTotal} of ${bomb.expanded.byteLength} bomb bytes`,
+  );
+});
+
+test("readBackupZip bounds inflation across multiple entries with lying totals", async () => {
+  const totalCap = 1024 * 1024;
+  const bomb = lyingBomb(32 * 1024 * 1024);
+  const secondArtName = "art/223e4567-e89b-42d3-a456-426614174000.png";
+  // Both art entries declare 1 KiB, so the declared total stays tiny while
+  // the actual expansion is far beyond the total cap.
+  const zip = craftZip([
+    { name: "campaign.json", data: JSON_BYTES },
+    { name: ART_NAME, data: bomb.compressed, method: 8, declaredSize: 1024 },
+    { name: secondArtName, data: bomb.compressed, method: 8, declaredSize: 1024 },
+  ]);
+  let measuredTotal = 0;
+  const read = await readBackupZip(zip, {
+    totalMaxBytes: totalCap,
+    onEntryInflated: (_name, _entryBytes, totalBytes) => {
+      measuredTotal = totalBytes;
+    },
+  });
+  assert.equal(read.ok, false);
+  assert.equal(read.code, "backup.zip_total_too_large");
+  const sliceExpansion = (bomb.expanded.byteLength * ZIP_READ_SLICE_BYTES) / bomb.compressed.byteLength;
+  assert.ok(
+    measuredTotal <= totalCap + sliceExpansion * 1.5,
+    `inflated ${measuredTotal} bytes, total cap ${totalCap}, slice expansion ${sliceExpansion}`,
+  );
+  assert.ok(
+    measuredTotal < bomb.expanded.byteLength,
+    `inflated ${measuredTotal} of ${bomb.expanded.byteLength} bomb bytes per entry`,
+  );
 });
 
 test("checkBackupZipManifest requires every declared art file with matching bytes", () => {

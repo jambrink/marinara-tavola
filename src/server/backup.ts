@@ -68,6 +68,18 @@ function isDuplicateError(error: unknown): boolean {
   return /unique|duplicate|constraint|already exists/i.test(message);
 }
 
+function backupTooLargeResult(bytes: number, maxBytes: number): RouteResult {
+  return {
+    status: 413,
+    body: {
+      error: ROUTE_ERROR_CODES.backupTooLarge,
+      message: "The campaign backup is too large to export.",
+      bytes,
+      maxBytes,
+    },
+  };
+}
+
 function backupIssues(
   errors: readonly { path: string; code: string }[],
 ): Array<{ path: string; code: string }> {
@@ -320,15 +332,7 @@ export class BackupManager {
     }
     const bytes = Buffer.byteLength(serialized, "utf8");
     if (bytes > this.maxBytes) {
-      return {
-        status: 413,
-        body: {
-          error: ROUTE_ERROR_CODES.backupTooLarge,
-          message: "The campaign backup is too large to export.",
-          bytes,
-          maxBytes: this.maxBytes,
-        },
-      };
+      return backupTooLargeResult(bytes, this.maxBytes);
     }
     return { status: 200, body: envelope };
   }
@@ -389,6 +393,13 @@ export class BackupManager {
       };
     }
     const jsonBytes = new TextEncoder().encode(serialized);
+    // Parity with the story-only JSON export: refuse right after encoding when
+    // campaign.json exceeds the configured backup cap, before any art file is
+    // read or the archive is built, so the ZIP export never emits an archive
+    // its own importer refuses.
+    if (jsonBytes.byteLength > this.maxBytes) {
+      return { ok: false, result: backupTooLargeResult(jsonBytes.byteLength, this.maxBytes) };
+    }
     const assets = [...envelope.campaign.art.assets].sort((left, right) =>
       left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
     );
@@ -436,6 +447,8 @@ export class BackupManager {
             body: {
               error: ROUTE_ERROR_CODES.backupTooLarge,
               message: `The campaign backup is too large to export. The size limit is ${BACKUP_ZIP_TOTAL_MAX_BYTES} bytes.`,
+              bytes: totalBytes,
+              maxBytes: BACKUP_ZIP_TOTAL_MAX_BYTES,
             },
           },
         };
@@ -455,6 +468,8 @@ export class BackupManager {
           body: {
             error: ROUTE_ERROR_CODES.backupTooLarge,
             message: `The campaign backup is too large to export. The size limit is ${BACKUP_ZIP_BODY_MAX_BYTES} bytes.`,
+            bytes: zip.byteLength,
+            maxBytes: BACKUP_ZIP_BODY_MAX_BYTES,
           },
         },
       };
@@ -504,8 +519,20 @@ export class BackupManager {
   // caps, envelope validation, manifest cross-check) runs before the first
   // write, so a corrupt, oversize, or incomplete archive imports nothing.
   private async importCampaignZipInner(bytes: Uint8Array): Promise<RouteResult> {
-    if (bytes.byteLength > BACKUP_ZIP_BODY_MAX_BYTES) return bodyTooLarge();
-    const read = await readBackupZip(bytes);
+    if (bytes.byteLength > BACKUP_ZIP_BODY_MAX_BYTES) {
+      return {
+        status: 413,
+        body: {
+          error: ROUTE_ERROR_CODES.backupTooLarge,
+          message: `The backup file is too large. The size limit is ${BACKUP_ZIP_BODY_MAX_BYTES} bytes.`,
+          bytes: bytes.byteLength,
+          maxBytes: BACKUP_ZIP_BODY_MAX_BYTES,
+        },
+      };
+    }
+    // The campaign.json entry cap matches the configured backup cap so a ZIP
+    // import refuses exactly what the JSON import and both exports refuse.
+    const read = await readBackupZip(bytes, { campaignJsonMaxBytes: this.maxBytes });
     if (!read.ok) return zipFailure(read.code, read.message);
     let parsed: unknown;
     try {

@@ -2590,11 +2590,12 @@ export function isZipBackupFile(name: unknown, type: unknown): boolean {
 }
 
 // Any 413, including a host body-limit response with a non-Tavola shape, maps
-// to a clear too-large message for backup flows.
-export function normalizeBackupError(error: MappedError): MappedError {
+// to a clear too-large message for backup flows. The caller passes the limit
+// that applies to the flow (JSON backup cap or ZIP body cap).
+export function normalizeBackupError(error: MappedError, maxBytes: number = BACKUP_MAX_BYTES): MappedError {
   if (error.kind === "backup_too_large") return error;
   if (error.status === 413 || error.code === ROUTE_ERROR_CODES.bodyTooLarge) {
-    const limit = formatByteLimit(BACKUP_MAX_BYTES);
+    const limit = formatByteLimit(maxBytes);
     const message = error.message.includes("size limit")
       ? error.message
       : `The backup is too large. The size limit is ${limit}.`;
@@ -2603,8 +2604,8 @@ export function normalizeBackupError(error: MappedError): MappedError {
   return error;
 }
 
-export function mapImportBackupError(error: MappedError): MappedError {
-  const normalized = normalizeBackupError(error);
+export function mapImportBackupError(error: MappedError, maxBytes?: number): MappedError {
+  const normalized = normalizeBackupError(error, maxBytes);
   if (normalized.kind === "conflict") {
     return {
       ...normalized,
@@ -2919,7 +2920,7 @@ export function mapApiError(status: number, body: unknown, network = false): Map
     return {
       ...base,
       kind: "backup_too_large",
-      message: `The backup is too large to export. The size limit is ${formatByteLimit(maxBytes ?? BACKUP_MAX_BYTES)}.`,
+      message: `The backup is too large. The size limit is ${formatByteLimit(maxBytes ?? BACKUP_MAX_BYTES)}.`,
     };
   }
   if (status === 413 || code === ROUTE_ERROR_CODES.bodyTooLarge) {
