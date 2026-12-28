@@ -4528,20 +4528,23 @@ test("Records recovery control sits in the Ideas panel with a confirmation step"
   assert.ok(playSource.includes("startRegenerateRequest"));
 });
 
-test("Records recovery control is gated by regeneration eligibility, excluding Roll and correction Turns", () => {
-  // A Roll Turn stored a revealed check result, so the regenerate route refuses
-  // it with regenerate_revealed. A correction Turn is refused with
-  // regenerate_correction. The recovery control must not promise either.
+test("Records recovery control is gated by regeneration eligibility, excluding correction Turns", () => {
+  // Correction Turns are refused with regenerate_correction. Roll and Back off
+  // Turns are eligible: the host regeneration contract proves Records-failed
+  // Roll and Back off targets regenerate successfully
+  // (tests/turns-host.test.mjs). The server's targetCheckWasRevealed guard
+  // derives the check id from storyPoint and versionKey, not Turn kind, and
+  // honestly refuses any actual revealed-version conflict.
   assert.equal(recordsRecoveryRegenerateEligible("act"), true);
   assert.equal(recordsRecoveryRegenerateEligible("opening"), true);
-  assert.equal(recordsRecoveryRegenerateEligible("roll"), false);
-  assert.equal(recordsRecoveryRegenerateEligible("back_off"), false);
+  assert.equal(recordsRecoveryRegenerateEligible("roll"), true);
+  assert.equal(recordsRecoveryRegenerateEligible("back_off"), true);
   assert.equal(recordsRecoveryRegenerateEligible("correction"), false);
   assert.equal(recordsRecoveryRegenerateEligible(null), false);
   assert.equal(recordsRecoveryRegenerateEligible(undefined), false);
 
   // The Play recovery control source gates on the eligibility helper, so a
-  // Records-failed Roll Turn never shows a Try again the server would refuse.
+  // Records-failed correction Turn never shows a Try again the server refuses.
   const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
   assert.ok(
     readerSource.includes("recordsRecoveryRegenerateEligible"),

@@ -1908,15 +1908,17 @@ export function recordsFailureNotice<T extends { code: string }>(notices: readon
   return notices.find((notice) => notice.code === NOTICE_CODES.recordsFailed) ?? null;
 }
 
-// The Records recovery control regenerates the head Turn, so it must follow the
-// same eligibility rule the server enforces. A Roll Turn stored a revealed
-// check result, and the regenerate route refuses it with regenerate_revealed.
-// A correction Turn is refused with regenerate_correction. Offering Try again
-// on either kind would promise an operation the server must reject; the player
-// keeps the Correct and History controls on the records-failed notice instead.
+// The Records recovery control regenerates the head Turn through the existing
+// regeneration flow. Correction Turns are refused with regenerate_correction,
+// so the control stays hidden for them and for a missing Turn. Roll and
+// Back off Turns are eligible: the host regeneration contract proves
+// Records-failed Roll and Back off targets regenerate successfully
+// (tests/turns-host.test.mjs). The server's targetCheckWasRevealed guard
+// derives the check id from the target's storyPoint and versionKey, not from
+// Turn kind, and honestly refuses any actual revealed-version conflict.
 export function recordsRecoveryRegenerateEligible(turnKind: string | null | undefined): boolean {
   if (turnKind === null || turnKind === undefined) return false;
-  return turnKind !== "roll" && turnKind !== "correction" && turnKind !== "back_off";
+  return turnKind !== "correction";
 }
 
 export const PLAN_OUTPUT_EXHAUSTED_NOTICE_CODE = NOTICE_CODES.planOutputExhausted;
