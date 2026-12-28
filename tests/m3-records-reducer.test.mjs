@@ -2188,7 +2188,8 @@ test("thread close abandons linked open quests, and an explicit Records terminal
 
   // Precedence: Records sets an explicit terminal status on the same Turn.
   // That status wins and is never overwritten by the automatic closure.
-  {
+  // Covers every terminal status: resolved, failed, and abandoned.
+  for (const explicitStatus of ["resolved", "failed", "abandoned"]) {
     const parent = baseParent();
     parent.quests = [
       {
@@ -2208,18 +2209,21 @@ test("thread close abandons linked open quests, and an explicit Records terminal
     const result = reduceActRaw(
       parent,
       records({
-        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+        quests: [{ op: "update", id: "quest:1", changes: { status: explicitStatus } }],
       }),
       { plan: { mode: "replan", application: plan.application } },
     );
     const quest = result.reduced.snapshot.quests.find((q) => q.id === "quest:1");
-    assert.equal(quest.status, "resolved");
+    assert.equal(quest.status, explicitStatus, `explicit ${explicitStatus} wins`);
     assert.equal(quest.threadId, undefined);
-    // No abandonment operation is emitted because Records set a terminal status.
-    const abandon = result.reduced.operations.quests.find(
-      (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
+    // No automatic abandonment operation is emitted because Records set a
+    // terminal status. The only status operation is the explicit Records one.
+    const statusOps = result.reduced.operations.quests.filter(
+      (entry) => entry.op === "update" && entry.changes?.status !== undefined,
     );
-    assert.equal(abandon, undefined);
+    assert.equal(statusOps.length, 1, `only one status operation for ${explicitStatus}`);
+    assert.equal(statusOps[0].changes.status, explicitStatus);
+    assert.notEqual(statusOps[0].origin, "thread_closed");
   }
 
   // A quest already in a terminal status before the close keeps its status

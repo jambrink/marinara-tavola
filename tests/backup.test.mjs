@@ -1209,6 +1209,91 @@ test(`format ${SAVE_VERSION} round-trips a closed thread with historical operati
   assert.equal(validated.value.turns[1].stateAfter.plan.threads.length, 0);
 });
 
+test("backup round-trips the automatic quest abandonment operation and GM-only left-behind notice", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  const act = structuredClone(actTurn);
+
+  // The opening has an active quest linked to the main thread.
+  opening.stateAfter.counters.quest = 1;
+  opening.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Open quest",
+      kind: "side",
+      status: "active",
+      objective: "Try.",
+      involvedIds: [],
+      threadId: "thread:1",
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+
+  // The act closes the thread. Code automatically abandons the linked open
+  // quest, unlinks it, and emits the GM-only thread_left_behind notice.
+  act.stateAfter.counters.quest = 1;
+  act.stateAfter.quests = [
+    {
+      id: "quest:1",
+      title: "Open quest",
+      kind: "side",
+      status: "abandoned",
+      objective: "Try.",
+      involvedIds: [],
+      due: null,
+      dueShownStoryPoint: null,
+    },
+  ];
+  act.stateAfter.plan.threads = [];
+  act.operations.quests.push(
+    {
+      op: "update",
+      id: "quest:1",
+      changes: { threadId: null },
+      origin: "thread_closed",
+    },
+    {
+      op: "update",
+      id: "quest:1",
+      changes: { status: "abandoned" },
+    },
+  );
+  act.operations.threads.closed = ["thread:1"];
+  act.notices.push({
+    code: "thread_left_behind",
+    path: "plan.threads.thread:1",
+    message: "Left behind: Main thread.",
+  });
+
+  // Turn validation accepts the automatic abandonment operation and notice.
+  const turnValidated = validateTurnDocument(act, { parentSnapshot: opening.stateAfter });
+  assert.equal(turnValidated.ok, true, JSON.stringify(turnValidated.errors));
+
+  // Backup round-trip preserves the abandonment operations and the notice.
+  const envelope = backupFor([opening, act]);
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+  const roundTripped = validated.value.turns[1];
+  assert.equal(roundTripped.stateAfter.quests[0].status, "abandoned");
+  assert.equal(roundTripped.stateAfter.quests[0].threadId, undefined);
+  const unlinkOps = roundTripped.operations.quests.filter(
+    (entry) => entry.op === "update" && entry.origin === "thread_closed",
+  );
+  assert.equal(unlinkOps.length, 1);
+  assert.equal(unlinkOps[0].changes.threadId, null);
+  const abandonOps = roundTripped.operations.quests.filter(
+    (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
+  );
+  assert.equal(abandonOps.length, 1);
+  assert.ok(
+    roundTripped.notices.some(
+      (notice) => notice.code === "thread_left_behind" && notice.message === "Left behind: Main thread.",
+    ),
+    "thread_left_behind notice survives the backup round-trip",
+  );
+});
+
 test("backup validates historical thread operations against each Turn's own state, not the head", () => {
   const { openingTurn, actTurn, rollTurn } = buildFixture();
   const opening = structuredClone(openingTurn);
