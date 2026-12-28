@@ -431,40 +431,50 @@ export async function runStoryEndStep(ctx) {
 
   // GM notes UI: the internal thread_left_behind notice renders in the History
   // GM-notes section only when GM notes are on, and never in the public notices.
+  // The gm-notes-toggle lives on the People/Quests/World/Facts campaign tabs,
+  // not on History, so each toggle round-trips through the People tab.
   assert.ok(chapterReplanTurnId !== null, "chapter Replan turn id captured");
   assert.ok(chapterReplanLeftBehindMessage !== null, "chapter Replan left-behind message captured");
-  await browserProof.openCampaignTab(page, "history");
-  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
-  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
-  // Select the chapter Replan turn in History.
-  const replanPathButton = element
-    .locator('[data-testid="history-path"]')
-    .locator(`[data-testid="history-entry-${chapterReplanTurnId}"]`)
-    .first();
-  await replanPathButton.waitFor({ state: "visible", timeout: 15_000 });
-  await replanPathButton.click();
-  await waitForCondition(
-    async () => (await replanPathButton.getAttribute("aria-pressed")) === "true",
-    15_000,
-    "History selected the chapter Replan turn",
-  );
-  await element
-    .locator('[data-testid="history-selected-turn"]')
-    .waitFor({ state: "visible", timeout: 15_000 });
-  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
 
-  // GM notes off: no GM block, no internal notices, and the public notices do
-  // not include the left-behind message.
-  const gmToggle = element.locator('[data-testid="gm-notes-toggle"]');
-  await gmToggle.waitFor({ state: "visible", timeout: 15_000 });
-  if ((await gmToggle.getAttribute("aria-pressed")) === "true") {
-    await gmToggle.click();
+  const selectReplanTurnInHistory = async () => {
+    await browserProof.openCampaignTab(page, "history");
+    await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+    const entry = element
+      .locator('[data-testid="history-path"]')
+      .locator(`[data-testid="history-entry-${chapterReplanTurnId}"]`)
+      .first();
+    await entry.waitFor({ state: "visible", timeout: 15_000 });
+    await entry.click();
     await waitForCondition(
-      async () => (await gmToggle.getAttribute("aria-pressed")) === "false",
-      10_000,
-      "GM notes off for left-behind check",
+      async () => (await entry.getAttribute("aria-pressed")) === "true",
+      15_000,
+      "History selected the chapter Replan turn",
     );
-  }
+    await element
+      .locator('[data-testid="history-selected-turn"]')
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  };
+
+  const setGmNotes = async (on) => {
+    await browserProof.openCampaignTab(page, "people");
+    const toggle = element.locator('[data-testid="gm-notes-toggle"]');
+    await toggle.waitFor({ state: "visible", timeout: 15_000 });
+    if ((await toggle.getAttribute("aria-pressed")) !== String(on)) {
+      await toggle.click();
+      await waitForCondition(
+        async () => (await toggle.getAttribute("aria-pressed")) === String(on),
+        10_000,
+        `GM notes ${on ? "on" : "off"} for left-behind check`,
+      );
+    }
+  };
+
+  // GM notes off (default): select the chapter Replan turn in History and
+  // assert no GM block, no internal notices, and no public duplication.
+  await setGmNotes(false);
+  await selectReplanTurnInHistory();
   assert.equal(
     await element.locator('[data-testid="history-turn-gm"]').count(),
     0,
@@ -484,13 +494,9 @@ export async function runStoryEndStep(ctx) {
     "public notices never show the left-behind message",
   );
 
-  // GM notes on: the GM block shows the internal left-behind notice.
-  await gmToggle.click();
-  await waitForCondition(
-    async () => (await gmToggle.getAttribute("aria-pressed")) === "true",
-    10_000,
-    "GM notes on for left-behind check",
-  );
+  // GM notes on: toggle on the People tab, then re-select the turn in History.
+  await setGmNotes(true);
+  await selectReplanTurnInHistory();
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   const internalNotices = element.locator('[data-testid="history-gm-internal-notices"]');
   await internalNotices.waitFor({ state: "visible", timeout: 15_000 });
@@ -508,14 +514,11 @@ export async function runStoryEndStep(ctx) {
     false,
     "public notices still exclude the left-behind message with GM notes on",
   );
-  // Restore GM notes off before returning.
-  await gmToggle.click();
-  await waitForCondition(
-    async () => (await gmToggle.getAttribute("aria-pressed")) === "false",
-    10_000,
-    "GM notes restored off",
-  );
+
+  // Restore GM notes off and return to Play.
+  await setGmNotes(false);
   await element.locator('[data-testid="tab-play"]').click();
+  await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   const campaignCalls = provider.callsSince(callsBeforeOpening);
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
