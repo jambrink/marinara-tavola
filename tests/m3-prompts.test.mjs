@@ -42,6 +42,8 @@ import {
   PLAN_SYSTEM_TEXT,
   PROMPT_SYSTEM_CAPS,
   promptCharactersOf,
+  RECORDS_CLOSED_THREAD_LINE,
+  RECORDS_CLOSED_THREAD_LINE_PRE_APPROACH,
   RECORDS_SYSTEM_TEXT,
   REPAIR_PACKET_LIMITS,
   REPLAN_SYSTEM_TEXT,
@@ -957,6 +959,44 @@ test("fit table: every builder measures actual length, follows deterministic cut
   assert.ok(openingRendered.includes("thread:1: Thread thread:1 title"));
   assert.ok(openingRendered.includes("You stand on the quay."));
   assert.equal(openingRendered.includes("Thread thread:1 secret"), false);
+
+  // Records capacity with both closed-thread line variants at unknown context.
+  // The pre-approach line (open/turned) is shorter; the approach-started line
+  // (finale or finaleStarting) is longer. Both must fit the unknown-context budget.
+  for (const variant of [
+    { name: "pre-approach (open)", plan: plan({ threads: [planThread("thread:1", { stage: "open" })] }) },
+    {
+      name: "pre-approach (turned)",
+      plan: plan({ threads: [planThread("thread:1", { stage: "turned", stageAct: 4 })] }),
+    },
+    {
+      name: "approach-started (finale)",
+      plan: plan({
+        threads: [planThread("thread:1", { stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 })],
+      }),
+    },
+  ]) {
+    const variantInput = {
+      ...inputs.recordsInput,
+      snapshot: { ...inputs.recordsInput.snapshot, plan: variant.plan },
+      plan: variant.plan,
+    };
+    const variantMessages = buildRecordsMessages(variantInput);
+    const variantTokens = estimatePromptTokens(variantMessages);
+    const variantFit = fitRecordsMessages(variantInput, { maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET });
+    assertMeasured(variantFit);
+    assert.equal(variantFit.ok, true, `Records ${variant.name} fits unknown-context budget`);
+    assert.ok(variantFit.tokens <= UNKNOWN_PROMPT_TOKEN_BUDGET, `Records ${variant.name} within budget`);
+    // Also verify the impossible case still fails with prompt_capacity.
+    const variantImpossible = fitRecordsMessages(variantInput, { maxTokens: 1 });
+    assert.equal(variantImpossible.ok, false, `Records ${variant.name} impossible case`);
+    assert.equal(variantImpossible.code, "prompt_capacity", `Records ${variant.name} impossible code`);
+  }
+  // The approach-started line is strictly longer than the pre-approach line.
+  const preApproachLen = RECORDS_CLOSED_THREAD_LINE_PRE_APPROACH.length;
+  const approachStartedLen = RECORDS_CLOSED_THREAD_LINE.length;
+  assert.ok(approachStartedLen > preApproachLen, "approach-started line is longer than pre-approach");
+
   // The decision and Records side prompts include the second-person / check contract.
   const decisionMessages = buildDecisionMessages(inputs.decisionInput);
   assert.match(decisionMessages[0].content, /address the player character as you or your/);
@@ -5917,13 +5957,21 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
     assert.ok(fullLine.includes(`lead:`) && fullLine.endsWith(`| ${expectedSegment}`), fullLine);
   }
 
-  // Records closed-thread line and finaleStarting behavior.
+  // Records closed-thread line gated by story phase: pre-approach (open or
+  // turned, approach not started) uses the published-beta.12 text; approach
+  // started (the approach Turn via finaleStarting, or main stage finale) uses
+  // the 0.4.0 advanced line plus the finaleHow sentence.
+  const recordsClosedLinePreApproach =
+    "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
   const recordsClosedLine =
     "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Put a live thread in advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
   const finaleHowSentence =
     " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
   const turnedPlan = plan({
     threads: [planThread("thread:1", { stage: "turned", stageAct: 4 })],
+  });
+  const openPlan = plan({
+    threads: [planThread("thread:1", { stage: "open", stageAct: 0 })],
   });
   const recordsFor = (extra) =>
     buildRecordsMessages({
@@ -5938,18 +5986,34 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
     })
       .map((message) => message.content)
       .join("\n");
+  // Open stage, approach not started: beta.12 line, no finaleHow, no advanced sentence.
+  const ordinaryOpen = recordsFor({
+    plan: openPlan,
+    snapshot: { ...baseSnapshot, plan: openPlan },
+  });
+  assert.ok(ordinaryOpen.includes(recordsClosedLinePreApproach));
+  assert.equal(ordinaryOpen.includes(recordsClosedLine), false);
+  assert.equal(ordinaryOpen.includes(finaleHowSentence), false);
+  assert.equal(ordinaryOpen.includes("Put a live thread in advanced"), false);
+  // Turned stage, approach not started: beta.12 line, no finaleHow, no advanced sentence.
   const ordinaryTurned = recordsFor({});
-  assert.ok(ordinaryTurned.includes(`${recordsClosedLine}\n`) || ordinaryTurned.includes(recordsClosedLine));
+  assert.ok(ordinaryTurned.includes(recordsClosedLinePreApproach));
+  assert.equal(ordinaryTurned.includes(recordsClosedLine), false);
   assert.equal(ordinaryTurned.includes(finaleHowSentence), false);
+  assert.equal(ordinaryTurned.includes("Put a live thread in advanced"), false);
   assert.equal(ordinaryTurned.includes("- thread:1: Thread thread:1 title (finale)"), false);
+  // Approach Turn itself (finaleStarting): 0.4.0 line + finaleHow, main labeled (finale).
   const startingFinale = recordsFor({ finaleStarting: true });
   assert.ok(startingFinale.includes("- thread:1: Thread thread:1 title (finale)"));
   assert.ok(startingFinale.includes(`${recordsClosedLine}${finaleHowSentence}`));
+  assert.equal(startingFinale.includes(recordsClosedLinePreApproach), false);
+  // Main already finale (approach started earlier): 0.4.0 line + finaleHow.
   const alreadyFinale = recordsFor({
     plan: basePlan,
     snapshot: { ...baseSnapshot, plan: basePlan },
   });
   assert.ok(alreadyFinale.includes(`${recordsClosedLine}${finaleHowSentence}`));
+  assert.equal(alreadyFinale.includes(recordsClosedLinePreApproach), false);
 
   // System lengths and caps (design section 8 test 11).
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);

@@ -6347,3 +6347,68 @@ test("beta.13 host: startsFinale wires Records finaleStarting label and finaleHo
   assert.equal(earlyTurn.stateAfter.plan.closeHow, null);
   assert.ok(earlyTurn.notices.some((notice) => notice.code === "main_conclusion_due"));
 });
+
+test("open-stage advanced flood host: backstop fires the turn beat at +8 past due over the server hold/idle interaction", async (t) => {
+  // Records marks the main thread advanced on every act. Each accepted
+  // advanced sets holdAfterWin on the next act (turns.ts reads the parent
+  // turn's operations.threads.advanced) and resets plan.idleActs to 0, so the
+  // push path stays closed. The backstop must still fire the due turn beat.
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      (messages) => {
+        const user = messages.map((message) => message.content).join("\n");
+        if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+        return recordsReply({
+          recap: "The player presses forward and changes the main thread.",
+          advanced: ["thread:1"],
+        });
+      },
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence(), jobManagerOptions: { maxJobs: 256 } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+
+  // Fast-forward to actCount 18 with main still open at stageAct 0 and idle 0.
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 18;
+    turn.stateAfter.plan.idleActs = 0;
+    turn.stateAfter.plan.threads[0].stage = "open";
+    turn.stateAfter.plan.threads[0].stageAct = 0;
+  });
+
+  // Act 19: parent idleActs 0 blocks the push path; backstop is at +7 (19 < 20).
+  const act19 = await commitAct(host, campaignId, "req-flood-19", opening.requestId, {
+    kind: "do",
+    text: "Press forward 19.",
+  });
+  const turn19 = host.documents.peek(act19.turnId).data;
+  assert.equal(turn19.stateAfter.plan.actCount, 19);
+  assert.equal(turn19.direction, null, "act 19: push path closed by idle 0, backstop not yet at +8");
+  assert.deepEqual(turn19.operations.threads.advanced, ["thread:1"]);
+  assert.equal(turn19.stateAfter.plan.idleActs, 0, "accepted advanced resets idleActs to 0");
+
+  // Act 20: parent (act 19) has advanced -> holdAfterWin true; idleActs 0.
+  // actCount 20 - stageAct 0 = 20 >= mainTurnBeatActs(12) + 8 -> backstop fires.
+  const act20 = await commitAct(host, campaignId, "req-flood-20", act19.requestId, {
+    kind: "do",
+    text: "Press forward 20.",
+  });
+  const turn20 = host.documents.peek(act20.turnId).data;
+  assert.equal(turn20.stateAfter.plan.actCount, 20);
+  assert.deepEqual(
+    turn20.direction,
+    { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+    "act 20: backstop fires the turn beat over holdAfterWin and idle 0",
+  );
+  assert.equal(turn20.stateAfter.plan.threads[0].stage, "turned");
+  assert.equal(turn20.stateAfter.plan.threads[0].stageAct, 20);
+});

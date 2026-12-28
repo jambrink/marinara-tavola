@@ -21,6 +21,8 @@ import {
   chapterCardTitle,
   closingDirectionDue,
   mainBeatDue,
+  mainBeatBackstopDue,
+  MAIN_BEAT_BACKSTOP_ACTS,
   selectTurnDirection,
   worldResolvesDue,
 } from "../src/core/arcs.ts";
@@ -4277,6 +4279,248 @@ test("holdAfterWin skips main_beat and push but keeps every other direction", ()
       holdAfterWin: true,
     }),
     { kind: "world_resolves", threadId: "thread:1" },
+  );
+});
+
+test("main-beat backstop fires 8 acts past the time-driven due point over closed push gates", () => {
+  assert.equal(MAIN_BEAT_BACKSTOP_ACTS, 8);
+  const base = {
+    kind: "act",
+    pressures: [],
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  };
+
+  // --- Open-stage turn beat: due at stageAct + 12, backstop at +20 ---
+  // +7 past due (actCount 19, stageAct 0): backstop not yet, push gates closed -> null
+  const openAt19 = arcPlan({ threads: [fullThread({ stage: "open", stageAct: 0 })], actCount: 18 });
+  assert.equal(mainBeatBackstopDue(openAt19, 19), null);
+  assert.equal(
+    selectTurnDirection({
+      ...base,
+      plan: openAt19,
+      actCount: 19,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+    }),
+    null,
+    "+7 past due with holdAfterWin: backstop has not reached +8",
+  );
+  // +8 past due (actCount 20, stageAct 0): backstop fires even with every push gate closed
+  const openAt20 = arcPlan({ threads: [fullThread({ stage: "open", stageAct: 0 })], actCount: 19 });
+  assert.equal(mainBeatBackstopDue(openAt20, 20), "turn");
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: openAt20,
+      actCount: 20,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+      ancestorMoveDelivered: true,
+      pendingMoveOffer: true,
+    }),
+    { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+    "+8 past due: backstop overrides holdAfterWin, idle-count, ancestor-move, pending-move",
+  );
+  // Backstop still requires an eligible fresh act
+  assert.equal(
+    selectTurnDirection({ ...base, plan: openAt20, actCount: 20, hasCheckOffer: true }),
+    null,
+    "backstop waits on a check offer",
+  );
+  assert.equal(
+    selectTurnDirection({ ...base, plan: openAt20, actCount: 20, moveDelivered: true }),
+    null,
+    "backstop waits on a delivered move",
+  );
+  assert.equal(
+    selectTurnDirection({ ...base, plan: openAt20, actCount: 20, kind: "roll" }),
+    null,
+    "backstop needs a fresh act, not a roll",
+  );
+
+  // --- Turned-stage conclusion approach: due at stageAct + 10, backstop at +18 ---
+  const turnedAt17 = arcPlan({
+    threads: [fullThread({ stage: "turned", stageAct: 0 })],
+    actCount: 16,
+  });
+  assert.equal(mainBeatBackstopDue(turnedAt17, 17), null);
+  assert.equal(
+    selectTurnDirection({
+      ...base,
+      plan: turnedAt17,
+      actCount: 17,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+    }),
+    null,
+    "+7 past time-driven due with holdAfterWin: backstop has not reached +8",
+  );
+  const turnedAt18 = arcPlan({
+    threads: [fullThread({ stage: "turned", stageAct: 0 })],
+    actCount: 17,
+  });
+  assert.equal(mainBeatBackstopDue(turnedAt18, 18), "conclusion");
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: turnedAt18,
+      actCount: 18,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+      ancestorMoveDelivered: true,
+      pendingMoveOffer: true,
+    }),
+    { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+    "+8 past time-driven due: backstop fires the conclusion approach over closed push gates",
+  );
+
+  // --- Higher-priority directions still win over the backstop ---
+  const trigger = arcPressure({ status: "triggered", triggerShown: false });
+  assert.deepEqual(
+    selectTurnDirection({ ...base, plan: openAt20, actCount: 20, pressures: [trigger] }),
+    { kind: "pressure_trigger", pressureId: "pressure:1" },
+    "pressure_trigger beats the backstop",
+  );
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: { ...openAt20, pendingChapterEnd: "thread:1" },
+      actCount: 20,
+    }),
+    { kind: "aftermath" },
+    "aftermath beats the backstop",
+  );
+  // due beats the backstop
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: openAt20,
+      actCount: 20,
+      time: { day: 2, part: "morning" },
+      facts: [dueFact("fact:1", { day: 1, part: "evening" })],
+      quests: [],
+    }),
+    { kind: "due", recordKind: "fact", recordId: "fact:1" },
+    "due beats the backstop",
+  );
+
+  // --- Backstop does not fire ordinary pushes ---
+  const noBeatDue = arcPlan({
+    threads: [fullThread({ stage: "open", stageAct: 19 })],
+    actCount: 19,
+  });
+  // actCount 20 - stageAct 19 = 1, far from any due point; push gates closed -> null
+  assert.equal(
+    selectTurnDirection({
+      ...base,
+      plan: noBeatDue,
+      actCount: 20,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+    }),
+    null,
+    "backstop never fires an ordinary push",
+  );
+
+  // --- mainConclusionDue flag: conservative clock is the time-driven due point ---
+  // mainConclusionDue true at actCount 5 (stageAct 0): normal push path handles it.
+  // Backstop still keys off stageAct + mainConclusionBeatActs + 8 = 18, not the flag.
+  const flagEarly = arcPlan({
+    threads: [fullThread({ stage: "turned", stageAct: 0 })],
+    actCount: 4,
+    mainConclusionDue: true,
+  });
+  assert.equal(mainBeatBackstopDue(flagEarly, 5), null, "flag set early: backstop still waits for +18");
+  assert.equal(mainBeatDue(flagEarly, 5), "conclusion", "flag makes the beat due via the normal path");
+});
+
+test("open-stage advanced flood still produces the turn beat and approach within backstop bounds", () => {
+  // Simulates the soak finding: Records marks a thread advanced on every act
+  // while main is open, which sets holdAfterWin and resets idleActs, closing
+  // the push path. The backstop must still fire the turn beat by act 20 and
+  // the approach within 18 acts of the turn beat.
+  const base = {
+    kind: "act",
+    pressures: [],
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  };
+
+  // Every act from 1 to 19: advanced flood keeps holdAfterWin true and
+  // parentIdleActs at 0, so the normal push path never fires the due turn beat.
+  for (let actCount = 13; actCount <= 19; actCount += 1) {
+    const plan = arcPlan({
+      threads: [fullThread({ stage: "open", stageAct: 0 })],
+      actCount: actCount - 1,
+    });
+    assert.equal(
+      selectTurnDirection({
+        ...base,
+        plan,
+        actCount,
+        parentIdleActs: 0,
+        holdAfterWin: true,
+      }),
+      null,
+      `act ${actCount}: advanced flood blocks the normal push path`,
+    );
+  }
+  // Act 20: backstop fires the turn beat despite the flood.
+  const planAt20 = arcPlan({
+    threads: [fullThread({ stage: "open", stageAct: 0 })],
+    actCount: 19,
+  });
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: planAt20,
+      actCount: 20,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+    }),
+    { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+    "act 20: backstop fires the turn beat over the advanced flood",
+  );
+
+  // After the turn beat lands at act 20, main is turned with stageAct 20.
+  // The approach is due at stageAct + 10 = 30, backstop at stageAct + 18 = 38.
+  // Flood continues: acts 30-37 blocked by push gates, act 38 backstop fires.
+  for (let actCount = 30; actCount <= 37; actCount += 1) {
+    const plan = arcPlan({
+      threads: [fullThread({ stage: "turned", stageAct: 20 })],
+      actCount: actCount - 1,
+    });
+    assert.equal(
+      selectTurnDirection({
+        ...base,
+        plan,
+        actCount,
+        parentIdleActs: 0,
+        holdAfterWin: true,
+      }),
+      null,
+      `act ${actCount}: flood blocks the approach through the normal push path`,
+    );
+  }
+  const planAt38 = arcPlan({
+    threads: [fullThread({ stage: "turned", stageAct: 20 })],
+    actCount: 37,
+  });
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: planAt38,
+      actCount: 38,
+      parentIdleActs: 0,
+      holdAfterWin: true,
+    }),
+    { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
+    "act 38: backstop fires the conclusion approach over the continued flood",
   );
 });
 

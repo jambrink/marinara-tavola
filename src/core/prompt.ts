@@ -463,6 +463,15 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
   return false;
 }
 
+// Pre-approach line: the exact published-beta.12 text. Used while the main
+// thread is open or turned and the conclusion approach has not started, so
+// Records does not mark threads advanced at a high rate before the approach.
+export const RECORDS_CLOSED_THREAD_LINE_PRE_APPROACH =
+  "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+
+// Approach-started line: used once the conclusion approach has started (the
+// approach Turn itself counts, via finaleStarting, and every later Turn while
+// the main is finale).
 export const RECORDS_CLOSED_THREAD_LINE =
   "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Put a live thread in advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
 
@@ -1919,9 +1928,10 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
     });
     const recordsPlan = input.plan ?? input.snapshot.plan;
     const mainInFinale = mainThreadOf(recordsPlan)?.stage === "finale" || input.finaleStarting === true;
-    sections.push(
-      `${recordsText}\n${RECORDS_CLOSED_THREAD_LINE}${mainInFinale ? RECORDS_FINALE_HOW_SENTENCE : ""}`,
-    );
+    const closedThreadLine = mainInFinale
+      ? `${RECORDS_CLOSED_THREAD_LINE}${RECORDS_FINALE_HOW_SENTENCE}`
+      : RECORDS_CLOSED_THREAD_LINE_PRE_APPROACH;
+    sections.push(`${recordsText}\n${closedThreadLine}`);
   }
   const facts: string[] = [];
   if (input.opening) {

@@ -70,6 +70,38 @@ export function mainBeatDue(
   return null;
 }
 
+// Acts past the due point before the backstop fires the due main beat on the
+// next eligible fresh act even when push-path gates are closed.
+export const MAIN_BEAT_BACKSTOP_ACTS = 8;
+
+// Backstop due check: fires only for the time-driven due point. The open-stage
+// turn beat is due at stageAct + mainTurnBeatActs; the turned-stage conclusion
+// approach is due at stageAct + mainConclusionBeatActs. mainConclusionDue has
+// no stored due-time marker, so the conservative clock is the same time-driven
+// due point (stageAct + mainConclusionBeatActs): when the flag was set earlier,
+// the backstop fires later than a flag-relative clock would, never earlier.
+export function mainBeatBackstopDue(
+  plan: WorldPlan,
+  actCount: number,
+  rules: RulesTable = RULES,
+): "turn" | "conclusion" | null {
+  const main = mainThreadOf(plan);
+  if (!main) return null;
+  if (
+    main.stage === "open" &&
+    actCount - main.stageAct >= rules.direction.mainTurnBeatActs + MAIN_BEAT_BACKSTOP_ACTS
+  ) {
+    return "turn";
+  }
+  if (
+    main.stage === "turned" &&
+    actCount - main.stageAct >= rules.direction.mainConclusionBeatActs + MAIN_BEAT_BACKSTOP_ACTS
+  ) {
+    return "conclusion";
+  }
+  return null;
+}
+
 export function closingDirectionDue(
   plan: WorldPlan,
   actCount: number,
@@ -153,6 +185,16 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
     if (input.time !== undefined && input.time !== null && input.facts && input.quests) {
       const due = selectDueRecord({ facts: input.facts, quests: input.quests }, input.time);
       if (due) return { kind: "due", recordKind: due.recordKind, recordId: due.recordId };
+    }
+    // Backstop: a due main beat at least MAIN_BEAT_BACKSTOP_ACTS past its
+    // time-driven due point fires on the next eligible fresh act even when
+    // holdAfterWin, idle-count, ancestor-move, pending-move, or other
+    // push-path gates are closed. Higher-priority directions above still win.
+    // The backstop applies only to the due main beat, never to ordinary pushes.
+    const backstopBeat = mainBeatBackstopDue(input.plan, input.actCount, rules);
+    if (backstopBeat !== null) {
+      const main = mainThreadOf(input.plan);
+      if (main) return { kind: "main_beat", threadId: main.id, beat: backstopBeat };
     }
   }
   const pushWouldHappen =
