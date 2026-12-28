@@ -84,7 +84,7 @@ async function readStoredRowsRaw(dir) {
   return all;
 }
 
-async function findCampaignShard(ctx, campaignId) {
+export async function findCampaignShard(ctx, campaignId) {
   const names = await readdir(ctx.storedDocumentsDir).catch(() => []);
   for (const name of names) {
     if (!/^[^.].*\.json$/u.test(name)) continue;
@@ -105,7 +105,7 @@ async function findCampaignShard(ctx, campaignId) {
   return null;
 }
 
-async function updateCampaignShardOnDisk(ctx, campaignId, mutate) {
+export async function updateCampaignShardOnDisk(ctx, campaignId, mutate) {
   const shard = await findCampaignShard(ctx, campaignId);
   assert.ok(shard, `campaign shard found for ${campaignId}`);
   let updated = false;
@@ -124,7 +124,7 @@ async function updateCampaignShardOnDisk(ctx, campaignId, mutate) {
   await rename(tmp, shard.full);
 }
 
-async function stopEngineForOfflineWork(ctx) {
+export async function stopEngineForOfflineWork(ctx) {
   if (ctx.engineProcess) {
     const stopped = await stopEngine(ctx.engineProcess, ctx.engineBase).catch(() => ({ stopped: false }));
     assert.equal(stopped.stopped, true, "engine process stopped for offline work");
@@ -144,7 +144,7 @@ async function stopEngineForOfflineWork(ctx) {
   );
 }
 
-async function respawnEngine(ctx, envOverrides = null) {
+export async function respawnEngine(ctx, envOverrides = null) {
   await stopEngineForOfflineWork(ctx);
   const env = envOverrides ? { ...ctx.engineEnv, ...envOverrides } : { ...ctx.engineEnv };
   const proc = createEngineProcess({

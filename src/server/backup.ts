@@ -5,6 +5,8 @@ import {
   BACKUP_FORMAT_VERSION,
   BACKUP_LOST_TURN_IDS_MAX,
   BACKUP_MAX_BYTES,
+  BACKUP_ZIP_BODY_MAX_BYTES,
+  BACKUP_ZIP_TOTAL_MAX_BYTES,
   buildBackupEnvelope,
   remapBackup,
   validateBackupEnvelope,
@@ -22,13 +24,20 @@ import { isPlainObject } from "../core/issues.ts";
 import type { CheckSha256 } from "../core/check.ts";
 import type { Progress } from "../core/progress.ts";
 import { readTurn, type TurnDocument } from "../core/turn.ts";
-import { knownNpcIdsIn } from "../core/art.ts";
+import { ART_IMAGE_MAX_BYTES, artMimeExtension, knownNpcIdsIn } from "../core/art.ts";
 import type {
   CapabilityDocumentRecord,
   CapabilityPackageFiles,
   CapabilityRuntimeLogger,
 } from "./host-types.ts";
 import { removeCampaignArtFiles } from "./art.ts";
+import { readArtImageDimensions } from "./art-image.ts";
+import {
+  buildBackupZip,
+  checkBackupZipManifest,
+  readBackupZip,
+  type BackupZipEntryInput,
+} from "./backup-zip.ts";
 import { bodyTooLarge, jsonByteLength, unsupportedCampaign, type RouteResult } from "./http.ts";
 import type { CampaignQueue } from "./queue.ts";
 import { worstUnsupportedCampaignReason, type TavolaDocumentStore } from "./store.ts";
@@ -115,6 +124,40 @@ function backupUnsupported(message: string): RouteResult {
   return { status: 400, body: { error: ROUTE_ERROR_CODES.backupUnsupported, message } };
 }
 
+// The format-version refusal shared by the JSON and ZIP import paths.
+function backupVersionRefusal(body: unknown): RouteResult | null {
+  if (isPlainObject(body) && body.format === BACKUP_FORMAT) {
+    const formatVersion = body.formatVersion;
+    if (
+      typeof formatVersion === "number" &&
+      Number.isInteger(formatVersion) &&
+      formatVersion !== BACKUP_FORMAT_VERSION
+    ) {
+      return backupUnsupported(
+        formatVersion < BACKUP_FORMAT_VERSION
+          ? BACKUP_UNSUPPORTED_OLDER_MESSAGE
+          : BACKUP_UNSUPPORTED_NEWER_MESSAGE,
+      );
+    }
+  }
+  return null;
+}
+
+// A ZIP structural or manifest failure: 400 with a clear message and issue code.
+function zipFailure(code: string, message: string): RouteResult {
+  return {
+    status: 400,
+    body: {
+      error: ROUTE_ERROR_CODES.invalidBackup,
+      message,
+      issues: [{ path: "zip", code }],
+    },
+  };
+}
+
+export type BackupZipExportResult =
+  { ok: true; bytes: Uint8Array; assetCount: number } | { ok: false; result: RouteResult };
+
 // Export, hidden import writing, interrupted-import cleanup, and Remove. Export,
 // import, and cleanup access Turns by known id; only Remove lists the Turn kind.
 export class BackupManager {
@@ -153,20 +196,38 @@ export class BackupManager {
     return this.queue.run(campaignId, () => this.exportCampaignInQueue(campaignId));
   }
 
-  private async exportCampaignInQueue(campaignId: string): Promise<RouteResult> {
+  // Reads the campaign, progress, and every indexed Turn for an export. Lost or
+  // unreadable Turns fail the whole export rather than produce a partial backup.
+  private async readExportSource(
+    campaignId: string,
+  ): Promise<
+    | { ok: true; campaign: Campaign; progress: Progress | null; turns: TurnDocument[]; exportedAt: string }
+    | { ok: false; result: RouteResult }
+  > {
     const read = await this.store.readCampaignRecord(campaignId);
     if (!read.ok) {
       if (read.reason === "not_found") {
-        return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
+        return {
+          ok: false,
+          result: {
+            status: 404,
+            body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." },
+          },
+        };
       }
-      return unsupportedCampaign(await worstUnsupportedCampaignReason(this.store, campaignId, read.reason));
+      return {
+        ok: false,
+        result: unsupportedCampaign(
+          await worstUnsupportedCampaignReason(this.store, campaignId, read.reason),
+        ),
+      };
     }
     const campaign = read.campaign;
-    if (campaign.lifecycle === "importing") return notReady();
+    if (campaign.lifecycle === "importing") return { ok: false, result: notReady() };
     const recovered = await this.recoverFirstTouch(campaign);
-    if (!recovered.ok) return recovered.result;
+    if (!recovered.ok) return { ok: false, result: recovered.result };
     const progressRead = await this.store.readProgress(campaignId);
-    if (!progressRead.ok) return unsupportedCampaign(progressRead.reason);
+    if (!progressRead.ok) return { ok: false, result: unsupportedCampaign(progressRead.reason) };
     const nodes = progressRead.progress?.nodes ?? [];
     const turns: TurnDocument[] = [];
     const lostTurnIds: string[] = [];
@@ -187,7 +248,7 @@ export class BackupManager {
           lostTurnIds.push(node.turnId);
           continue;
         }
-        return unsupportedCampaign(turnRead.reason);
+        return { ok: false, result: unsupportedCampaign(turnRead.reason) };
       }
       if (turnRead.turn.campaignId !== campaign.id) {
         lostTurnIds.push(node.turnId);
@@ -197,21 +258,35 @@ export class BackupManager {
     }
     if (lostTurnIds.length > 0) {
       return {
-        status: 409,
-        body: {
-          error: ROUTE_ERROR_CODES.backupIncomplete,
-          message: "The campaign backup is incomplete because some stored turns are missing or invalid.",
-          lostTurnIds: lostTurnIds.slice(0, BACKUP_LOST_TURN_IDS_MAX),
-          count: lostTurnIds.length,
+        ok: false,
+        result: {
+          status: 409,
+          body: {
+            error: ROUTE_ERROR_CODES.backupIncomplete,
+            message: "The campaign backup is incomplete because some stored turns are missing or invalid.",
+            lostTurnIds: lostTurnIds.slice(0, BACKUP_LOST_TURN_IDS_MAX),
+            count: lostTurnIds.length,
+          },
         },
       };
     }
-    const exportedAt = this.now();
-    const envelope = buildBackupEnvelope({
+    return {
+      ok: true,
       campaign,
       progress: progressRead.progress,
       turns,
-      exportedAt,
+      exportedAt: this.now(),
+    };
+  }
+
+  private async exportCampaignInQueue(campaignId: string): Promise<RouteResult> {
+    const source = await this.readExportSource(campaignId);
+    if (!source.ok) return source.result;
+    const envelope = buildBackupEnvelope({
+      campaign: source.campaign,
+      progress: source.progress,
+      turns: source.turns,
+      exportedAt: source.exportedAt,
     });
     const selfCheck = validateBackupEnvelope(envelope, { sha256: this.sha256 });
     if (!selfCheck.ok) {
@@ -258,26 +333,143 @@ export class BackupManager {
     return { status: 200, body: envelope };
   }
 
+  exportCampaignZip(campaignId: string): Promise<BackupZipExportResult> {
+    return this.queue.run(campaignId, () => this.exportCampaignZipInQueue(campaignId));
+  }
+
+  // Story + art export: the save-16 envelope declares the generated art (the
+  // manifest) and each declared asset file travels beside it under art/. Only
+  // manifest-declared files are read; orphans stay behind. Every declared file
+  // is re-verified against its manifest entry so an exported ZIP always passes
+  // import validation.
+  private async exportCampaignZipInQueue(campaignId: string): Promise<BackupZipExportResult> {
+    const source = await this.readExportSource(campaignId);
+    if (!source.ok) return { ok: false, result: source.result };
+    const envelope = buildBackupEnvelope({
+      campaign: source.campaign,
+      progress: source.progress,
+      turns: source.turns,
+      exportedAt: source.exportedAt,
+      includeArt: true,
+    });
+    const selfCheck = validateBackupEnvelope(envelope, { sha256: this.sha256 });
+    if (!selfCheck.ok) {
+      this.logger.error(
+        new Error("backup_invalid"),
+        "Tavola backup self-check failed (%s)",
+        safeIssueCodes(selfCheck.errors),
+      );
+      return {
+        ok: false,
+        result: {
+          status: 500,
+          body: {
+            error: ROUTE_ERROR_CODES.backupInvalid,
+            message: "The campaign backup could not be validated.",
+            issues: backupIssues(selfCheck.errors),
+          },
+        },
+      };
+    }
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(envelope);
+    } catch {
+      this.logger.error(new Error("backup_invalid"), "Tavola backup serialization failed");
+      return {
+        ok: false,
+        result: {
+          status: 500,
+          body: {
+            error: ROUTE_ERROR_CODES.backupInvalid,
+            message: "The campaign backup could not be validated.",
+            issues: [],
+          },
+        },
+      };
+    }
+    const jsonBytes = new TextEncoder().encode(serialized);
+    const assets = [...envelope.campaign.art.assets].sort((left, right) =>
+      left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+    );
+    if (assets.length > 0 && !this.files) {
+      return {
+        ok: false,
+        result: {
+          status: 409,
+          body: {
+            error: ROUTE_ERROR_CODES.backupIncomplete,
+            message: "The campaign backup is incomplete because its art files cannot be read.",
+          },
+        },
+      };
+    }
+    const artEntries: BackupZipEntryInput[] = [];
+    let totalBytes = jsonBytes.byteLength;
+    for (const asset of assets) {
+      const data = await this.files!.read(asset.path);
+      const dimensions = data === null ? null : readArtImageDimensions(asset.mime, data);
+      if (
+        data === null ||
+        dimensions === null ||
+        dimensions.width !== asset.width ||
+        dimensions.height !== asset.height ||
+        data.byteLength > ART_IMAGE_MAX_BYTES
+      ) {
+        return {
+          ok: false,
+          result: {
+            status: 409,
+            body: {
+              error: ROUTE_ERROR_CODES.backupIncomplete,
+              message: "The campaign backup is incomplete because a declared art file is missing or invalid.",
+            },
+          },
+        };
+      }
+      totalBytes += data.byteLength;
+      if (totalBytes > BACKUP_ZIP_TOTAL_MAX_BYTES) {
+        return {
+          ok: false,
+          result: {
+            status: 413,
+            body: {
+              error: ROUTE_ERROR_CODES.backupTooLarge,
+              message: `The campaign backup is too large to export. The size limit is ${BACKUP_ZIP_TOTAL_MAX_BYTES} bytes.`,
+            },
+          },
+        };
+      }
+      artEntries.push({
+        name: `art/${asset.id}.${artMimeExtension(asset.mime)}`,
+        data,
+        level: 0,
+      });
+    }
+    const zip = buildBackupZip([{ name: "campaign.json", data: jsonBytes, level: 6 }, ...artEntries]);
+    if (zip.byteLength > BACKUP_ZIP_BODY_MAX_BYTES) {
+      return {
+        ok: false,
+        result: {
+          status: 413,
+          body: {
+            error: ROUTE_ERROR_CODES.backupTooLarge,
+            message: `The campaign backup is too large to export. The size limit is ${BACKUP_ZIP_BODY_MAX_BYTES} bytes.`,
+          },
+        },
+      };
+    }
+    return { ok: true, bytes: zip, assetCount: assets.length };
+  }
+
   importCampaign(body: unknown): Promise<RouteResult> {
     return this.importCampaignInner(body);
   }
 
   private async importCampaignInner(body: unknown): Promise<RouteResult> {
     if (jsonByteLength(body) > this.maxBytes) return bodyTooLarge();
-    if (isPlainObject(body) && body.format === BACKUP_FORMAT) {
-      const formatVersion = body.formatVersion;
-      if (
-        typeof formatVersion === "number" &&
-        Number.isInteger(formatVersion) &&
-        formatVersion !== BACKUP_FORMAT_VERSION
-      ) {
-        return backupUnsupported(
-          formatVersion < BACKUP_FORMAT_VERSION
-            ? BACKUP_UNSUPPORTED_OLDER_MESSAGE
-            : BACKUP_UNSUPPORTED_NEWER_MESSAGE,
-        );
-      }
-    }
+    const versionRefusal = backupVersionRefusal(body);
+    if (versionRefusal) return versionRefusal;
     const validation = validateBackupEnvelope(body, { sha256: this.sha256 });
     if (!validation.ok) {
       return {
@@ -289,6 +481,66 @@ export class BackupManager {
       };
     }
     const value: BackupEnvelope = validation.value;
+    // A JSON backup that declares generated art would import without its files
+    // and leave dangling art references. Refuse it and point at the ZIP.
+    if (value.campaign.art.assets.length > 0) {
+      return {
+        status: 400,
+        body: {
+          error: ROUTE_ERROR_CODES.invalidBackup,
+          message: "This backup declares generated art. Import the story + art ZIP file to keep the art.",
+          issues: [{ path: "campaign.art", code: "backup.art_requires_zip" }],
+        },
+      };
+    }
+    return this.runImport(value, null);
+  }
+
+  importCampaignZip(bytes: Uint8Array): Promise<RouteResult> {
+    return this.importCampaignZipInner(bytes);
+  }
+
+  // Story + art import. Every ZIP check (structure, names, collisions, size
+  // caps, envelope validation, manifest cross-check) runs before the first
+  // write, so a corrupt, oversize, or incomplete archive imports nothing.
+  private async importCampaignZipInner(bytes: Uint8Array): Promise<RouteResult> {
+    if (bytes.byteLength > BACKUP_ZIP_BODY_MAX_BYTES) return bodyTooLarge();
+    const read = await readBackupZip(bytes);
+    if (!read.ok) return zipFailure(read.code, read.message);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(read.value.campaignJson));
+    } catch {
+      return zipFailure("backup.zip_corrupt", "The backup ZIP campaign.json is not valid JSON.");
+    }
+    const versionRefusal = backupVersionRefusal(parsed);
+    if (versionRefusal) return versionRefusal;
+    const validation = validateBackupEnvelope(parsed, { sha256: this.sha256 });
+    if (!validation.ok) {
+      return {
+        status: 400,
+        body: {
+          error: ROUTE_ERROR_CODES.invalidBackup,
+          issues: backupIssues(validation.errors),
+        },
+      };
+    }
+    const value: BackupEnvelope = validation.value;
+    const manifest = checkBackupZipManifest(value, read.value.artEntries);
+    if (!manifest.ok) return zipFailure(manifest.code, manifest.message);
+    if (manifest.artFiles.size > 0 && !this.files) {
+      return zipFailure(
+        "backup.zip_art_unavailable",
+        "This Engine cannot store art files, so the art backup cannot be imported.",
+      );
+    }
+    return this.runImport(value, manifest.artFiles);
+  }
+
+  private async runImport(
+    value: BackupEnvelope,
+    artFiles: ReadonlyMap<string, Uint8Array> | null,
+  ): Promise<RouteResult> {
     const newCampaignId = `${CAMPAIGN_ID_PREFIX}${this.uuid()}`;
     if (!isValidCampaignId(newCampaignId)) return importFailed();
     let existing;
@@ -304,7 +556,7 @@ export class BackupManager {
     try {
       return await this.queue.run(newCampaignId, async () => {
         try {
-          return await this.writeImportedCampaign(value, newCampaignId);
+          return await this.writeImportedCampaign(value, newCampaignId, artFiles);
         } catch {
           return await this.reconcileFailedImport(newCampaignId);
         }
@@ -314,7 +566,11 @@ export class BackupManager {
     }
   }
 
-  private async writeImportedCampaign(value: BackupEnvelope, newCampaignId: string): Promise<RouteResult> {
+  private async writeImportedCampaign(
+    value: BackupEnvelope,
+    newCampaignId: string,
+    artFiles: ReadonlyMap<string, Uint8Array> | null,
+  ): Promise<RouteResult> {
     const now = this.now();
     let seed: string | undefined;
     if (value.campaign.seed === null) {
@@ -352,6 +608,24 @@ export class BackupManager {
       }
       for (const turn of remapped.turns) {
         await this.store.createTurn(turn);
+      }
+      // Art files land while the campaign is still "importing", so a write
+      // failure runs the interrupted-import cleanup, which removes the art
+      // directory along with the documents. Asset ids are stable through the
+      // remap and remapBackup already rebuilt each path for the new campaign.
+      if (artFiles !== null && artFiles.size > 0) {
+        if (!this.files) {
+          await this.safeCleanup(newCampaignId);
+          return importFailed();
+        }
+        for (const asset of remapped.campaign.art.assets) {
+          const data = artFiles.get(asset.id);
+          if (data === undefined) {
+            await this.safeCleanup(newCampaignId);
+            return importFailed();
+          }
+          await this.files.write(asset.path, data);
+        }
       }
       const ready = validateCampaignDocument({
         ...remapped.campaign,

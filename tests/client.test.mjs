@@ -24,10 +24,13 @@ import {
   applyPendingStoreRawOutputChange,
   BACKUP_ISSUE_DISPLAY_LIMIT,
   BACKUP_MAX_BYTES,
+  BACKUP_ZIP_BODY_MAX_BYTES,
   backupFileName,
   backupFileSlug,
   backupIssueSummary,
+  backupZipFileName,
   branchAvailable,
+  isZipBackupFile,
   buildCorrectionEdit,
   buildSettingsConnectionPatch,
   carryingSummary,
@@ -3984,6 +3987,24 @@ test("backup client helpers bound sizes, filenames, and local JSON errors", () =
     "tavola-flooded-city-2026-12-15.json",
   );
   assert.equal(backupFileName("", "2026-12-15T00:00:00.000Z"), "tavola-campaign-2026-12-15.json");
+
+  assert.equal(BACKUP_ZIP_BODY_MAX_BYTES, 257 * 1024 * 1024);
+  assert.equal(
+    backupZipFileName("Flooded City", "2026-12-15T23:00:00.000Z"),
+    "tavola-flooded-city-2026-12-15.zip",
+  );
+  assert.equal(isZipBackupFile("backup.zip", ""), true);
+  assert.equal(isZipBackupFile("BACKUP.ZIP", ""), true);
+  assert.equal(isZipBackupFile("backup.json", "application/zip"), true);
+  assert.equal(isZipBackupFile("backup.json", "application/x-zip-compressed"), true);
+  assert.equal(isZipBackupFile("backup.json", "application/json"), false);
+  assert.equal(isZipBackupFile("backup.json", ""), false);
+  assert.equal(isZipBackupFile(null, null), false);
+  assert.equal(validateBackupFileSize(BACKUP_ZIP_BODY_MAX_BYTES, BACKUP_ZIP_BODY_MAX_BYTES), null);
+  assert.match(
+    validateBackupFileSize(BACKUP_ZIP_BODY_MAX_BYTES + 1, BACKUP_ZIP_BODY_MAX_BYTES),
+    /too large.*257 MiB/,
+  );
 });
 
 test("backup error mapping is bounded and shows counts, limits, and issue codes", () => {

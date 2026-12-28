@@ -2163,7 +2163,10 @@ export function SetupView({
       {status === "ready" && blockedState === null && activeCampaignId !== null && campaign !== null ? (
         <div className="tavola-section" aria-labelledby="tavola-setup-backup-heading">
           <h3 id="tavola-setup-backup-heading">Backup</h3>
-          <p>Export the campaign, its turns, progress, checks, and world state as a JSON file.</p>
+          <p>
+            Export the campaign, its turns, progress, checks, and world state as a story-only JSON file or a
+            story + art ZIP file.
+          </p>
           <ExportBackupSection
             campaignId={activeCampaignId}
             campaignTitle={campaign.title}

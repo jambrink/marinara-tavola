@@ -52,6 +52,9 @@ export const ART_LIMITS = Object.freeze({
   searchCodePointsMax: 120,
 });
 
+// The largest decoded image bytes an art commit or a backup ZIP art entry may carry.
+export const ART_IMAGE_MAX_BYTES = 24 * 1024 * 1024;
+
 // Exact cost disclosure shared by Campaign creation and Settings.
 export const ART_REQUEST_COST_COPY =
   "one requested image; the configured fallback connection may be tried once";

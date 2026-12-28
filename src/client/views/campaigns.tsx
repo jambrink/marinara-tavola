@@ -1,18 +1,24 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   importCampaignBackup,
+  importCampaignBackupZip,
   listCampaigns,
   removeCampaign,
+  TavolaApiError,
   toMappedError,
   type CampaignSummary,
+  type CampaignWriteResponse,
 } from "../api.ts";
 import {
+  BACKUP_MAX_BYTES,
+  BACKUP_ZIP_BODY_MAX_BYTES,
   campaignRemoveAvailable,
   campaignRowAction,
   campaignStateLabel,
   clientError,
   clipText,
   formatUpdatedAt,
+  isZipBackupFile,
   mapImportBackupError,
   parseBackupFileText,
   validateBackupFileSize,
@@ -100,16 +106,34 @@ export function CampaignsView({
       onAnnounce(mapped.message);
       return;
     }
-    const sizeMessage = validateBackupFileSize(file.size);
+    const zip = isZipBackupFile(file.name, file.type);
+    const sizeMessage = validateBackupFileSize(file.size, zip ? BACKUP_ZIP_BODY_MAX_BYTES : BACKUP_MAX_BYTES);
     if (sizeMessage) {
       const mapped = clientError(sizeMessage, "backup_too_large");
       setImportError(mapped);
       onAnnounce(clipText(sizeMessage));
       return;
     }
+    const finishImport = (response: CampaignWriteResponse) => {
+      const title = response.campaign.title || "Untitled campaign";
+      setImportSuccess(
+        `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.`,
+      );
+      setImportOpen(false);
+      setImportFile(null);
+      setImportKey((value) => value + 1);
+      setImportError(null);
+      onAnnounce("Campaign imported. Choose a Narrator connection in Setup or Settings before you play.");
+      setReloadKey((value) => value + 1);
+    };
     setImportBusy(true);
     setImportError(null);
     try {
+      if (zip) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        finishImport(await importCampaignBackupZip(bytes));
+        return;
+      }
       const text = await file.text();
       const parsed = parseBackupFileText(text);
       if (!parsed.ok) {
@@ -118,27 +142,17 @@ export function CampaignsView({
         onAnnounce(mapped.message);
         return;
       }
-      try {
-        const response = await importCampaignBackup(text);
-        const title = response.campaign.title || "Untitled campaign";
-        setImportSuccess(
-          `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.`,
-        );
-        setImportOpen(false);
-        setImportFile(null);
-        setImportKey((value) => value + 1);
-        setImportError(null);
-        onAnnounce("Campaign imported. Choose a Narrator connection in Setup or Settings before you play.");
-        setReloadKey((value) => value + 1);
-      } catch (error: unknown) {
-        const mapped = mapImportBackupError(toMappedError(error));
+      finishImport(await importCampaignBackup(text));
+    } catch (error: unknown) {
+      if (error instanceof TavolaApiError) {
+        const mapped = mapImportBackupError(error.mapped);
         setImportError(mapped);
         onAnnounce(`Could not import the campaign. ${clipText(mapped.message)}`);
+      } else {
+        const mapped = clientError("The backup file could not be read. Try again.");
+        setImportError(mapped);
+        onAnnounce(mapped.message);
       }
-    } catch {
-      const mapped = clientError("The backup file could not be read. Try again.");
-      setImportError(mapped);
-      onAnnounce(mapped.message);
     } finally {
       setImportBusy(false);
     }
@@ -193,11 +207,15 @@ export function CampaignsView({
               key={importKey}
               id="tavola-import-file"
               type="file"
-              accept="application/json,.json"
+              accept="application/json,.json,application/zip,.zip"
               data-testid="import-file"
               onChange={selectImportFile}
               disabled={importBusy}
             />
+            <p className="tavola-muted">
+              Story only (.json) or story + art (.zip). A JSON backup that declares generated art is refused;
+              import its ZIP instead.
+            </p>
             {importFile ? (
               <p className="tavola-muted" data-testid="import-file-name">
                 {importFile.name}

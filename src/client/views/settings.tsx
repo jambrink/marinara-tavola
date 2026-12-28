@@ -1428,7 +1428,10 @@ export function SettingsView({
 
       <section className="tavola-card" aria-labelledby="tavola-settings-backup-heading">
         <h4 id="tavola-settings-backup-heading">Backup</h4>
-        <p>Export the campaign, its turns, progress, checks, and world state as a JSON file.</p>
+        <p>
+          Export the campaign, its turns, progress, checks, and world state as a story-only JSON file or a
+          story + art ZIP file.
+        </p>
         <ExportBackupSection
           campaignId={campaign.id}
           campaignTitle={campaign.title}

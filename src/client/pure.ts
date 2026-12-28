@@ -1,4 +1,4 @@
-import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import { BACKUP_MAX_BYTES, BACKUP_ZIP_BODY_MAX_BYTES } from "../core/backup.ts";
 import type { FeedbackRating, SpeakerFailureCode, TurnFeedback } from "../core/annotations.ts";
 import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { CAMPAIGN_LIMITS, isValidCampaignId } from "../core/campaign.ts";
@@ -62,7 +62,7 @@ export const POLL_INTERVAL_MS = 1000;
 export const POLL_BACKOFF_MS = Object.freeze([1000, 2000, 5000]);
 export const DISPLAY_ERROR_MAX = 300;
 export const SESSION_KEY_PREFIX = "tavola:v1:";
-export { BACKUP_MAX_BYTES };
+export { BACKUP_MAX_BYTES, BACKUP_ZIP_BODY_MAX_BYTES };
 export const BACKUP_ISSUE_DISPLAY_LIMIT = 3;
 export const BACKUP_SLUG_MAX = 60;
 
@@ -2578,6 +2578,17 @@ export function backupFileName(title: string, date: Date | string = new Date()):
   return `tavola-${backupFileSlug(title)}-${stamp}.json`;
 }
 
+export function backupZipFileName(title: string, date: Date | string = new Date()): string {
+  return `${backupFileName(title, date).slice(0, -".json".length)}.zip`;
+}
+
+// A .zip file name or a zip MIME type selects the story + art import path.
+export function isZipBackupFile(name: unknown, type: unknown): boolean {
+  const fileName = typeof name === "string" ? name.toLowerCase() : "";
+  const mime = typeof type === "string" ? type.toLowerCase() : "";
+  return fileName.endsWith(".zip") || mime === "application/zip" || mime === "application/x-zip-compressed";
+}
+
 // Any 413, including a host body-limit response with a non-Tavola shape, maps
 // to a clear too-large message for backup flows.
 export function normalizeBackupError(error: MappedError): MappedError {
@@ -2864,7 +2875,9 @@ export function mapApiError(status: number, body: unknown, network = false): Map
       ...base,
       kind: "invalid_backup",
       issues: [],
-      message: summary ? `The backup is not valid. Issues: ${summary}.` : "The backup is not valid.",
+      message:
+        serverMessage ??
+        (summary ? `The backup is not valid. Issues: ${summary}.` : "The backup is not valid."),
     };
   }
   if (status === 400 && code === ROUTE_ERROR_CODES.invalidInput) {

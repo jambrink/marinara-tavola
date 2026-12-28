@@ -666,6 +666,9 @@ export function createFakeWebHost(options = {}) {
     return () => {};
   }
 
+  // `options.rawBody` (Uint8Array) sends an unparsed binary body the way the
+  // Engine streams application/zip to a web route: the Request carries the
+  // bytes and context.body stays undefined (Capability API 1.868).
   async function invoke(method, url, body, options = {}) {
     const [pathOnly, rawQuery = ""] = url.split("?");
     const query = {};
@@ -721,9 +724,17 @@ export function createFakeWebHost(options = {}) {
     const previousTurnListAllowed = turnListAllowed;
     if (allowTurnList) turnListAllowed = true;
     try {
-      const headers = new Headers({ "content-type": "application/json", ...(options.headers ?? {}) });
+      const headers = new Headers({
+        "content-type":
+          options.rawBody !== undefined ? (options.rawContentType ?? "application/zip") : "application/json",
+        ...(options.headers ?? {}),
+      });
       const init = { method, headers };
-      if (body !== undefined && method !== "GET" && method !== "HEAD") {
+      if (options.rawBody !== undefined && method !== "GET" && method !== "HEAD") {
+        init.body = options.rawBody;
+        init.duplex = "half";
+        body = undefined;
+      } else if (body !== undefined && method !== "GET" && method !== "HEAD") {
         init.body = JSON.stringify(body);
         init.duplex = "half";
       }

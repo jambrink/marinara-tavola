@@ -1,7 +1,8 @@
-import { BACKUP_MAX_BYTES } from "../core/backup.ts";
+import { BACKUP_ZIP_BODY_MAX_BYTES } from "../core/backup.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { ART_COMMIT_BODY_MAX_BYTES } from "./art-image.ts";
 import type { CapabilityWebRoute, CapabilityWebRouteContext } from "./host-types.ts";
+import { bodyTooLarge } from "./http.ts";
 import type { RouteResult, TavolaService } from "./service.ts";
 
 type RouteHandler = (context: CapabilityWebRouteContext) => Promise<RouteResult> | RouteResult;
@@ -64,8 +65,24 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     {
       method: "POST",
       path: "/campaigns/import",
-      bodyLimit: BACKUP_MAX_BYTES,
-      handler: wrap((context) => service.handleImportCampaign(context.body)),
+      bodyLimit: BACKUP_ZIP_BODY_MAX_BYTES,
+      handler: wrapRaw(async (request, context) => {
+        if (context.query.format === "zip") {
+          // The Engine streams an unparsed body (application/zip) into the
+          // request within the route body limit; context.body stays undefined.
+          let bytes: Uint8Array;
+          try {
+            bytes = new Uint8Array(await request.arrayBuffer());
+          } catch {
+            const tooLarge = bodyTooLarge();
+            return Response.json(tooLarge.body, { status: tooLarge.status });
+          }
+          const result = await service.handleImportCampaignZip(bytes);
+          return Response.json(result.body, { status: result.status });
+        }
+        const result = await service.handleImportCampaign(context.body);
+        return Response.json(result.body, { status: result.status });
+      }),
     },
     {
       method: "GET",
@@ -75,7 +92,13 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     {
       method: "GET",
       path: "/campaigns/:id/backup",
-      handler: wrap((context) => service.handleExportCampaign(context.params.id)),
+      handler: wrapRaw(async (request, context) => {
+        if (context.query.format === "zip") {
+          return service.handleExportCampaignZip(context.params.id);
+        }
+        const result = await service.handleExportCampaign(context.params.id);
+        return Response.json(result.body, { status: result.status });
+      }),
     },
     {
       method: "PATCH",

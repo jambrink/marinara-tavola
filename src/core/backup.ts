@@ -14,6 +14,7 @@ import {
 import { canonicalJson } from "./canonical.ts";
 import {
   campaignArtFilePath,
+  cloneCampaignArt,
   cloneNpcLinks,
   cloneOwnerRef,
   emptyCampaignArt,
@@ -46,6 +47,11 @@ export const BACKUP_FORMAT_VERSION = SAVE_VERSION;
 export const BACKUP_FORMAT_VERSIONS = [SAVE_VERSION] as const;
 export type BackupFormatVersion = (typeof BACKUP_FORMAT_VERSIONS)[number];
 export const BACKUP_MAX_BYTES = 128 * 1024 * 1024;
+// Story + art ZIP backups: the compressed upload cap (route body limit) and the
+// total uncompressed cap across every ZIP entry. Per-entry caps are
+// BACKUP_MAX_BYTES for campaign.json and ART_IMAGE_MAX_BYTES for art files.
+export const BACKUP_ZIP_TOTAL_MAX_BYTES = 256 * 1024 * 1024;
+export const BACKUP_ZIP_BODY_MAX_BYTES = BACKUP_ZIP_TOTAL_MAX_BYTES + 1024 * 1024;
 export const BACKUP_ERROR_LIMIT = 20;
 export const BACKUP_LOST_TURN_IDS_MAX = 64;
 
@@ -79,6 +85,13 @@ export interface BuildBackupInput {
   progress: Progress | null;
   turns: readonly TurnDocument[];
   exportedAt: string;
+  /**
+   * Story + art ZIP exports declare the generated art assets and assignments in
+   * the envelope (the ZIP manifest) and carry their files beside it. Story-only
+   * JSON exports leave this off and strip art, so no generated-art reference
+   * dangles after import.
+   */
+  includeArt?: boolean;
 }
 
 export interface RemapBackupOptions {
@@ -140,7 +153,7 @@ export function buildBackupEnvelope(input: BuildBackupInput): BackupEnvelope {
   }
   campaign.npcLinks = keptLinks;
   campaign.playerOwner = campaign.playerOwner ? cloneOwnerRef(campaign.playerOwner) : null;
-  campaign.art = emptyCampaignArt();
+  campaign.art = input.includeArt === true ? cloneCampaignArt(campaign.art) : emptyCampaignArt();
   const nodes: ProgressNode[] = [];
   for (const node of input.progress?.nodes ?? []) {
     const { lost: _lost, ...rest } = node;

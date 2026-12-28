@@ -21,7 +21,8 @@ const AREA_RULES = {
   },
   server: {
     allowedAreas: ["server", "core"],
-    allowedBare: [],
+    // fflate (MIT) is the only runtime dependency: ZIP backup export/import.
+    allowedBare: ["fflate"],
     allowNode: true,
   },
   client: {

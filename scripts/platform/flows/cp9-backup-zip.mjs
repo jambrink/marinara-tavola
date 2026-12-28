@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import * as browserProof from "../browser-proof.mjs";
+import { sha256Hex } from "../support.mjs";
+import { campaignArtFilePath, placeKeyForLocation } from "../../../src/core/art.ts";
+import { buildBackupZip, readBackupZip } from "../../../src/server/backup-zip.ts";
+import { makeTestPng } from "../../lib/png-fixture.mjs";
+import { readCampaignDetail, waitForCondition } from "./shared.mjs";
+import {
+  findCampaignShard,
+  respawnEngine,
+  stopEngineForOfflineWork,
+  updateCampaignShardOnDisk,
+} from "./cp7-art.mjs";
+
+// CP9 portable backups proof: story + art ZIP export and import through the real
+// UI on the isolated Engine, with a seeded place painting. Proves real ZIP bytes
+// reach the web-route handler, the manifest and art file travel together,
+// corrupt and incomplete archives import nothing, and the restored painting
+// displays in Play.
+
+const ASSET_ID = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9";
+const PNG_WIDTH = 320;
+const PNG_HEIGHT = 180;
+
+export async function runCp9BackupZipProof(ctx, { page, ui, element, source, provider }) {
+  const campaignId = source.campaignId;
+  const results = {};
+
+  // 1. Read the current head turn and its public scene location.
+  const detail = await readCampaignDetail(ctx, campaignId);
+  const headTurnId = detail.progress?.headTurnId;
+  const location = detail.headTurn?.stateAfter?.scene?.location;
+  assert.ok(typeof headTurnId === "string" && headTurnId.length > 0, "source head turn id");
+  assert.ok(typeof location === "string" && location.trim().length > 0, "source head scene location");
+  const placeKey = placeKeyForLocation(location);
+  const png = makeTestPng(PNG_WIDTH, PNG_HEIGHT, [96, 128, 64]);
+  const assetPath = campaignArtFilePath(campaignId, ASSET_ID, "image/png");
+
+  // 2. Seed the place painting offline while the isolated Engine is stopped.
+  // Engine file-table writes are debounced in memory before reaching shard
+  // files, so wait for the on-disk Campaign row to match the server revision.
+  await waitForCondition(
+    async () => {
+      const shard = await findCampaignShard(ctx, campaignId);
+      const row = shard?.rows.find((entry) => entry?.id === campaignId && entry?.kind === "campaign");
+      return row?.revision === detail.revision;
+    },
+    15_000,
+    "on-disk Campaign row flushed before offline seed",
+  );
+  await stopEngineForOfflineWork(ctx);
+  const fileFullPath = path.join(ctx.workDir, "data", "package-data", "tavola", ...assetPath.split("/"));
+  await mkdir(path.dirname(fileFullPath), { recursive: true });
+  await writeFile(fileFullPath, Buffer.from(png));
+  await updateCampaignShardOnDisk(ctx, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [
+        {
+          id: ASSET_ID,
+          kind: "place",
+          path: assetPath,
+          mime: "image/png",
+          width: PNG_WIDTH,
+          height: PNG_HEIGHT,
+          sourceTurnId: headTurnId,
+        },
+      ],
+      assignments: [{ assetId: ASSET_ID, target: { kind: "place", placeKey }, atTurnId: headTurnId }],
+    },
+  }));
+  await respawnEngine(ctx);
+
+  // 3. Export the story + art ZIP through Settings on a fresh page. Open the
+  // source campaign by its row id: the earlier JSON import in this step left a
+  // second campaign with the same title.
+  await browserProof.openHomeAndTavola(page, ctx.engineBase);
+  await browserProof.waitForTavolaScreen(page);
+  await browserProof.backToCampaigns(page);
+  await browserProof.waitForList(page);
+  const sourceRow = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
+  await sourceRow.waitFor({ state: "visible", timeout: 20_000 });
+  await sourceRow.locator('[data-testid="campaign-action"]').click();
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="tab-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+
+  const backupDir = path.join(ctx.workDir, "downloads");
+  await mkdir(backupDir, { recursive: true });
+  const downloadPromise = page.waitForEvent("download", { timeout: 30_000 });
+  const zipResponsePromise = page.waitForResponse(
+    (candidate) => {
+      if (candidate.request().method() !== "GET") return false;
+      const url = new URL(candidate.url());
+      return (
+        url.pathname === `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/backup` &&
+        url.searchParams.get("format") === "zip"
+      );
+    },
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="export-backup-zip"]').click();
+  const download = await downloadPromise;
+  const zipResponse = await zipResponsePromise;
+  assert.equal(zipResponse.status(), 200, "zip export route status");
+  assert.match(
+    zipResponse.headers()["content-type"] ?? "",
+    /^application\/zip\b/u,
+    "zip export content type",
+  );
+  const handlerBytes = Buffer.from(await zipResponse.body());
+  const suggestedFileName = download.suggestedFilename();
+  assert.match(suggestedFileName, /^tavola-.+\.zip$/u, "zip export download filename");
+  const zipPath = path.join(backupDir, suggestedFileName);
+  await download.saveAs(zipPath);
+  const fileBytes = await readFile(zipPath);
+  assert.equal(
+    sha256Hex(handlerBytes),
+    sha256Hex(fileBytes),
+    "route handler ZIP bytes equal the downloaded file",
+  );
+  await element
+    .locator('[data-testid="export-done"]')
+    .filter({ hasText: suggestedFileName })
+    .waitFor({ state: "visible", timeout: 15_000 });
+
+  // 4. The ZIP carries the save-16 manifest and the declared art file.
+  const read = await readBackupZip(new Uint8Array(fileBytes));
+  assert.equal(read.ok, true, JSON.stringify(read));
+  const envelope = JSON.parse(new TextDecoder().decode(read.value.campaignJson));
+  assert.equal(envelope.format, "tavola-campaign-backup", "zip campaign.json format");
+  assert.equal(envelope.formatVersion, 16, "zip campaign.json format version");
+  assert.equal(envelope.campaign.art.assets.length, 1, "ZIP manifest declares the place asset");
+  assert.equal(envelope.campaign.art.assets[0].id, ASSET_ID);
+  assert.equal(envelope.campaign.art.assignments.length, 1);
+  assert.equal(envelope.campaign.imageConnectionId, null, "ZIP export clears the image connection");
+  const zippedArt = read.value.artEntries.get(`art/${ASSET_ID}.png`);
+  assert.ok(zippedArt instanceof Uint8Array, "ZIP carries the declared art entry");
+  assert.equal(
+    sha256Hex(Buffer.from(zippedArt)),
+    sha256Hex(Buffer.from(png)),
+    "ZIP carries the declared art file bytes",
+  );
+  results.zipExport = {
+    fileName: suggestedFileName,
+    bytes: fileBytes.length,
+    sha256: sha256Hex(fileBytes),
+    handlerBytesMatchDownload: true,
+    formatVersion: envelope.formatVersion,
+    declaredAssets: envelope.campaign.art.assets.length,
+    artEntryBytes: read.value.artEntries.get(`art/${ASSET_ID}.png`).byteLength,
+  };
+  await ui.capture("cp9-zip-export.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
+  });
+
+  // 5. Import the ZIP through the Campaigns form; the request carries the real bytes.
+  await browserProof.backToCampaigns(page);
+  await browserProof.waitForList(page);
+  const callsBefore = provider.totalCalls();
+  await element.locator('[data-testid="import-campaign"]').click();
+  await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="import-file"]').setInputFiles(zipPath);
+  await element
+    .locator('[data-testid="import-file-name"]')
+    .filter({ hasText: suggestedFileName })
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const importResponsePromise = page.waitForResponse(
+    (candidate) => {
+      if (candidate.request().method() !== "POST") return false;
+      const url = new URL(candidate.url());
+      return url.pathname === "/api/tavola/campaigns/import" && url.searchParams.get("format") === "zip";
+    },
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="import-submit"]').click();
+  const importResponse = await importResponsePromise;
+  const requestBytes = importResponse.request().postDataBuffer();
+  assert.ok(requestBytes && requestBytes.length > 0, "zip import request body captured");
+  assert.equal(
+    sha256Hex(requestBytes),
+    sha256Hex(fileBytes),
+    "real ZIP bytes reached the import route handler",
+  );
+  const importBody = await importResponse.json();
+  assert.equal(
+    importResponse.status(),
+    201,
+    `zip import status: ${importResponse.status()} ${JSON.stringify(importBody)}`,
+  );
+  const importedId = importBody?.campaign?.id;
+  assert.ok(
+    typeof importedId === "string" && importedId.startsWith("tavola:campaign:"),
+    "zip import returns a campaign id",
+  );
+  assert.notEqual(importedId, campaignId, "zip import remaps the campaign id");
+  assert.equal(provider.totalCalls(), callsBefore, "zip import makes no provider calls");
+  await element.locator('[data-testid="import-success"]').waitFor({ state: "visible", timeout: 20_000 });
+  await ui.capture("cp9-zip-import.png", '[data-testid="import-success"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="import-success"]'],
+  });
+  results.zipImport = {
+    status: importResponse.status(),
+    requestBytesMatchFile: true,
+    campaignIdRemapped: true,
+    providerCallsUnchanged: true,
+  };
+
+  // 6. Corrupt and incomplete ZIPs fail clearly with no partial import.
+  const corruptPath = path.join(ctx.workDir, "cp9-corrupt.zip");
+  await writeFile(corruptPath, fileBytes.subarray(0, fileBytes.length - 40));
+  const missingArtPath = path.join(ctx.workDir, "cp9-missing-art.zip");
+  await writeFile(
+    missingArtPath,
+    buildBackupZip([{ name: "campaign.json", data: read.value.campaignJson, level: 6 }]),
+  );
+  const failures = {};
+  for (const [key, filePath, expectedCode] of [
+    ["corrupt", corruptPath, "backup.zip_corrupt"],
+    ["missingArt", missingArtPath, "backup.zip_missing_art"],
+  ]) {
+    const listBefore = await ctx.api("/api/tavola/campaigns");
+    const countBefore = listBefore.json?.campaigns?.length ?? 0;
+    const callsBeforeFailure = provider.totalCalls();
+    if ((await element.locator('[data-testid="import-form"]').count()) === 0) {
+      await element.locator('[data-testid="import-campaign"]').click();
+      await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
+    }
+    const fileName = path.basename(filePath);
+    await element.locator('[data-testid="import-file"]').setInputFiles(filePath);
+    await element
+      .locator('[data-testid="import-file-name"]')
+      .filter({ hasText: fileName })
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const failureResponsePromise = page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+      { timeout: 30_000 },
+    );
+    await element.locator('[data-testid="import-submit"]').click();
+    const failureResponse = await failureResponsePromise;
+    assert.equal(failureResponse.status(), 400, `${key} import status`);
+    const failureBody = await failureResponse.json();
+    assert.equal(failureBody?.error, "invalid_backup", `${key} error code`);
+    assert.equal(failureBody?.issues?.[0]?.code, expectedCode, `${key} issue code`);
+    assert.ok(
+      typeof failureBody?.message === "string" && failureBody.message.length > 0,
+      `${key} clear message`,
+    );
+    await element.locator('[data-testid="import-error"]').waitFor({ state: "visible", timeout: 15_000 });
+    const listAfter = await ctx.api("/api/tavola/campaigns");
+    assert.equal(listAfter.json?.campaigns?.length, countBefore, `${key}: no partial campaign written`);
+    assert.equal(provider.totalCalls(), callsBeforeFailure, `${key}: no provider call`);
+    failures[key] = {
+      status: failureResponse.status(),
+      issue: expectedCode,
+      campaignCountUnchanged: true,
+      errorShown: true,
+    };
+    await element.locator('[data-testid="import-cancel"]').click();
+    await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 10_000 });
+  }
+  results.failures = failures;
+
+  // 7. The imported campaign displays the restored place painting in Play.
+  await browserProof.waitForList(page);
+  const importedRow = element.locator(`[data-testid="campaign-row"][data-campaign-id="${importedId}"]`);
+  await importedRow.waitFor({ state: "visible", timeout: 20_000 });
+  await importedRow.locator('[data-testid="campaign-action"]').click();
+  await browserProof.waitForPlay(page);
+  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 20_000 });
+  await waitForCondition(
+    async () =>
+      (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+    20_000,
+    "imported reader ready for the restored painting",
+  );
+
+  const artView = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(importedId)}/art`);
+  assert.equal(artView.status, 200, "imported art route status");
+  assert.equal(artView.json?.place?.assetId, ASSET_ID, "imported place art resolves by assignment");
+  const assetUrl = artView.json?.place?.url;
+  assert.ok(
+    typeof assetUrl === "string" && assetUrl.includes(`/art/${ASSET_ID}`),
+    "place art url names the restored asset",
+  );
+  const assetResponse = await fetch(`${ctx.engineBase}${assetUrl}`);
+  assert.equal(assetResponse.status, 200, "imported asset route serves the file");
+  const assetBytes = Buffer.from(await assetResponse.arrayBuffer());
+  assert.equal(
+    sha256Hex(assetBytes),
+    sha256Hex(Buffer.from(png)),
+    "served art bytes match the seeded painting",
+  );
+
+  const feature = element.locator('[data-testid="scene-art-feature"]');
+  await feature.waitFor({ state: "visible", timeout: 20_000 });
+  assert.equal(
+    await feature.getAttribute("data-asset-id"),
+    ASSET_ID,
+    "scene art feature names the restored asset",
+  );
+  const img = feature.locator('img[data-art-image="place"]');
+  await img.waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => (await img.evaluate((node) => node.naturalWidth)) > 0,
+    15_000,
+    "restored scene painting loads in Play",
+  );
+  const naturalWidth = await img.evaluate((node) => node.naturalWidth);
+  await ui.capture("cp9-restored-art.png", '[data-testid="scene-art-feature"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="scene-art-feature"]'],
+  });
+  results.restoredArt = {
+    placeAssetId: artView.json.place.assetId,
+    source: "assignment",
+    servedBytesMatchSeed: true,
+    displayedInPlay: true,
+    naturalWidth,
+  };
+
+  return results;
+}

@@ -21,6 +21,7 @@ import {
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
+import { runCp9BackupZipProof } from "./cp9-backup-zip.mjs";
 
 function previousSaveVersionBackup(envelope) {
   const older = structuredClone(envelope);
@@ -602,8 +603,13 @@ export async function runBackupStep(ctx) {
     "imported Act UI recap",
   );
 
+  // CP9: story + art ZIP export/import with a seeded place painting on the
+  // source campaign. Restarts the isolated Engine for the offline seed and
+  // leaves it running normally afterwards.
+  const cp9Zip = await runCp9BackupZipProof(ctx, { page, ui, element, source, provider });
+
   return {
-    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, and check rules, with the saved Story pitch, world time, pitch history, and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls.`,
+    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, and check rules, with the saved Story pitch, world time, pitch history, and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls. CP9 exported a story + art ZIP whose real bytes reached the route handler and downloaded identically, imported it through Campaigns with the request bytes matching the file, restored the declared place painting and displayed it in Play, and refused corrupt and missing-art ZIPs with no partial import and no provider calls.`,
     saveVersion: SAVE_VERSION,
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,
@@ -659,6 +665,7 @@ export async function runBackupStep(ctx) {
         outcome: call.outcome,
       })),
     },
+    cp9Zip,
     providerCalls: provider.summary(),
     screenshotChecks: ui.screenshotChecks,
     screenshots: ui.screenshots,

@@ -7,6 +7,7 @@ import { ART_LIMITS, artAssetRouteUrl, campaignArtDirectory, campaignArtFilePath
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { CAMPAIGN_BODY_MAX_BYTES } from "../src/server/service.ts";
 import { jsonByteLength } from "../src/server/http.ts";
+import { buildBackupZip } from "../src/server/backup-zip.ts";
 import { activate } from "../src/server/index.ts";
 import { StoreValidationError, TavolaDocumentStore } from "../src/server/store.ts";
 import { ROUTE_ERROR_CODES } from "../src/core/codes.ts";
@@ -905,8 +906,11 @@ test("backup export/import clears imageConnectionId, keeps owner links and art d
   assert.equal(badLinkRes.status, 400);
   assert.ok(badLinkRes.body.issues.some((entry) => entry.code === "backup.npc_link"));
 
-  // Full-art backup envelope with valid indexed refs passes validation and remaps on import;
-  // one with unindexed sourceTurnId or atTurnId fails without partial import.
+  // Full-art backup envelopes import through the story + art ZIP path (CP9):
+  // valid indexed refs pass validation, remap on import, and land their files;
+  // one with an unindexed sourceTurnId fails without partial import. The JSON
+  // path refuses art-declaring envelopes so no dangling art reference imports.
+  const artPng = makeTestPng(120, 150);
   const artEnvelope = structuredClone(env);
   artEnvelope.campaign.art = {
     assets: [makeArtAsset(campaignId, UUID_PNG, "portrait", openingTurnId)],
@@ -914,7 +918,16 @@ test("backup export/import clears imageConnectionId, keeps owner links and art d
       { assetId: UUID_PNG, target: { kind: "person", id: knownNpc.id }, atTurnId: openingTurnId },
     ],
   };
-  const artImport = await host.invoke("POST", "/campaigns/import", artEnvelope);
+  const artZip = buildBackupZip([
+    { name: "campaign.json", data: new TextEncoder().encode(JSON.stringify(artEnvelope)), level: 6 },
+    { name: `art/${UUID_PNG}.png`, data: artPng, level: 0 },
+  ]);
+  const jsonArtRefused = await host.invoke("POST", "/campaigns/import", artEnvelope);
+  assert.equal(jsonArtRefused.status, 400);
+  assert.ok(jsonArtRefused.body.issues.some((entry) => entry.code === "backup.art_requires_zip"));
+  const artImport = await host.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: artZip,
+  });
   assert.equal(artImport.status, 201, JSON.stringify(artImport.body));
   const importedId = artImport.body.campaign.id;
   const importedArt = host.documents.peek(importedId).data.art;
@@ -929,10 +942,21 @@ test("backup export/import clears imageConnectionId, keeps owner links and art d
     true,
     "asset path rebuilt inside new campaign folder",
   );
+  assert.deepEqual(
+    await host.files.read(campaignArtFilePath(importedId, UUID_PNG, "image/png")),
+    artPng,
+    "art file written for the imported campaign",
+  );
 
   const orphanSourceEnv = structuredClone(artEnvelope);
   orphanSourceEnv.campaign.art.assets[0].sourceTurnId = TURN_UNKNOWN;
-  const orphanSourceRes = await host.invoke("POST", "/campaigns/import", orphanSourceEnv);
+  const orphanZip = buildBackupZip([
+    { name: "campaign.json", data: new TextEncoder().encode(JSON.stringify(orphanSourceEnv)), level: 6 },
+    { name: `art/${UUID_PNG}.png`, data: artPng, level: 0 },
+  ]);
+  const orphanSourceRes = await host.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: orphanZip,
+  });
   assert.equal(orphanSourceRes.status, 400);
   assert.ok(orphanSourceRes.body.issues.some((entry) => entry.code === "backup.art_source_turn"));
 });

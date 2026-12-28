@@ -58,7 +58,8 @@ interface RequestOptions {
   method: "GET" | "POST" | "PATCH";
   path: string;
   body?: unknown;
-  rawBody?: string;
+  rawBody?: string | Uint8Array;
+  rawContentType?: string;
   signal?: AbortSignal;
 }
 
@@ -75,8 +76,10 @@ async function requestRaw(options: RequestOptions): Promise<Response> {
   };
   if (options.signal) init.signal = options.signal;
   if (options.rawBody !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = options.rawBody;
+    headers["Content-Type"] = options.rawContentType ?? "application/json";
+    // slice() copies binary bodies into an exact-size ArrayBuffer, which the
+    // fetch BodyInit type accepts regardless of the source view.
+    init.body = typeof options.rawBody === "string" ? options.rawBody : options.rawBody.slice().buffer;
   } else if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(options.body);
@@ -810,6 +813,28 @@ export async function exportCampaignBackup(campaignId: string, signal?: AbortSig
   }
 }
 
+// Story + art backup: the same route with format=zip answers application/zip
+// bytes (save-16 campaign.json plus the manifest-declared art files).
+export async function exportCampaignBackupZip(campaignId: string, signal?: AbortSignal): Promise<Uint8Array> {
+  try {
+    const response = await requestRaw({
+      method: "GET",
+      path: `/campaigns/${encodeURIComponent(campaignId)}/backup?format=zip`,
+      signal,
+    });
+    if (!response.ok) {
+      const payload = await readJsonPayload(response);
+      throw new TavolaApiError(mapApiError(response.status, payload));
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  } catch (error: unknown) {
+    if (error instanceof TavolaApiError) {
+      throw new TavolaApiError(normalizeBackupError(error.mapped));
+    }
+    throw error;
+  }
+}
+
 export async function importCampaignBackup(
   text: string,
   signal?: AbortSignal,
@@ -819,6 +844,41 @@ export async function importCampaignBackup(
       method: "POST",
       path: "/campaigns/import",
       rawBody: text,
+      signal,
+    });
+    const record =
+      typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+    const campaign = record?.campaign;
+    if (
+      !record ||
+      typeof campaign !== "object" ||
+      campaign === null ||
+      typeof (campaign as { id?: unknown }).id !== "string" ||
+      typeof record.revision !== "number"
+    ) {
+      throw new TavolaApiError(clientError("The import response was not valid."));
+    }
+    return payload as CampaignWriteResponse;
+  } catch (error: unknown) {
+    if (error instanceof TavolaApiError) {
+      throw new TavolaApiError(mapImportBackupError(error.mapped));
+    }
+    throw error;
+  }
+}
+
+// Story + art import: posts the ZIP bytes with an unparsed content type so the
+// Engine streams them to the route handler untouched.
+export async function importCampaignBackupZip(
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+): Promise<CampaignWriteResponse> {
+  try {
+    const payload = await requestJson<unknown>({
+      method: "POST",
+      path: "/campaigns/import?format=zip",
+      rawBody: bytes,
+      rawContentType: "application/zip",
       signal,
     });
     const record =

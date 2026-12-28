@@ -2280,6 +2280,27 @@ export class TavolaService {
     return this.backups.exportCampaign(campaignId);
   }
 
+  async handleExportCampaignZip(campaignId: unknown): Promise<Response> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      const result = invalidInput([issue("id", "id.invalid")]);
+      return Response.json(result.body, { status: result.status });
+    }
+    const exported = await this.backups.exportCampaignZip(campaignId);
+    if (!exported.ok) {
+      return Response.json(exported.result.body, { status: exported.result.status });
+    }
+    // slice() copies into an exact-size buffer so the Response body type is a
+    // plain ArrayBuffer regardless of the source view.
+    return new Response(exported.bytes.slice().buffer, {
+      status: 200,
+      headers: { "Content-Type": "application/zip" },
+    });
+  }
+
+  async handleImportCampaignZip(bytes: Uint8Array): Promise<RouteResult> {
+    return this.backups.importCampaignZip(bytes);
+  }
+
   async handleRemoveCampaign(campaignId: unknown): Promise<RouteResult> {
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
       return invalidInput([issue("id", "id.invalid")]);

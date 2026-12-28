@@ -117,6 +117,7 @@ async function preparePackageFiles(distDir) {
   });
   await mkdir(packageDir, { recursive: true });
   await copyFile(path.join(ROOT, "src", "agents.json"), path.join(packageDir, "agents.json"));
+  await copyFile(path.join(ROOT, "THIRD_PARTY_NOTICES.md"), path.join(packageDir, "THIRD_PARTY_NOTICES.md"));
   const assetSource = path.join(ROOT, "assets");
   let assetFiles = [];
   try {

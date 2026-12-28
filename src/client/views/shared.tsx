@@ -2,9 +2,16 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { SpeakerFace } from "../art/portrait.tsx";
 import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/speaker-face.ts";
 import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
-import { exportCampaignBackup, getConnection, toMappedError, type ConnectionModelResponse } from "../api.ts";
+import {
+  exportCampaignBackup,
+  exportCampaignBackupZip,
+  getConnection,
+  toMappedError,
+  type ConnectionModelResponse,
+} from "../api.ts";
 import {
   backupFileName,
+  backupZipFileName,
   CAMPAIGN_FIELD_EXAMPLES,
   CAMPAIGN_FIELD_HELP,
   CAMPAIGN_FIELD_LABELS,
@@ -599,6 +606,21 @@ function downloadBackup(text: string, fileName: string): void {
   }
 }
 
+function downloadBackupZip(bytes: Uint8Array, fileName: string): void {
+  const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: "application/zip" }));
+  const anchor = Object.assign(document.createElement("a"), {
+    href: url,
+    download: fileName,
+    rel: "noopener",
+  });
+  anchor.style.display = "none";
+  try {
+    clickAttachedAnchor(anchor);
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 export function ExportBackupSection({
   campaignId,
   campaignTitle,
@@ -610,13 +632,13 @@ export function ExportBackupSection({
   onAnnounce: (message: string) => void;
   testIdPrefix?: string;
 }) {
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<"json" | "zip" | null>(null);
   const [exportError, setExportError] = useState<MappedError | null>(null);
   const [exportDone, setExportDone] = useState<string | null>(null);
   const exportTestId = testIdPrefix ? `${testIdPrefix}-export` : "export";
   const exportBackup = async () => {
-    if (exporting) return;
-    setExporting(true);
+    if (exporting !== null) return;
+    setExporting("json");
     setExportError(null);
     setExportDone(null);
     try {
@@ -630,7 +652,26 @@ export function ExportBackupSection({
       setExportError(mapped);
       onAnnounce(`The backup was not exported. ${clipText(mapped.message)}`);
     } finally {
-      setExporting(false);
+      setExporting(null);
+    }
+  };
+  const exportBackupZip = async () => {
+    if (exporting !== null) return;
+    setExporting("zip");
+    setExportError(null);
+    setExportDone(null);
+    try {
+      const bytes = await exportCampaignBackupZip(campaignId);
+      const fileName = backupZipFileName(campaignTitle, new Date());
+      downloadBackupZip(bytes, fileName);
+      setExportDone(`Backup with art downloaded: ${fileName}`);
+      onAnnounce(`Backup with art downloaded: ${fileName}`);
+    } catch (error: unknown) {
+      const mapped = normalizeBackupError(toMappedError(error));
+      setExportError(mapped);
+      onAnnounce(`The backup was not exported. ${clipText(mapped.message)}`);
+    } finally {
+      setExporting(null);
     }
   };
   return (
@@ -653,11 +694,23 @@ export function ExportBackupSection({
           type="button"
           data-testid={`${exportTestId}-backup`}
           onClick={() => void exportBackup()}
-          disabled={exporting}
+          disabled={exporting !== null}
         >
-          {exporting ? "Exporting..." : "Export backup"}
+          {exporting === "json" ? "Exporting..." : "Export story only (.json)"}
+        </button>
+        <button
+          type="button"
+          data-testid={`${exportTestId}-backup-zip`}
+          onClick={() => void exportBackupZip()}
+          disabled={exporting !== null}
+        >
+          {exporting === "zip" ? "Exporting..." : "Export story + art (.zip)"}
         </button>
       </div>
+      <p className="tavola-muted" data-testid={`${exportTestId}-hint`}>
+        Story only keeps the story and your linked art choices but excludes generated art files. Story + art
+        also carries the generated art files.
+      </p>
     </>
   );
 }

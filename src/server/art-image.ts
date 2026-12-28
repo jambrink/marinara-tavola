@@ -1,7 +1,7 @@
-import { ART_LIMITS, isArtMime, type ArtMime } from "../core/art.ts";
+import { ART_IMAGE_MAX_BYTES, ART_LIMITS, isArtMime, type ArtMime } from "../core/art.ts";
 
 export const ART_COMMIT_BODY_MAX_BYTES = 32 * 1024 * 1024;
-export const ART_IMAGE_MAX_BYTES = 24 * 1024 * 1024;
+export { ART_IMAGE_MAX_BYTES };
 
 export interface DecodedArtImage {
   mime: ArtMime;
