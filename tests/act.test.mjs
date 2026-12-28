@@ -601,3 +601,59 @@ test("correction receipt display resolves NPC names, formats values, and hides G
     { field: "involved", label: "Involved", text: "None" },
   ]);
 });
+
+test("correction receipt maps quest status through the shared player-facing label", () => {
+  const open = opening();
+  const snapshot = open.snapshot;
+  const hidden = new Set(["want", "nextAction", "knows", "pressureId"]);
+  const questSnapshot = {
+    ...snapshot,
+    quests: [
+      {
+        id: "quest:1",
+        title: "Light the tower",
+        kind: "main",
+        status: "offered",
+        objective: "Light it",
+        involvedIds: [],
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ],
+  };
+
+  // A stored `abandoned` status reads as "Left unfinished" on the public
+  // receipt, never as the raw stored value.
+  const abandonedEdit = {
+    kind: "quest",
+    id: "quest:1",
+    changes: { status: "abandoned" },
+  };
+  assert.deepEqual(correctionEditDisplayValues(abandonedEdit, questSnapshot, hidden), [
+    { field: "status", label: "Status", text: "Left unfinished" },
+  ]);
+
+  // Every quest status maps through the same shared label.
+  for (const [stored, expected] of [
+    ["offered", "Offered"],
+    ["active", "Active"],
+    ["resolved", "Resolved"],
+    ["failed", "Failed"],
+    ["abandoned", "Left unfinished"],
+  ]) {
+    const edit = { kind: "quest", id: "quest:1", changes: { status: stored } };
+    const values = correctionEditDisplayValues(edit, questSnapshot, hidden);
+    assert.equal(values.length, 1);
+    assert.equal(values[0].text, expected, `status ${stored} maps to ${expected}`);
+  }
+
+  // NPC status fields are not quest statuses and stay unchanged.
+  const npcStatusEdit = {
+    kind: "npc",
+    id: "npc:1",
+    changes: { status: "abandoned" },
+  };
+  const npcValues = correctionEditDisplayValues(npcStatusEdit, snapshot, hidden);
+  assert.equal(npcValues.length, 1);
+  assert.equal(npcValues[0].text, "abandoned", "NPC status is not remapped");
+});

@@ -19,6 +19,7 @@ import {
   QUEST_ID_PATTERN,
   QUEST_TEXT_LIMITS,
   QUEST_STATUSES,
+  playerQuestStatusLabel,
   type FactKind,
   type PressureStatus,
   type QuestStatus,
@@ -1020,7 +1021,12 @@ export function correctionEditDisplayValues(
     if (hiddenFields.has(field)) continue;
     if (seen.has(field)) continue;
     const label = CORRECTION_FIELD_LABELS[field] ?? field;
-    const text = formatCorrectionValue(field, changes[field], snapshot);
+    let text = formatCorrectionValue(field, changes[field], snapshot);
+    // Public correction receipts show the shared player-facing quest-status
+    // label, so a stored `abandoned` reads as "Left unfinished" here too.
+    if (edit.kind === "quest" && field === "status" && typeof changes[field] === "string") {
+      text = playerQuestStatusLabel(changes[field] as string);
+    }
     values.push({ field, label, text });
   }
   return values;

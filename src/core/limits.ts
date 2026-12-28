@@ -26,6 +26,28 @@ export type QuestKind = (typeof QUEST_KINDS)[number];
 export const QUEST_STATUSES = ["offered", "active", "resolved", "failed", "abandoned"] as const;
 export type QuestStatus = (typeof QUEST_STATUSES)[number];
 
+// One shared player-facing label for quest statuses. Every stored `abandoned`
+// status reads as "Left unfinished" on player surfaces, whether the quest was
+// closed automatically when its thread closed or abandoned through another
+// path. The wording never suggests the player gave up. GM and raw views may
+// show the stored status instead.
+export function playerQuestStatusLabel(status: string): string {
+  switch (status) {
+    case "offered":
+      return "Offered";
+    case "active":
+      return "Active";
+    case "resolved":
+      return "Resolved";
+    case "failed":
+      return "Failed";
+    case "abandoned":
+      return "Left unfinished";
+    default:
+      return status;
+  }
+}
+
 export const PRESSURE_STATUSES = ["active", "resolved", "dormant"] as const;
 export type PressureStatus = (typeof PRESSURE_STATUSES)[number];
 
