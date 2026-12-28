@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
+import { INTERNAL_NOTICE_CODES } from "../../core/codes.ts";
 import {
   addSavePoint,
   getHistory,
@@ -642,6 +643,13 @@ export function HistoryView({
     const checkDecisionModel =
       gmNotesOn && gmTurn?.checkDecision ? gmModelDisplay(gmTurn.checkDecision.model) : null;
     const recordsModel = gmNotesOn && gmTurn?.records ? gmModelDisplay(gmTurn.records.model) : null;
+    // Internal notices (for example thread_left_behind) stay out of the public
+    // notice list. They render here only when GM notes are on, and public
+    // notices are not repeated because selectedTurn.notices already shows them.
+    const gmInternalNotices =
+      gmNotesOn && gmTurn
+        ? gmTurn.notices.filter((notice) => INTERNAL_NOTICE_CODES.includes(notice.code))
+        : [];
     return (
       <div className="tavola-stack" data-testid="history-selected-turn">
         {selectedTurn.action && selectedTurn.action.kind !== "say" ? (
@@ -840,6 +848,15 @@ export function HistoryView({
         {gmNotesOn && gmTurn ? (
           <section aria-labelledby="tavola-history-gm-heading" data-testid="history-turn-gm">
             <h5 id="tavola-history-gm-heading">GM notes</h5>
+            {gmInternalNotices.length > 0 ? (
+              <ul className="tavola-notice-list" data-testid="history-gm-internal-notices">
+                {gmInternalNotices.map((notice, index) => (
+                  <li key={`${notice.code}:${index}`} data-testid="history-gm-internal-notice">
+                    {notice.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {hiddenSayOriginal !== null ? (
               <p data-testid="history-gm-hidden-say">
                 <span className="tavola-label">Your words (hidden above the prose):</span> {hiddenSayOriginal}

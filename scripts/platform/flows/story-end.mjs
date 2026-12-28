@@ -16,6 +16,7 @@ import {
   ensureScriptedProviderAndConnection,
   readCampaignPlans,
   waitForCampaignDetail,
+  waitForCondition,
 } from "./shared.mjs";
 
 const CAMPAIGN_TITLE = "The Lantern Ledger Ending";
@@ -117,6 +118,8 @@ export async function runStoryEndStep(ctx) {
   let chapterReplanCount = 0;
   let closeCount = 0;
   let storyEndPlans = null;
+  let chapterReplanTurnId = null;
+  let chapterReplanLeftBehindMessage = null;
 
   while (storyEndPlans === null) {
     if (acts >= MAX_ACTS) {
@@ -175,6 +178,11 @@ export async function runStoryEndStep(ctx) {
           ),
           `chapter Replan added a left-behind notice for in-play side ${side.id}`,
         );
+      }
+      if (chapterReplanTurnId === null) {
+        chapterReplanTurnId = act.turnId;
+        const leftBehind = (gm.gm.notices ?? []).find((notice) => notice.code === "thread_left_behind");
+        chapterReplanLeftBehindMessage = leftBehind?.message ?? null;
       }
       const afterPlans = await readCampaignPlans(ctx, campaignId);
       assert.equal(afterPlans.plan.mainVacant, false, "chapter Replan set a new main thread");
@@ -420,6 +428,92 @@ export async function runStoryEndStep(ctx) {
     !abandonedQuestText.includes("Abandoned"),
     "Quests tab never shows the raw stored status for the abandoned quest",
   );
+
+  // GM notes UI: the internal thread_left_behind notice renders in the History
+  // GM-notes section only when GM notes are on, and never in the public notices.
+  assert.ok(chapterReplanTurnId !== null, "chapter Replan turn id captured");
+  assert.ok(chapterReplanLeftBehindMessage !== null, "chapter Replan left-behind message captured");
+  await browserProof.openCampaignTab(page, "history");
+  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+  // Select the chapter Replan turn in History.
+  const replanPathButton = element
+    .locator('[data-testid="history-path"]')
+    .locator(`[data-testid="history-entry-${chapterReplanTurnId}"]`)
+    .first();
+  await replanPathButton.waitFor({ state: "visible", timeout: 15_000 });
+  await replanPathButton.click();
+  await waitForCondition(
+    async () => (await replanPathButton.getAttribute("aria-pressed")) === "true",
+    15_000,
+    "History selected the chapter Replan turn",
+  );
+  await element
+    .locator('[data-testid="history-selected-turn"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
+
+  // GM notes off: no GM block, no internal notices, and the public notices do
+  // not include the left-behind message.
+  const gmToggle = element.locator('[data-testid="gm-notes-toggle"]');
+  await gmToggle.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await gmToggle.getAttribute("aria-pressed")) === "true") {
+    await gmToggle.click();
+    await waitForCondition(
+      async () => (await gmToggle.getAttribute("aria-pressed")) === "false",
+      10_000,
+      "GM notes off for left-behind check",
+    );
+  }
+  assert.equal(
+    await element.locator('[data-testid="history-turn-gm"]').count(),
+    0,
+    "GM notes off renders no GM block on the chapter Replan turn",
+  );
+  assert.equal(
+    await element.locator('[data-testid="history-gm-internal-notices"]').count(),
+    0,
+    "GM notes off renders no internal notices",
+  );
+  const publicNoticesText =
+    (await element.locator('[data-testid="history-turn-notices"]').textContent()) ?? "";
+  assert.equal(
+    publicNoticesText.includes(chapterReplanLeftBehindMessage),
+    false,
+    "public notices never show the left-behind message",
+  );
+
+  // GM notes on: the GM block shows the internal left-behind notice.
+  await gmToggle.click();
+  await waitForCondition(
+    async () => (await gmToggle.getAttribute("aria-pressed")) === "true",
+    10_000,
+    "GM notes on for left-behind check",
+  );
+  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
+  const internalNotices = element.locator('[data-testid="history-gm-internal-notices"]');
+  await internalNotices.waitFor({ state: "visible", timeout: 15_000 });
+  const internalNoticesText = (await internalNotices.textContent()) ?? "";
+  assert.ok(
+    internalNoticesText.includes(chapterReplanLeftBehindMessage),
+    "GM notes on shows the left-behind notice in the GM section",
+  );
+  // The public notices still do not duplicate the internal notice.
+  const publicNoticesTextOn =
+    (await element.locator('[data-testid="history-turn-notices"]').textContent()) ?? "";
+  assert.equal(
+    publicNoticesTextOn.includes(chapterReplanLeftBehindMessage),
+    false,
+    "public notices still exclude the left-behind message with GM notes on",
+  );
+  // Restore GM notes off before returning.
+  await gmToggle.click();
+  await waitForCondition(
+    async () => (await gmToggle.getAttribute("aria-pressed")) === "false",
+    10_000,
+    "GM notes restored off",
+  );
+  await element.locator('[data-testid="tab-play"]').click();
 
   const campaignCalls = provider.callsSince(callsBeforeOpening);
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];

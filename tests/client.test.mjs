@@ -221,6 +221,7 @@ import {
   RECORDS_SAME_AS_NARRATOR_LABEL,
   recordsCorrectionTarget,
   recordsFailureNotice,
+  recordsRecoveryRegenerateEligible,
   recordsModelDisplayLabel,
   recordsStatusLabel,
   settingsDisplayValues,
@@ -4525,6 +4526,51 @@ test("Records recovery control sits in the Ideas panel with a confirmation step"
   // The retry callback is wired to the existing regeneration flow in play.tsx.
   assert.ok(playSource.includes("onRetryRecords="));
   assert.ok(playSource.includes("startRegenerateRequest"));
+});
+
+test("Records recovery control is gated by regeneration eligibility, excluding Roll and correction Turns", () => {
+  // A Roll Turn stored a revealed check result, so the regenerate route refuses
+  // it with regenerate_revealed. A correction Turn is refused with
+  // regenerate_correction. The recovery control must not promise either.
+  assert.equal(recordsRecoveryRegenerateEligible("act"), true);
+  assert.equal(recordsRecoveryRegenerateEligible("opening"), true);
+  assert.equal(recordsRecoveryRegenerateEligible("roll"), false);
+  assert.equal(recordsRecoveryRegenerateEligible("back_off"), false);
+  assert.equal(recordsRecoveryRegenerateEligible("correction"), false);
+  assert.equal(recordsRecoveryRegenerateEligible(null), false);
+  assert.equal(recordsRecoveryRegenerateEligible(undefined), false);
+
+  // The Play recovery control source gates on the eligibility helper, so a
+  // Records-failed Roll Turn never shows a Try again the server would refuse.
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  assert.ok(
+    readerSource.includes("recordsRecoveryRegenerateEligible"),
+    "play-reader imports the eligibility helper",
+  );
+  assert.ok(readerSource.includes("recordsRecoveryEligible"), "play-reader computes the eligibility flag");
+  // The gate is part of the recovery control condition, not just an unused import.
+  const recoveryGate = readerSource.match(
+    /recordsFailure && onRetryRecords && headTurnId && recordsRecoveryEligible/u,
+  );
+  assert.ok(recoveryGate, "recovery control condition includes the eligibility gate");
+});
+
+test("History GM-notes section renders internal notices from gmTurn.notices without duplicating public ones", () => {
+  const historySource = readFileSync(new URL("../src/client/views/history.tsx", import.meta.url), "utf8");
+  // The GM section filters gmTurn.notices to internal codes only, so public
+  // notices (already rendered from selectedTurn.notices) are not duplicated.
+  assert.ok(historySource.includes("INTERNAL_NOTICE_CODES"), "history.tsx imports INTERNAL_NOTICE_CODES");
+  assert.ok(
+    historySource.includes("history-gm-internal-notices"),
+    "GM section renders an internal notices list",
+  );
+  const gmFilter = historySource.match(
+    /gmTurn\.notices\.filter\(\(notice\) => INTERNAL_NOTICE_CODES\.includes\(notice\.code\)\)/u,
+  );
+  assert.ok(gmFilter, "GM internal notices filter by INTERNAL_NOTICE_CODES");
+  // The internal notices render inside the gmNotesOn && gmTurn section.
+  const gmSection = historySource.match(/gmNotesOn && gmTurn \?[\s\S]*?history-gm-internal-notices/u);
+  assert.ok(gmSection, "internal notices render inside the GM-notes-on section");
 });
 
 test("quest Correct form status options use the shared player-facing label", () => {
