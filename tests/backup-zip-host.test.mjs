@@ -576,3 +576,39 @@ test("ZIP import removes all new documents and art when a later art file write f
   assert.equal(otherAfter.status, 200, "the other campaign still reads");
   assert.equal(otherAfter.body.revision, otherBefore.body.revision, "the other campaign is untouched");
 });
+
+test("ZIP export of a campaign with no generated art produces a valid story-only archive", async (t) => {
+  const host = await createHost(t, { "conn-1": {} });
+  const { campaign } = await createCampaign(host);
+  const campaignId = campaign.id;
+  await openCampaign(host, campaignId);
+
+  // The campaign has no generated art: art.assets and art.assignments are empty.
+  const record = host.documents.peek(campaignId);
+  assert.ok(record, "campaign record exists");
+  assert.deepEqual(record.data.art, { assets: [], assignments: [] });
+
+  const zipBytes = await exportZip(host, campaignId);
+  const read = await readBackupZip(zipBytes);
+  assert.equal(read.ok, true, JSON.stringify(read));
+
+  // The archive carries only campaign.json with an empty art manifest.
+  const envelope = JSON.parse(new TextDecoder().decode(read.value.campaignJson));
+  assert.equal(envelope.format, BACKUP_FORMAT);
+  assert.equal(envelope.formatVersion, 16);
+  assert.deepEqual(envelope.campaign.art, { assets: [], assignments: [] });
+  assert.equal(envelope.campaign.imageConnectionId, null);
+  assert.equal(read.value.artEntries.size, 0, "no art entries in a no-art ZIP export");
+
+  // The no-art ZIP round-trips through import on a fresh host.
+  const target = await createHost(t, { "conn-1": {} });
+  const importResponse = await target.invoke("POST", "/campaigns/import?format=zip", undefined, {
+    rawBody: zipBytes,
+  });
+  assert.equal(importResponse.status, 201, JSON.stringify(importResponse.body));
+  const importedId = importResponse.body?.campaign?.id;
+  assert.ok(typeof importedId === "string" && importedId.startsWith("tavola:campaign:"));
+  const importedRecord = target.documents.peek(importedId);
+  assert.ok(importedRecord, "imported campaign record exists");
+  assert.deepEqual(importedRecord.data.art, { assets: [], assignments: [] });
+});

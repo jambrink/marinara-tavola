@@ -1011,6 +1011,15 @@ export async function runResponsiveStep(ctx) {
   await page.keyboard.press("Escape");
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
 
+  // Play notes default Off in this public release (0.4.0). Enable them through
+  // the Look drawer for the turn notes checks below, then restore the default
+  // Off state before the CP sub-flows run.
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="playnotes-on"]').click();
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
   // Phone Notes control opens head turn notes in drawer with one mounted control.
   await element.locator('[data-testid="phone-notes-button"]').click();
   await element
@@ -1445,6 +1454,14 @@ export async function runResponsiveStep(ctx) {
   await page.keyboard.press("Escape");
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
   assert.equal(await element.locator('[data-testid="turn-notes"]').count(), 1, "head notes control restored");
+
+  // Restore the public default: Play notes Off (0.4.0 default) before the CP
+  // sub-flows run, so CP6 sees the public default state.
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="playnotes-off"]').click();
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
   // F6: real earlier page shows An earlier page with enabled Back to where I was.
   assert.equal(

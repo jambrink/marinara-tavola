@@ -157,6 +157,22 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
   });
 
+  // Phone Backup evidence: the same Settings backup section at 390x700.
+  await page.setViewportSize({ width: 390, height: 700 });
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 10_000 });
+  const phoneOverflow = await browserProof.measureTavolaOverflow(page);
+  assert.ok(phoneOverflow.ok, `phone backup section has no page overflow: ${JSON.stringify(phoneOverflow)}`);
+  await ui.capture("cp9-zip-export-phone.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
+  });
+  results.phoneBackup = {
+    viewport: "390x700",
+    noPageOverflow: true,
+    bothExportButtonsVisible: true,
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // 5. Import the ZIP through the Campaigns form; the request carries the real bytes.
   await browserProof.backToCampaigns(page);
   await browserProof.waitForList(page);
@@ -199,6 +215,19 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   assert.notEqual(importedId, campaignId, "zip import remaps the campaign id");
   assert.equal(provider.totalCalls(), callsBefore, "zip import makes no provider calls");
   await element.locator('[data-testid="import-success"]').waitFor({ state: "visible", timeout: 20_000 });
+  const zipImportSuccessText = (
+    (await element.locator('[data-testid="import-success"]').textContent()) ?? ""
+  ).trim();
+  assert.ok(
+    zipImportSuccessText.includes("Choose a Narrator connection in Setup or Settings before you play."),
+    "zip import success mentions the Narrator connection",
+  );
+  assert.ok(
+    zipImportSuccessText.includes(
+      "Choose an Image connection in Setup or Settings before you paint new art.",
+    ),
+    "zip import success mentions the Image connection for new paintings",
+  );
   await ui.capture("cp9-zip-import.png", '[data-testid="import-success"]', {
     block: "center",
     mustBeVisible: ['[data-testid="import-success"]'],
@@ -253,6 +282,14 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
       `${key} clear message`,
     );
     await element.locator('[data-testid="import-error"]').waitFor({ state: "visible", timeout: 15_000 });
+    const displayedErrorText = (
+      (await element.locator('[data-testid="import-error"]').textContent()) ?? ""
+    ).trim();
+    assert.ok(displayedErrorText.length > 0, `${key}: displayed error text is non-empty`);
+    assert.ok(
+      displayedErrorText.includes(failureBody.message),
+      `${key}: displayed error text matches the server message`,
+    );
     const listAfter = await ctx.api("/api/tavola/campaigns");
     assert.equal(listAfter.json?.campaigns?.length, countBefore, `${key}: no partial campaign written`);
     assert.equal(provider.totalCalls(), callsBeforeFailure, `${key}: no provider call`);
@@ -261,6 +298,7 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
       issue: expectedCode,
       campaignCountUnchanged: true,
       errorShown: true,
+      displayedErrorText,
     };
     await element.locator('[data-testid="import-cancel"]').click();
     await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 10_000 });

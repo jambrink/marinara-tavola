@@ -607,6 +607,15 @@ export async function runStoryStep(ctx) {
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
+  // Play notes default Off in this public release (0.4.0). Enable them through
+  // the Look drawer for the turn notes checks below, then restore the default
+  // Off state so later flows see the public default.
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="playnotes-on"]').click();
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
   // Turn notes: one quiet row below the composer annotates the loaded head
   // Turn. Every operation here makes no provider call.
   const callsBeforeNotes = provider.totalCalls();
@@ -831,6 +840,13 @@ export async function runStoryStep(ctx) {
     "rating cleared for cleanup",
   );
   assert.equal(provider.totalCalls(), callsBeforeNotes, "turn note operations made no provider call");
+
+  // Restore the public default: Play notes Off (0.4.0 default).
+  await element.locator('[data-testid="look-button"]').click();
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="playnotes-off"]').click();
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
   // Act 2: one Do Turn with phase labels and streaming-free wait states.
   const callsBeforeAct2 = provider.totalCalls();

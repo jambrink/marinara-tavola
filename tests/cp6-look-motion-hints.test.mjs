@@ -161,7 +161,7 @@ test("Play notes default is On for beta/alpha/rc prereleases and Off for public 
     assert.equal(defaultLookPreferences(version).playNotes, true);
     assert.equal(parseLookPreferences(null, null, version).playNotes, true);
   }
-  for (const version of ["0.3.0", "1.0.0", "2.4.1"]) {
+  for (const version of ["0.3.0", "0.4.0", "1.0.0", "2.4.1"]) {
     assert.equal(defaultPlayNotesForVersion(version), false, `${version} defaults Play notes Off`);
     assert.equal(defaultLookPreferences(version).playNotes, false);
     assert.equal(parseLookPreferences(null, null, version).playNotes, false);

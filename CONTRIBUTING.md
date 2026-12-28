@@ -22,7 +22,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
-npm run release:prepare -- --tag v0.3.0-beta.12
+npm run release:prepare -- --tag v0.4.0
 ```
 
 - `npm run check` runs Prettier check, TypeScript strict check, and the source boundary check.
@@ -204,7 +204,7 @@ npm run build -- --base-url https://example.com/tavola --mirror official-catalog
 
 The mirror build copies each other entry without changes to its URL, hash, or size. It adds the Tavola entry or replaces the Tavola entry in place.
 
-The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.3.0-beta.12 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
+The mirrored catalog is a snapshot. Official package updates appear in it only after the catalog branch is regenerated. To refresh the snapshot, run `npm run release:prepare -- --tag v0.4.0 --mirror <official catalog URL>`, publish the new `release/catalog.json` to the catalog branch, and wait for the raw cache window. To restore the official catalog in an Engine, remove `MARINARA_AGENT_CATALOG_URL` and restart the Engine.
 
 Set the build output directory with `--out <dir>` or `TAVOLA_BUILD_OUT`. The default is `dist`. The build tests use this option with temporary directories. The build refuses a non-empty output directory that has no staging marker from an earlier build. The default `dist` directory is the only output directory inside the repository that the build accepts.
 
@@ -215,7 +215,7 @@ npm run build -- --out C:\temp\tavola-build
 Set the catalog provenance URL with `--catalog-url`. It accepts an `https://` URL only. When omitted, the provenance URL is `<base-url>/catalog.json`.
 
 ```powershell
-npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.3.0-beta.12 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
+npm run build -- --base-url https://github.com/owner/repo/releases/download/v0.4.0 --catalog-url https://raw.githubusercontent.com/owner/repo/catalog/catalog.json
 ```
 
 The build output is deterministic. The same source and options give byte-identical files and hashes.
@@ -225,7 +225,7 @@ The build output is deterministic. The same source and options give byte-identic
 `npm run release:prepare` builds the release assets for a public GitHub Release and a raw GitHub catalog branch.
 
 ```powershell
-npm run release:prepare -- --tag v0.3.0-beta.12
+npm run release:prepare -- --tag v0.4.0
 ```
 
 The command builds in a temporary directory and writes these files to `release`:
@@ -388,7 +388,7 @@ The proxy and test certificate exist only for the proof. For a real installation
 ## Package baseline
 
 - Package id: `tavola`
-- Package version: `0.3.0-beta.12`
+- Package version: `0.4.0`
 - Manifest schema version: 2
 - Capability API: 1.869
 - Engine range: `2.5.4` to below `4.0.0`

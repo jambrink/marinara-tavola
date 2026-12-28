@@ -114,16 +114,21 @@ export function CampaignsView({
       onAnnounce(clipText(sizeMessage));
       return;
     }
-    const finishImport = (response: CampaignWriteResponse) => {
+    const finishImport = (response: CampaignWriteResponse, wasZip: boolean) => {
       const title = response.campaign.title || "Untitled campaign";
+      const imageHint = wasZip
+        ? " Choose an Image connection in Setup or Settings before you paint new art."
+        : "";
       setImportSuccess(
-        `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.`,
+        `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.${imageHint}`,
       );
       setImportOpen(false);
       setImportFile(null);
       setImportKey((value) => value + 1);
       setImportError(null);
-      onAnnounce("Campaign imported. Choose a Narrator connection in Setup or Settings before you play.");
+      onAnnounce(
+        `Campaign imported. Choose a Narrator connection in Setup or Settings before you play.${imageHint}`,
+      );
       setReloadKey((value) => value + 1);
     };
     setImportBusy(true);
@@ -131,7 +136,7 @@ export function CampaignsView({
     try {
       if (zip) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        finishImport(await importCampaignBackupZip(bytes));
+        finishImport(await importCampaignBackupZip(bytes), true);
         return;
       }
       const text = await file.text();
@@ -142,7 +147,7 @@ export function CampaignsView({
         onAnnounce(mapped.message);
         return;
       }
-      finishImport(await importCampaignBackup(text));
+      finishImport(await importCampaignBackup(text), false);
     } catch (error: unknown) {
       if (error instanceof TavolaApiError) {
         const mapped = mapImportBackupError(error.mapped);
@@ -213,8 +218,10 @@ export function CampaignsView({
               disabled={importBusy}
             />
             <p className="tavola-muted">
-              Story only (.json) or story + art (.zip). A JSON backup that declares generated art is refused;
-              import its ZIP instead.
+              Choose <strong>story only (.json)</strong> to keep the story, linked art choices, and Art
+              direction without generated art files. Choose <strong>story + art (.zip)</strong> to also carry
+              the generated art files. A JSON backup that declares generated art is refused; import its ZIP
+              instead.
             </p>
             {importFile ? (
               <p className="tavola-muted" data-testid="import-file-name">

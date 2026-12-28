@@ -399,10 +399,37 @@ export async function runCp6LookMotionHintsProof(ctx) {
       focusRestoredToVisibleNonInert: focusAfterGotIt,
     };
 
-    // B. Play notes beta default On, Turn-keyed rating, Look override Off/On,
-    //    reload persistence, and History unchanged.
+    // B. Play notes public default Off (0.4.0), Look override On/Off,
+    //    Turn-keyed rating, reload persistence, and History unchanged.
     await page.setViewportSize({ width: 1440, height: 900 });
     await delay(300);
+
+    // Default Off: no turn notes in Play, Look shows playnotes-off pressed.
+    assert.equal(
+      await element.locator('[data-testid="turn-notes"]').count(),
+      0,
+      "Play notes hidden in Play by default (public release)",
+    );
+    await openLook(page, element);
+    assert.equal(await element.locator('[data-testid="theme-dark"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="art-on"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="paint-light"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="size-standard"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="ideas-shown"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="playnotes-off"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="hints-on"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await element.locator('[data-testid="motion-match"]').getAttribute("aria-pressed"), "true");
+
+    // Enable Play notes through Look.
+    await element.locator('[data-testid="playnotes-on"]').click();
+    await waitForCondition(
+      async () =>
+        (await element.locator('[data-testid="playnotes-on"]').getAttribute("aria-pressed")) === "true",
+      5_000,
+      "Look Play notes On pressed",
+    );
+    await closeLookWithEscape(page, element);
+
     const playNotesSlot = element.locator('.play-notes-slot [data-testid="turn-notes"]');
     await playNotesSlot.waitFor({ state: "visible", timeout: 15_000 });
 
@@ -417,16 +444,8 @@ export async function runCp6LookMotionHintsProof(ctx) {
     );
     assert.equal(provider.totalCalls(), callsBeforeRating, "rating made zero provider calls");
 
+    // Disable Play notes through Look; notes hide in Play.
     await openLook(page, element);
-    assert.equal(await element.locator('[data-testid="theme-dark"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="art-on"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="paint-light"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="size-standard"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="ideas-shown"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="playnotes-on"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="hints-on"]').getAttribute("aria-pressed"), "true");
-    assert.equal(await element.locator('[data-testid="motion-match"]').getAttribute("aria-pressed"), "true");
-
     await element.locator('[data-testid="playnotes-off"]').click();
     await waitForCondition(
       async () =>
@@ -495,7 +514,8 @@ export async function runCp6LookMotionHintsProof(ctx) {
     assert.equal(feedbackGet.status, 200);
     assert.equal(feedbackGet.json?.feedback?.rating, "up", "Turn-keyed server annotation unchanged by Look");
     results.playNotes = {
-      defaultOnInBetaBuild: true,
+      defaultOffInPublicRelease: true,
+      onShowsPlayAndPersistsReload: true,
       offHidesPlayAndPersistsReload: true,
       historyUnchangedAndKeepsRating: true,
       onRestoresRatingOnSameTurn: true,
