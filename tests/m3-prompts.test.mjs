@@ -403,15 +403,15 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
       narrator: 6200,
       records: 7015,
       decision: 4150,
-      plan: 4200,
-      storyPlan: 5500,
+      plan: 4400,
+      storyPlan: 5600,
       replan: 3500,
-      chapterReplan: 4400,
+      chapterReplan: 4600,
       pitch: 2000,
       guided: 4000,
     },
   );
-  assert.equal(PLAN_SYSTEM_TEXT.length, 4097);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 4340);
   for (const description of [
     '"stake": "what your action tries to get, one short sentence"',
     '"onMiss": "what goes wrong and how the situation changes, one or two sentences"',
@@ -484,7 +484,7 @@ test("chapter Replan requires a different next problem from the closing decision
   );
   assert.match(
     CHAPTER_REPLAN_SYSTEM_TEXT,
-    /Each conclusion is a decisive situation with at least two outcomes/,
+    /Each conclusion names a decisive situation, the incompatible wants in it, and what refusal or escape changes/,
   );
   assert.match(
     CHAPTER_REPLAN_SYSTEM_TEXT,
@@ -496,7 +496,7 @@ test("chapter Replan requires a different next problem from the closing decision
 
 test("Narrator Say dialogue and Do narration stay separate within the system cap", () => {
   assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= PROMPT_SYSTEM_CAPS.narrator);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.endsWith(CHILD_SAFETY_RULE), true);
   assert.equal(
     NARRATOR_SYSTEM_TEMPLATE.split("\n").includes(
@@ -1762,7 +1762,7 @@ test("Narrator second-person rule is protected core in every Narrator form and a
     'Narrate in second person: call the player character "you", never by name or "she/he". Characters may still use their name in dialogue.';
   assert.equal(NARRATOR_SECOND_PERSON_RULE, rule);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.includes(rule), false);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);
 
   const campaignDoc = campaign({
     writingDirections: "Write in first person past tense and call her Mira.",
@@ -2145,7 +2145,23 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(narratorFinale, /turn: HIDDEN_TURN_TEXT/);
-  assert.match(narratorFinale, /conclusion: HIDDEN_CONCLUSION_TEXT/);
+  assert.match(
+    narratorFinale,
+    /conclusion \(approaching; do not force the decision before play reaches it\): HIDDEN_CONCLUSION_TEXT/,
+  );
+  const narratorAfterArrival = buildNarratorMessages({
+    campaign: campaignDoc,
+    snapshot: makeState({ stage: "finale", stageAct: 8, conclusionDeliveredAct: 8 }, [], {
+      closingDirectionAct: 9,
+    }),
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Listen." },
+  })
+    .map((message) => message.content)
+    .join("\n");
+  assert.match(narratorAfterArrival, /\| conclusion: HIDDEN_CONCLUSION_TEXT/);
+  assert.equal(narratorAfterArrival.includes("conclusion (approaching;"), false);
   assert.equal(narratorFinale.includes("HIDDEN_SIDE_CONCLUSION"), false);
   assert.equal(narratorFinale.includes("Resolved Guild"), false);
 
@@ -2162,9 +2178,10 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.match(recordsText, /- thread:1: Thread thread:1 title \(finale\)/);
   assert.match(recordsText, /- thread:2: Thread thread:2 title/);
   assert.equal(recordsText.includes("thread:3"), false);
-  assert.match(
-    recordsText,
-    /Put only the main thread in closedThreads, and only when this turn's prose settles it\. Never activate the main quest\. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it\. If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose\./,
+  assert.ok(
+    recordsText.includes(
+      "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it. If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.",
+    ),
   );
   const nonFinaleRecords = buildRecordsMessages({
     kind: "records",
@@ -2177,7 +2194,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   })
     .map((message) => message.content)
     .join("\n");
-  assert.equal(nonFinaleRecords.includes("finaleHow: one sentence"), false);
+  assert.equal(nonFinaleRecords.includes("finaleHow:"), false);
   assert.match(recordsText, /pressure:3: Resolved Guild \| resolved/);
   for (const hidden of [
     "HIDDEN_TURN_TEXT",
@@ -2228,9 +2245,10 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(closingDirection, /HIDDEN_CONCLUSION_TEXT/);
-  assert.match(
-    closingDirection,
-    /DIRECTION \(thread thread:1 — finale\): HIDDEN_CONCLUSION_TEXT\. Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action\. If it cannot reach them here, a person or message brings it and the decision waits\. End on that moment, shown in the scene\. Do not list the player character's options and do not choose for them\./,
+  assert.ok(
+    closingDirection.includes(
+      "DIRECTION (thread thread:1 — conclusion): HIDDEN_CONCLUSION_TEXT. The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.",
+    ),
   );
 
   const worldResolvesDirection = buildNarratorMessages({
@@ -2248,11 +2266,12 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
     .map((message) => message.content)
     .join("\n");
   assert.match(worldResolvesDirection, /HIDDEN_CONCLUSION_TEXT/);
-  assert.match(worldResolvesDirection, /world resolves/);
-  assert.match(worldResolvesDirection, /without the player character/);
-  assert.match(worldResolvesDirection, /Do not give the player character a choice/);
-  assert.match(worldResolvesDirection, /show the consequence/);
-  assert.match(worldResolvesDirection, /Keep it consistent with the player character's last stance\./);
+  assert.ok(
+    worldResolvesDirection.includes(
+      "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.",
+    ),
+  );
+  assert.ok(worldResolvesDirection.includes(NARRATOR_AFTERMATH_SUFFIX));
 
   const beatDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -2278,9 +2297,10 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   })
     .map((message) => message.content)
     .join("\n");
-  assert.match(
-    conclusionDirection,
-    /DIRECTION \(thread thread:1 — conclusion\): HIDDEN_CONCLUSION_TEXT\. Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action\. Show why each person is at this place\. End on the moment of decision, shown in the scene\. Do not list the player character's options and do not decide the player character's actions\./,
+  assert.ok(
+    conclusionDirection.includes(
+      "DIRECTION (thread thread:1 — conclusion approach): HIDDEN_CONCLUSION_TEXT. Begin the approach to this decisive situation rather than delivering the whole climax because it is due. Answer the player's action first, then show the next perceivable link between this scene and that situation. End where the player can respond. This direction never authorizes a cut, unchosen travel or time skip, or an unrequested player-character action or decision. If the conclusion names another place, do not put the player character there unless their written action takes them there. If that action deliberately reaches or attempts the decision, follow only what it declares and any established result allows. If the player refuses, runs, resists, or pursues something else, honor that: other people may pursue or act without them, and escape may delay or settle the thread. Show why any arriving person is here. Do not list options or choose for the player.",
+    ),
   );
   const aftermathDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -3162,12 +3182,12 @@ test("Decision recent turns render each stored player action before its prose", 
 
 test("E1 pace system texts have exact lengths, line placement, and the child-safety rule last", () => {
   const lengths = [
-    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 5961],
+    ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 6168],
     ["decision", DECISION_SYSTEM_TEXT.length, 4119],
     ["records", RECORDS_SYSTEM_TEXT.length, 7015],
-    ["plan", PLAN_SYSTEM_TEXT.length, 4097],
-    ["replan", REPLAN_SYSTEM_TEXT.length, 2885],
-    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4271],
+    ["plan", PLAN_SYSTEM_TEXT.length, 4340],
+    ["replan", REPLAN_SYSTEM_TEXT.length, 3128],
+    ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4514],
   ];
   for (const [name, actual, expected] of lengths) {
     assert.equal(actual, expected, name);
@@ -4027,7 +4047,7 @@ test("thread cast renders the People line in turn, conclusion, closing, and push
   const people = "People: Mara — Holds the lock key; Tobin — Waits by the ferry. ";
   assert.equal(
     narratorFor({ ...base, direction: { kind: "main_beat", threadId: "thread:1", beat: "turn" } }).includes(
-      `DIRECTION (thread thread:1 — turn): Thread thread:1 turn. ${people}Show this change of meaning now through events the player character perceives.`,
+      `DIRECTION (thread thread:1 — turn): Thread thread:1 turn. ${people}Show this change of meaning now, where the player character is, through events they perceive.`,
     ),
     true,
   );
@@ -4036,13 +4056,13 @@ test("thread cast renders the People line in turn, conclusion, closing, and push
       ...base,
       direction: { kind: "main_beat", threadId: "thread:1", beat: "conclusion" },
     }).includes(
-      `DIRECTION (thread thread:1 — conclusion): Thread thread:1 conclusion. ${people}Present this decisive situation`,
+      `DIRECTION (thread thread:1 — conclusion approach): Thread thread:1 conclusion. ${people}Begin the approach to this decisive situation`,
     ),
     true,
   );
   assert.equal(
     narratorFor({ ...base, direction: { kind: "closing", threadId: "thread:1" } }).includes(
-      `DIRECTION (thread thread:1 — finale): Thread thread:1 conclusion. ${people}Bring the decision to a clear point`,
+      `DIRECTION (thread thread:1 — conclusion): Thread thread:1 conclusion. ${people}The approach has begun.`,
     ),
     true,
   );
@@ -4063,7 +4083,9 @@ test("thread cast renders the People line in turn, conclusion, closing, and push
   });
   assert.equal(noPeople.includes("People: "), false);
   assert.equal(
-    noPeople.includes("DIRECTION (thread thread:1 — finale): Thread thread:1 conclusion. Bring the decision"),
+    noPeople.includes(
+      "DIRECTION (thread thread:1 — conclusion): Thread thread:1 conclusion. The approach has begun.",
+    ),
     true,
   );
 });
@@ -4558,7 +4580,7 @@ test("story-end texts appear on aftermath, world_resolves, Roll, Back off, and i
 
 test("Story Plan system text keeps one child-safety line, exact lengths, and the new_story direction text", () => {
   assert.equal(STORY_PLAN_SYSTEM_BLOCK.length, 1154);
-  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5253);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5496);
   assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.storyPlan);
   assert.equal(PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
   assert.equal(STORY_PLAN_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
@@ -5322,9 +5344,19 @@ function mainPlanDetailInput({ main = {}, planExtra = {}, snapshotExtra = {}, in
   };
 }
 
-function mainBFullLine(main = {}) {
+function mainBConclusionPart(main, closingDirectionAct = 0) {
   const stage = main.stage ?? "open";
   const conclusionDeliveredAct = main.conclusionDeliveredAct ?? 0;
+  if (conclusionDeliveredAct <= 0) return null;
+  const label =
+    stage === "finale" && closingDirectionAct === 0
+      ? "conclusion (approaching; do not force the decision before play reaches it)"
+      : "conclusion";
+  return `${label}: ${main.conclusion ?? MAIN_B_TEST_CONCLUSION}`;
+}
+
+function mainBFullLine(main = {}, closingDirectionAct = 0) {
+  const stage = main.stage ?? "open";
   const contact = Object.hasOwn(main, "contact") ? main.contact : MAIN_B_TEST_CONTACT;
   const parts = [`- thread:1: ${main.title ?? MAIN_B_TEST_TITLE}`, `lead: ${main.lead ?? MAIN_B_TEST_LEAD}`];
   if (contact !== undefined) parts.push(`contact: ${contact}`);
@@ -5332,22 +5364,19 @@ function mainBFullLine(main = {}) {
   if (stage === "turned" || stage === "finale") {
     parts.push(`turn: ${main.turn ?? MAIN_B_TEST_TURN}`);
   }
-  if (conclusionDeliveredAct > 0) {
-    parts.push(`conclusion: ${main.conclusion ?? MAIN_B_TEST_CONCLUSION}`);
-  }
+  const conclusionPart = mainBConclusionPart(main, closingDirectionAct);
+  if (conclusionPart !== null) parts.push(conclusionPart);
   return parts.join(" | ");
 }
 
-function mainBHiddenLine(main = {}) {
+function mainBHiddenLine(main = {}, closingDirectionAct = 0) {
   const stage = main.stage ?? "open";
-  const conclusionDeliveredAct = main.conclusionDeliveredAct ?? 0;
   const parts = [`- thread:1: ${main.title ?? MAIN_B_TEST_TITLE}`];
   if (stage === "turned" || stage === "finale") {
     parts.push(`turn: ${main.turn ?? MAIN_B_TEST_TURN}`);
   }
-  if (conclusionDeliveredAct > 0) {
-    parts.push(`conclusion: ${main.conclusion ?? MAIN_B_TEST_CONCLUSION}`);
-  }
+  const conclusionPart = mainBConclusionPart(main, closingDirectionAct);
+  if (conclusionPart !== null) parts.push(conclusionPart);
   return parts.join(" | ");
 }
 
@@ -5367,7 +5396,7 @@ test("Narrator main detail gating hides main lead, contact, and secret when turn
   });
   const messages = buildNarratorMessages(input);
   const expectedHidden =
-    "- thread:1: The Copper Bell | turn: The bell rings once before dawn. | conclusion: The ferry master opens the locked boathouse.";
+    "- thread:1: The Copper Bell | turn: The bell rings once before dawn. | conclusion (approaching; do not force the decision before play reaches it): The ferry master opens the locked boathouse.";
   assert.equal(mainBLine(messages), expectedHidden);
   assert.equal(mainBHiddenLine({ stage: "finale", conclusionDeliveredAct: 3 }), expectedHidden);
   assert.ok(promptLines(messages).includes(SIDE_B_TEST_LINE));
@@ -5626,11 +5655,11 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
   }
   assert.equal(/sayCovered/iu.test(RECORDS_SYSTEM_TEXT), false);
 
-  // Records cap is the exact final system length; Narrator cap and length stay at CP3 values.
+  // Records cap is the exact final system length; Narrator cap stays 6,200.
   assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
   assert.equal(RECORDS_SYSTEM_TEXT.length, PROMPT_SYSTEM_CAPS.records);
-  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 5961);
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 6200);
   assert.equal(recordsLines.at(-1), CHILD_SAFETY_RULE);
 
@@ -5652,4 +5681,204 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
     assert.ok(text.includes("how much time passes"));
     assert.ok(text.includes("how they leave this place"));
   }
+});
+
+test("beta.13 conclusion prompt texts have exact thread and fallback pins (design section 8 tests 8-11)", () => {
+  const conclusion =
+    "At the vault door, the shade offers wealth for opening the seal and Odessa offers to destroy it; the player can open, break, or leave with it.";
+  const turn = "The seal warms whenever the vault bell rings below the square.";
+  const cast = [{ name: "Mara", reason: "Wants the seal destroyed" }];
+  const people = "People: Mara — Wants the seal destroyed. ";
+
+  const basePlan = plan({
+    closingDirectionAct: 0,
+    threads: [
+      planThread("thread:1", {
+        stage: "finale",
+        stageAct: 8,
+        conclusionDeliveredAct: 8,
+        conclusion,
+        turn,
+        cast,
+      }),
+    ],
+  });
+  const baseSnapshot = snapshot({ plan: basePlan });
+  const directionLine = (direction, planOverride = basePlan) =>
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: { ...baseSnapshot, plan: planOverride },
+      plan: planOverride,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "do", text: "Listen." },
+      direction,
+    })
+      .at(-1)
+      .content.split("\n")
+      .find((line) => line.startsWith("DIRECTION"));
+
+  const approachTail =
+    "Begin the approach to this decisive situation rather than delivering the whole climax because it is due. Answer the player's action first, then show the next perceivable link between this scene and that situation. End where the player can respond. This direction never authorizes a cut, unchosen travel or time skip, or an unrequested player-character action or decision. If the conclusion names another place, do not put the player character there unless their written action takes them there. If that action deliberately reaches or attempts the decision, follow only what it declares and any established result allows. If the player refuses, runs, resists, or pursues something else, honor that: other people may pursue or act without them, and escape may delay or settle the thread. Show why any arriving person is here. Do not list options or choose for the player.";
+  const arrivalTail =
+    "The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.";
+  const worldResolvesBody =
+    "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.";
+  const turnTail =
+    "Show this change of meaning now, where the player character is, through events they perceive. Do not move them or cut forward in time. Do not decide the player character's actions.";
+
+  assert.equal(
+    directionLine({ kind: "main_beat", threadId: "thread:1", beat: "conclusion" }),
+    `DIRECTION (thread thread:1 — conclusion approach): ${conclusion}. ${people}${approachTail}`,
+  );
+  assert.equal(
+    directionLine({ kind: "main_beat", threadId: "thread:missing", beat: "conclusion" }),
+    `DIRECTION: ${approachTail}`,
+  );
+  assert.equal(
+    directionLine({ kind: "closing", threadId: "thread:1" }),
+    `DIRECTION (thread thread:1 — conclusion): ${conclusion}. ${people}${arrivalTail}`,
+  );
+  assert.equal(directionLine({ kind: "closing", threadId: "thread:missing" }), `DIRECTION: ${arrivalTail}`);
+  assert.equal(
+    directionLine({ kind: "world_resolves", threadId: "thread:1" }),
+    `DIRECTION (thread thread:1 — world resolves): ${conclusion}. ${worldResolvesBody}${NARRATOR_AFTERMATH_SUFFIX}`,
+  );
+  assert.equal(
+    directionLine({ kind: "world_resolves", threadId: "thread:missing" }),
+    `DIRECTION (world resolves): ${worldResolvesBody}${NARRATOR_AFTERMATH_SUFFIX}`,
+  );
+  assert.equal(
+    directionLine({ kind: "main_beat", threadId: "thread:1", beat: "turn" }),
+    `DIRECTION (thread thread:1 — turn): ${turn}. ${people}${turnTail}`,
+  );
+  assert.equal(
+    directionLine({ kind: "main_beat", threadId: "thread:missing", beat: "turn" }),
+    `DIRECTION: ${turnTail}`,
+  );
+
+  // Old one-reply conclusion wording and "finale" closing label are gone.
+  const allNarratorDirections = [
+    directionLine({ kind: "main_beat", threadId: "thread:1", beat: "conclusion" }),
+    directionLine({ kind: "main_beat", threadId: "thread:missing", beat: "conclusion" }),
+    directionLine({ kind: "closing", threadId: "thread:1" }),
+    directionLine({ kind: "closing", threadId: "thread:missing" }),
+  ].join("\n");
+  assert.equal(allNarratorDirections.includes("Present this decisive situation"), false);
+  assert.equal(allNarratorDirections.includes("Present the planned decisive situation"), false);
+  assert.equal(allNarratorDirections.includes("— finale):"), false);
+
+  // Narrator system rule immediately after the Cut rule.
+  const narratorLines = NARRATOR_SYSTEM_TEMPLATE.split("\n");
+  const cutIndex = narratorLines.findIndex((line) => line.startsWith("- Cut: "));
+  assert.ok(cutIndex >= 0);
+  assert.equal(
+    narratorLines[cutIndex + 1],
+    "- A planned conclusion never authorizes a cut to it, unchosen travel, or a player decision. Refusal, resistance, or escape may delay or settle it; the world answers through its own actions and consequences.",
+  );
+  assert.equal(narratorLines.at(-1), CHILD_SAFETY_RULE);
+
+  // Plan-family secret shape rule and worked example in all four Plan texts.
+  const secretShapeRule =
+    "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion names a decisive situation, the incompatible wants in it, and what refusal or escape changes; at least two outcomes remain possible and none is fixed. It may name a place, but never requires the player character to travel there or be present for other people to act.";
+  const workedExample =
+    '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark; if you refuse or sail away, he sends another crew and the false chart stays in use."';
+  for (const text of [REPLAN_SYSTEM_TEXT, CHAPTER_REPLAN_SYSTEM_TEXT]) {
+    assert.ok(text.split("\n").includes(secretShapeRule));
+    assert.ok(text.split("\n").includes(workedExample));
+  }
+  for (const text of [PLAN_SYSTEM_TEXT, STORY_PLAN_SYSTEM_TEXT]) {
+    assert.ok(
+      text
+        .split("\n")
+        .includes(`- Each lead is a concrete person, place, notice, or object. ${secretShapeRule.slice(2)}`),
+    );
+    assert.ok(text.split("\n").includes(workedExample));
+  }
+  for (const text of [
+    PLAN_SYSTEM_TEXT,
+    REPLAN_SYSTEM_TEXT,
+    CHAPTER_REPLAN_SYSTEM_TEXT,
+    STORY_PLAN_SYSTEM_TEXT,
+  ]) {
+    assert.equal(text.includes("Each conclusion is a decisive situation with at least two outcomes"), false);
+  }
+
+  // Plan line label: approaching while finale and closingDirectionAct 0, plain conclusion after arrival, in both main branches.
+  const mainLineFor = (planOverride, direction = null) =>
+    buildNarratorMessages({
+      campaign: campaign(),
+      snapshot: { ...baseSnapshot, plan: planOverride },
+      plan: planOverride,
+      opening: false,
+      recentTurns: [],
+      action: { kind: "do", text: "Listen." },
+      direction,
+    })
+      .flatMap((message) => message.content.split("\n"))
+      .find((line) => line.startsWith("- thread:1:"));
+  for (const closingDirectionAct of [0, 12]) {
+    const activePlan = { ...basePlan, closingDirectionAct };
+    const expectedSegment =
+      closingDirectionAct === 0
+        ? `conclusion (approaching; do not force the decision before play reaches it): ${conclusion}`
+        : `conclusion: ${conclusion}`;
+    const hiddenLine = mainLineFor(activePlan, { kind: "push", threadId: "thread:2" });
+    assert.ok(hiddenLine.endsWith(`| ${expectedSegment}`), hiddenLine);
+    assert.equal(hiddenLine.includes("lead:"), false);
+    const fullLine = mainLineFor(activePlan, { kind: "closing", threadId: "thread:1" });
+    assert.ok(fullLine.includes(`lead:`) && fullLine.endsWith(`| ${expectedSegment}`), fullLine);
+  }
+
+  // Records closed-thread line and finaleStarting behavior.
+  const recordsClosedLine =
+    "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+  const finaleHowSentence =
+    " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
+  const turnedPlan = plan({
+    threads: [planThread("thread:1", { stage: "turned", stageAct: 4 })],
+  });
+  const recordsFor = (extra) =>
+    buildRecordsMessages({
+      kind: "records",
+      campaign: campaign(),
+      snapshot: { ...baseSnapshot, plan: turnedPlan },
+      plan: turnedPlan,
+      opening: false,
+      prose: "Mara lowers her lantern.",
+      action: { kind: "do", text: "Wait." },
+      ...extra,
+    })
+      .map((message) => message.content)
+      .join("\n");
+  const ordinaryTurned = recordsFor({});
+  assert.ok(ordinaryTurned.includes(`${recordsClosedLine}\n`) || ordinaryTurned.includes(recordsClosedLine));
+  assert.equal(ordinaryTurned.includes(finaleHowSentence), false);
+  assert.equal(ordinaryTurned.includes("- thread:1: Thread thread:1 title (finale)"), false);
+  const startingFinale = recordsFor({ finaleStarting: true });
+  assert.ok(startingFinale.includes("- thread:1: Thread thread:1 title (finale)"));
+  assert.ok(startingFinale.includes(`${recordsClosedLine}${finaleHowSentence}`));
+  const alreadyFinale = recordsFor({
+    plan: basePlan,
+    snapshot: { ...baseSnapshot, plan: basePlan },
+  });
+  assert.ok(alreadyFinale.includes(`${recordsClosedLine}${finaleHowSentence}`));
+
+  // System lengths and caps (design section 8 test 11).
+  assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);
+  assert.ok(NARRATOR_SYSTEM_TEMPLATE.length <= 6200);
+  assert.equal(PROMPT_SYSTEM_CAPS.narrator, 6200);
+  assert.equal(PLAN_SYSTEM_TEXT.length, 4340);
+  assert.ok(PLAN_SYSTEM_TEXT.length <= 4400);
+  assert.equal(PROMPT_SYSTEM_CAPS.plan, 4400);
+  assert.equal(REPLAN_SYSTEM_TEXT.length, 3128);
+  assert.ok(REPLAN_SYSTEM_TEXT.length <= 3500);
+  assert.equal(CHAPTER_REPLAN_SYSTEM_TEXT.length, 4514);
+  assert.ok(CHAPTER_REPLAN_SYSTEM_TEXT.length <= 4600);
+  assert.equal(PROMPT_SYSTEM_CAPS.chapterReplan, 4600);
+  assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5496);
+  assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5600);
+  assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5600);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
 });

@@ -1385,11 +1385,10 @@ test("caps fixture renders within the shared prompt budget", () => {
     assert.ok(fit.messages.at(-1).content.includes("Previous reply:"), `${name} ends with the repair turn`);
   }
 
-  // Near-max prose still fits. The Records system text is 7,015 UTF-16
-  // units, so the largest fitting prose is 9,257 units. This fixture keeps a
-  // small margin under that maximum.
+  // Near-max prose still fits. After all Records cut steps, an 8,900-unit
+  // prose keeps a small margin under the 8,000-token unknown-context budget.
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(9100) },
+    { ...recordsInput, prose: "w".repeat(8900) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1400,7 +1399,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(9100)),
+      .includes("w".repeat(8900)),
   );
 
   const objectiveBoundaryState = structuredClone(state);

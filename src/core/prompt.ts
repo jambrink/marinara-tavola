@@ -132,6 +132,7 @@ export const NARRATOR_SYSTEM_TEMPLATE = [
   "AGENCY AND PLAYER CONTROL",
   "- Never add unrequested player-character dialogue, action, decision, scene change, travel, time skip, or invented items, abilities, background, commitments, except a cut (below). Stop where the player must decide. Answer questions without setting objectives.",
   "- Cut: when the player character's goal is won or lost and nothing here still needs them, or they wait or repeat routine work, skip to the next moment that needs them: a due item, an arrival, a pressure, or the place or time they named. Say in a sentence or two how they get there and how much time passes. Steps one action bundles resolve as one. Between, only routine things happen: no choice, commitment, or loss for them.",
+  "- A planned conclusion never authorizes a cut to it, unchosen travel, or a player decision. Refusal, resistance, or escape may delay or settle it; the world answers through its own actions and consequences.",
   '- Never state the player\'s options in prose, as in "You can go up the hill or down the hill". Show possibilities in the scene instead, as in "the road forks here: the left fork climbs to the lighthouse, the right drops into town". Characters, signs, and notes may state choices directly.',
   "",
   "GROUNDING AND DIALOGUE",
@@ -463,7 +464,7 @@ function questUntied(quest: WorldSnapshot["quests"][number], present: ReadonlySe
 }
 
 export const RECORDS_CLOSED_THREAD_LINE =
-  "Put only the main thread in closedThreads, and only when this turn's prose settles it. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
+  "Put only the main thread in closedThreads, and only when this turn's prose settles it. When it is marked finale, a lasting refusal or escape can settle it; simply leaving one encounter does not. Mark a live thread advanced when this turn materially changes it; approach, resistance, flight, and refusal count even when the objective stays open. Never activate the main quest. Set a side quest active once the player pursues it; resolve, fail, or abandon a side quest only when this turn's prose ends its objective or the player drops it.";
 
 export const RECORDS_FINALE_HOW_SENTENCE =
   " If this turn's prose settles the main thread, also return finaleHow: one short sentence saying what the player character chose.";
@@ -564,11 +565,13 @@ export const RECENT_PRESENT_KNOWS_MAX_ITEMS = 2;
 
 // Records gets only the main thread (marked at the finale) and in-play
 // threads. Arc text, stage metadata, and other hidden plan fields stay out.
-function renderThreadLabels(plan: WorldPlan | null | undefined): string[] {
+function renderThreadLabels(plan: WorldPlan | null | undefined, finaleStarting = false): string[] {
   if (!plan || plan.threads.length === 0) return [];
   const main = mainThreadOf(plan);
   const listed: { id: string; title: string; finale: boolean }[] = [];
-  if (main) listed.push({ id: main.id, title: main.title, finale: main.stage === "finale" });
+  if (main) {
+    listed.push({ id: main.id, title: main.title, finale: main.stage === "finale" || finaleStarting });
+  }
   for (const thread of plan.threads) {
     if (thread.inPlay && thread.id !== main?.id) {
       listed.push({ id: thread.id, title: thread.title, finale: false });
@@ -589,6 +592,7 @@ function renderSideNotes(
     plan?: WorldPlan | null;
     actionText?: string;
     parentProse?: string;
+    finaleStarting?: boolean;
   } = { mode: "decision" },
 ): string {
   const present = new Set(snapshot.scene.presentIds);
@@ -599,7 +603,7 @@ function renderSideNotes(
   lines.push(options.mode === "records" ? recordsCarryingLine(snapshot) : carryingLine(snapshot));
   if (options.mode === "records") {
     const plan = options.plan ?? snapshot.plan;
-    const threadLines = renderThreadLabels(plan);
+    const threadLines = renderThreadLabels(plan, options.finaleStarting === true);
     if (threadLines.length > 0) lines.push(...threadLines);
   }
   const knowsByNpc =
@@ -730,6 +734,12 @@ function narratorHidesMainPlanDetails(input: NarratorPromptInput): boolean {
   );
 }
 
+function conclusionPlanLabel(thread: PlanThread, plan: WorldPlan): string {
+  return thread.stage === "finale" && plan.closingDirectionAct === 0
+    ? "conclusion (approaching; do not force the decision before play reaches it)"
+    : "conclusion";
+}
+
 function renderNarratorPlanLines(
   plan: WorldPlan | null | undefined,
   state: NarratorCutState,
@@ -753,7 +763,7 @@ function renderNarratorPlanLines(
               parts.push(`turn: ${thread.turn}`);
             }
             if (thread.conclusionDeliveredAct > 0) {
-              parts.push(`conclusion: ${thread.conclusion}`);
+              parts.push(`${conclusionPlanLabel(thread, plan)}: ${thread.conclusion}`);
             }
           }
           lines.push(parts.join(" | "));
@@ -767,7 +777,7 @@ function renderNarratorPlanLines(
             parts.push(`turn: ${thread.turn}`);
           }
           if (thread.conclusionDeliveredAct > 0) {
-            parts.push(`conclusion: ${thread.conclusion}`);
+            parts.push(`${conclusionPlanLabel(thread, plan)}: ${thread.conclusion}`);
           }
         }
         lines.push(parts.join(" | "));
@@ -1230,6 +1240,15 @@ function pushAbsentPeopleEntries(thread: PlanThread, snapshot: WorldSnapshot): s
   return entries;
 }
 
+const CLOSING_DIRECTION_TAIL =
+  "The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.";
+const WORLD_RESOLVES_BODY =
+  "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.";
+const TURN_BEAT_TAIL =
+  "Show this change of meaning now, where the player character is, through events they perceive. Do not move them or cut forward in time. Do not decide the player character's actions.";
+const CONCLUSION_APPROACH_TAIL =
+  "Begin the approach to this decisive situation rather than delivering the whole climax because it is due. Answer the player's action first, then show the next perceivable link between this scene and that situation. End where the player can respond. This direction never authorizes a cut, unchosen travel or time skip, or an unrequested player-character action or decision. If the conclusion names another place, do not put the player character there unless their written action takes them there. If that action deliberately reaches or attempts the decision, follow only what it declares and any established result allows. If the player refuses, runs, resists, or pursues something else, honor that: other people may pursue or act without them, and escape may delay or settle the thread. Show why any arriving person is here. Do not list options or choose for the player.";
+
 function directionBlock(input: NarratorPromptInput): string {
   const direction =
     input.direction ?? (input.pushThreadId ? { kind: "push" as const, threadId: input.pushThreadId } : null);
@@ -1273,28 +1292,28 @@ function directionBlock(input: NarratorPromptInput): string {
   const thread = plan.threads.find((entry) => entry.id === direction.threadId);
   if (direction.kind === "closing") {
     if (!thread) {
-      return "DIRECTION: Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.";
+      return `DIRECTION: ${CLOSING_DIRECTION_TAIL}`;
     }
     const peopleLine = peopleLineFromEntries(castPeopleEntries(thread));
-    return `DIRECTION (thread ${thread.id} — finale): ${thread.conclusion}. ${peopleLine}Bring the decision to a clear point where the player character's current action leads; keep the place unless they move, and let time pass only along their action. If it cannot reach them here, a person or message brings it and the decision waits. End on that moment, shown in the scene. Do not list the player character's options and do not choose for them.`;
+    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. ${peopleLine}${CLOSING_DIRECTION_TAIL}`;
   }
   if (direction.kind === "world_resolves") {
     if (!thread) {
-      return `DIRECTION (world resolves): Other people or forces make the finale decision without the player character. Do not give the player character a choice, decision, action, or line. Show the consequence in the world. Keep it consistent with the player character's last stance.${NARRATOR_AFTERMATH_SUFFIX}`;
+      return `DIRECTION (world resolves): ${WORLD_RESOLVES_BODY}${NARRATOR_AFTERMATH_SUFFIX}`;
     }
-    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. Other people or forces make this decision without the player character. Do not give the player character a choice, decision, action, or line; show the consequence in the world. Keep it consistent with the player character's last stance.${NARRATOR_AFTERMATH_SUFFIX}`;
+    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. ${WORLD_RESOLVES_BODY}${NARRATOR_AFTERMATH_SUFFIX}`;
   }
   if (direction.kind === "main_beat") {
     if (!thread) {
       return direction.beat === "turn"
-        ? "DIRECTION: Show the planned turn now through events the player character perceives. Do not decide the player character's actions."
-        : "DIRECTION: Present the planned decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.";
+        ? `DIRECTION: ${TURN_BEAT_TAIL}`
+        : `DIRECTION: ${CONCLUSION_APPROACH_TAIL}`;
     }
     const peopleLine = peopleLineFromEntries(castPeopleEntries(thread));
     if (direction.beat === "turn") {
-      return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. ${peopleLine}Show this change of meaning now through events the player character perceives. Do not decide the player character's actions.`;
+      return `DIRECTION (thread ${thread.id} — turn): ${thread.turn}. ${peopleLine}${TURN_BEAT_TAIL}`;
     }
-    return `DIRECTION (thread ${thread.id} — conclusion): ${thread.conclusion}. ${peopleLine}Present this decisive situation where the player character's current action leads; keep the place unless they move, and let time pass only along their action. Show why each person is at this place. End on the moment of decision, shown in the scene. Do not list the player character's options and do not decide the player character's actions.`;
+    return `DIRECTION (thread ${thread.id} — conclusion approach): ${thread.conclusion}. ${peopleLine}${CONCLUSION_APPROACH_TAIL}`;
   }
   if (!thread) {
     return "DIRECTION: Follow the delivered story thread this turn and show one concrete, perceivable opportunity or sign without deciding the player character's actions.";
@@ -1842,6 +1861,8 @@ export interface RecordsPromptInput {
   plan?: WorldPlan | null;
   checkPending?: boolean;
   rollInAct?: boolean;
+  // Non-durable: this turn's direction starts the finale from turned.
+  finaleStarting?: boolean;
 }
 
 export type SidePromptInput = DecisionPromptInput | RecordsPromptInput;
@@ -1894,9 +1915,10 @@ function renderRecordsMessages(input: RecordsPromptInput, state: SideCutState): 
       plan: input.plan ?? undefined,
       actionText: input.action?.text ?? "",
       parentProse: input.parentProse ?? "",
+      finaleStarting: input.finaleStarting === true,
     });
     const recordsPlan = input.plan ?? input.snapshot.plan;
-    const mainInFinale = mainThreadOf(recordsPlan)?.stage === "finale";
+    const mainInFinale = mainThreadOf(recordsPlan)?.stage === "finale" || input.finaleStarting === true;
     sections.push(
       `${recordsText}\n${RECORDS_CLOSED_THREAD_LINE}${mainInFinale ? RECORDS_FINALE_HOW_SENTENCE : ""}`,
     );
