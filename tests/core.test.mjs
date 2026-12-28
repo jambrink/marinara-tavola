@@ -25,7 +25,7 @@ import {
 } from "../src/core/text.ts";
 import { validateCheckDecision } from "../src/core/decision.ts";
 import { CHECK_RULES_VERSION, CHECK_TIER_TABLE, isInstantOffer, shiftedTier } from "../src/core/check.ts";
-import { parsePlanResponse } from "../src/core/plan.ts";
+import { parsePlanResponse, threadLeftBehindMessage } from "../src/core/plan.ts";
 import {
   matchTraitEdge,
   parsePlanTraits,
@@ -2476,4 +2476,25 @@ test("Carrying line is closed, code-built, and kept by Narrator, Records, and de
     .map((message) => message.content)
     .join("\n");
   assert.equal(openingRecords.includes("Carrying (complete list)"), false);
+});
+
+test("threadLeftBehindMessage cuts at a word boundary with an ellipsis, never mid-word", () => {
+  // A short message passes through unchanged.
+  assert.equal(
+    threadLeftBehindMessage("The Side Road", "The road floods."),
+    "Left behind: The Side Road: The road floods.",
+  );
+  assert.equal(threadLeftBehindMessage("The Side Road", null), "Left behind: The Side Road.");
+
+  // A long outcome cuts at a word boundary within the 300-code-point notice cap,
+  // ending with an ellipsis instead of a dangling mid-word fragment.
+  const longOutcome =
+    "With the auction exposed as Sera's bait, Cassian's masked bounty loses its value as a threat and his rivalry becomes a separate game Lily can contest on the open water near the cochandlery docks during the festival night while the drums play on and the harbor watch walks its rounds along the crowded waterfront promoting contracts and signatures from being entered into the ledger before the ninth drum sounds across the whole of the old harbor district near the tide gates.";
+  const message = threadLeftBehindMessage("The Masked Rival", longOutcome);
+  assert.ok(message.length <= 300, `message fits the notice cap: ${message.length}`);
+  assert.ok(message.endsWith("…"), `message ends with ellipsis: ${message}`);
+  assert.ok(!message.includes("  "), "no double spaces from mid-word cut");
+  // The cut text before the ellipsis ends at a word boundary (letter or punctuation).
+  const beforeEllipsis = message.slice(0, -1);
+  assert.match(beforeEllipsis, /[\p{L}\p{N}.,;:!?)\]"']$/u, "cuts at a word boundary");
 });

@@ -229,7 +229,7 @@ test("Turn views redact hidden state and the GM view adds plan, planCall, push, 
   }
   assert.deepEqual(
     view.notices.map((notice) => notice.code),
-    ["check_decision_failed", "records_failed", "thread_left_behind", "story_plan_failed"],
+    ["check_decision_failed", "records_failed", "story_plan_failed"],
   );
   assert.deepEqual(
     hiddenKeyPaths(view).filter((path) => path !== "threads" && path !== "operations"),

@@ -57,7 +57,6 @@ export const PUBLIC_TURN_NOTICE_CODES: readonly string[] = Object.freeze([
   NOTICE_CODES.correctionApplied,
   NOTICE_CODES.recordsFailed,
   NOTICE_CODES.storyPlanFailed,
-  NOTICE_CODES.threadLeftBehind,
 ]);
 
 // Stored Turn notice codes kept internal to the Turn and GM views. Normal
@@ -94,6 +93,7 @@ export const INTERNAL_NOTICE_CODES: readonly string[] = Object.freeze([
   NOTICE_CODES.storyDroppedIgnored,
   NOTICE_CODES.storyPlanCut,
   NOTICE_CODES.threadClosed,
+  NOTICE_CODES.threadLeftBehind,
   NOTICE_CODES.timeInvalid,
   NOTICE_CODES.traitsDropped,
   NOTICE_CODES.worldResolves,

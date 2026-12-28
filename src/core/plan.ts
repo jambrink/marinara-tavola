@@ -14,12 +14,13 @@ import { parsePlanTraits, type CampaignTraits } from "./traits.ts";
 import { castNameMatchesNpc } from "./cast.ts";
 import { NOTICE_LIMITS, makeNotice, type Notice } from "./notices.ts";
 import { RULES, type RulesTable } from "./rules.ts";
-import { codePointLength, truncateCodePoints } from "./canonical.ts";
+import { codePointLength } from "./canonical.ts";
 import {
   cutModelText,
   cutModelTextAtSentenceEnd,
   cutModelTextAtWordBoundary,
   trimAndTruncateModelText,
+  truncateModelText,
 } from "./text.ts";
 import {
   emptyWorldPlan,
@@ -79,11 +80,7 @@ export const THREAD_LEFT_BEHIND_NOTICE_CODE = NOTICE_CODES.threadLeftBehind;
 export function threadLeftBehindMessage(title: string, outcome: string | null): string {
   const base =
     outcome !== null && outcome.length > 0 ? `Left behind: ${title}: ${outcome}` : `Left behind: ${title}.`;
-  let bounded = base;
-  while (bounded.length > NOTICE_LIMITS.messageMax) {
-    bounded = truncateCodePoints(bounded, codePointLength(bounded) - 1);
-  }
-  return bounded;
+  return truncateModelText(base, NOTICE_LIMITS.messageMax);
 }
 
 export type PlanSalvageResult =
