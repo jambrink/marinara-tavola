@@ -1016,6 +1016,10 @@ export function reduceSnapshotResponse(
         continue;
       }
       if (nextStatus === record.status) continue;
+      // A triggered pressure is a code-set latched state that code resolves at
+      // chapter end. A Records proposal to set it back to active changes
+      // nothing, so treat it as a no-op instead of a rejected transition.
+      if (record.status === "triggered" && nextStatus === "active") continue;
       if (nextStatus === "resolved") {
         reject(`${path}.changes.status`, "invalid_transition", "Records cannot resolve a pressure.");
         continue;

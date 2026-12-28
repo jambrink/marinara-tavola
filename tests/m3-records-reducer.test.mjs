@@ -3528,9 +3528,13 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
   }
 
   const transitionCases = [
-    { from: "offered", to: "resolved", applies: false },
+    { from: "offered", to: "resolved", applies: true },
     { from: "offered", to: "abandoned", applies: true },
+    { from: "offered", to: "active", applies: true },
     { from: "active", to: "resolved", applies: true },
+    { from: "resolved", to: "active", applies: false },
+    { from: "resolved", to: "offered", applies: false },
+    { from: "abandoned", to: "active", applies: false },
   ];
   for (const row of transitionCases) {
     const parent = baseParent();
@@ -3564,6 +3568,76 @@ test("direct side closes stay ignored at every main stage and on a Roll, while q
       );
     }
   }
+});
+
+test("a triggered pressure normalizes a Records active proposal to a no-op while other transitions stay rejected", () => {
+  const parent = baseParent();
+  parent.counters.pressure = 1;
+  parent.pressures = [
+    {
+      id: "pressure:1",
+      name: "The Festival Tide",
+      goal: "Flush the harbor.",
+      sign: "Drums swell.",
+      consequence: "By dusk the festival forces a choice.",
+      moves: [
+        "Vendors light stalls.",
+        "Boat crews shift cargo.",
+        "Guards sweep the gates.",
+        "The tide bell tolls.",
+      ],
+      status: "triggered",
+      clock: { segments: 4, filled: 4 },
+      cadence: 4,
+      lastMoveStoryPoint: 1,
+      nudgedStoryPoint: null,
+      triggerShown: true,
+      recordsDormantAct: null,
+    },
+  ];
+
+  // triggered -> active is a harmless no-op: no rejection notice, status unchanged.
+  const { reduced: activeResult } = reduceActRaw(
+    parent,
+    records({ pressures: [{ id: "pressure:1", status: "active" }] }),
+  );
+  assert.equal(activeResult.snapshot.pressures[0].status, "triggered");
+  assert.equal(
+    activeResult.notices.some(
+      (notice) => notice.code === "records_item_dropped" && notice.path.includes("pressures"),
+    ),
+    false,
+    "triggered to active emits no rejection notice",
+  );
+
+  // triggered -> dormant is still rejected: the latched state is code-owned.
+  const { reduced: dormantResult } = reduceActRaw(
+    parent,
+    records({ pressures: [{ id: "pressure:1", status: "dormant" }] }),
+  );
+  assert.equal(dormantResult.snapshot.pressures[0].status, "triggered");
+  assert.ok(
+    dormantResult.notices.some(
+      (notice) =>
+        notice.code === "records_item_dropped" &&
+        notice.message === "This pressure status change is not valid.",
+    ),
+    "triggered to dormant is still rejected",
+  );
+
+  // triggered -> resolved is still rejected: Records cannot resolve a pressure.
+  const { reduced: resolvedResult } = reduceActRaw(
+    parent,
+    records({ pressures: [{ id: "pressure:1", status: "resolved" }] }),
+  );
+  assert.equal(resolvedResult.snapshot.pressures[0].status, "triggered");
+  assert.ok(
+    resolvedResult.notices.some(
+      (notice) =>
+        notice.code === "records_item_dropped" && notice.message === "Records cannot resolve a pressure.",
+    ),
+    "triggered to resolved is still rejected",
+  );
 });
 
 test("Records progress or linked quest activity wakes an idle side thread into the Narrator plan again", () => {

@@ -791,6 +791,10 @@ function parsePressureInput(
   const record = stores.pressure.records.get(raw.id);
   const current = record?.status ?? "active";
   if (status === current) return null;
+  // A triggered pressure is a code-set latched state that code resolves at
+  // chapter end. A Records proposal to set it back to active changes nothing,
+  // so treat it as a no-op instead of a rejected transition.
+  if (current === "triggered" && status === "active") return null;
   if (status === "resolved") {
     norm.dropped(path, "Records cannot resolve a pressure.");
     return null;

@@ -3,7 +3,7 @@ import type { PressureStatus, QuestStatus } from "./limits.ts";
 // Legal status transitions shared by model response validation, the world
 // reducer, and player corrections. Terminal statuses never transition back.
 export const QUEST_STATUS_TRANSITIONS: Record<QuestStatus, readonly QuestStatus[]> = {
-  offered: ["active", "abandoned"],
+  offered: ["active", "resolved", "abandoned"],
   active: ["resolved", "failed", "abandoned"],
   resolved: [],
   failed: [],
