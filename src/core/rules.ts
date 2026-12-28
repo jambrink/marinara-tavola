@@ -9,6 +9,8 @@ export interface RulesDirection {
   readonly mainTurnBeatActs: number;
   readonly mainConclusionBeatActs: number;
   readonly closingDirectionActs: number;
+  readonly arrivalHoldUntilActs: number;
+  readonly finaleLimitActs: number;
 }
 
 export interface RulesCaps {
@@ -39,11 +41,20 @@ export interface RulesTable {
 }
 
 // The only rules set in 0.3.0-beta.12. There is one save version and one rules
-// version. The main arc gaps target about 34 acts per time-driven chapter:
-// 12 acts to the turn beat, 10 to the conclusion beat, and 8 to the closing
-// direction. After the closing direction, four consecutive idle fresh acts make
-// world_resolves due on the next eligible fresh act. Deferral on pushes,
-// checks, and pressure moves only makes a chapter longer.
+// version. The shortest time-driven chapter is about 29 acts: 12 acts to the
+// turn beat, 10 to the conclusion approach, 2 to the arrival, then 4 idle acts
+// and 1 more act. A narrow win hold (arrivalHold: success-band roll or resolved
+// quest on the parent Turn, never thread progress) holds arrival only through
+// N+3 (arrivalHoldUntilActs). After the arrival, world_resolves is due on the
+// first eligible fresh act with finaleIdleActs >= 4 or
+// actCount - closingDirectionAct >= finaleLimitActs (12), unless a higher
+// priority direction applies or main already closed. Check offers and delivered
+// moves still increment actCount on fresh acts and defer selection. No hold
+// blocks world_resolves. A valid player close on the approach from turned
+// (startsFinale) sets a pending chapter end for the next aftermath. On
+// world_resolves, only an explicit main close with non-empty finaleHow is the
+// player's choice. Both world_resolves branches end the chapter (and a final
+// story) on that turn at once with one ending and no pending chapter end.
 export const RULES: RulesTable = Object.freeze({
   version: RULES_VERSION,
   clockSegments: 4,
@@ -57,7 +68,9 @@ export const RULES: RulesTable = Object.freeze({
     replanMinGap: 3,
     mainTurnBeatActs: 12,
     mainConclusionBeatActs: 10,
-    closingDirectionActs: 8,
+    closingDirectionActs: 2,
+    arrivalHoldUntilActs: 3,
+    finaleLimitActs: 12,
   }),
   caps: Object.freeze({
     // Lowered from 80 after the synthetic budget test: 70 NPCs with 8 knows

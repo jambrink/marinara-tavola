@@ -815,6 +815,17 @@ export function validateBackupEnvelope(
               "A chapter card must match the chapter-end story counters.",
             );
           }
+          if (
+            turn.direction?.kind === "world_resolves" &&
+            turn.chapterCard.choice !== null &&
+            (parentStoryPlan.mainVacant || parentStoryPlan.threads[0]?.id !== turn.direction.threadId)
+          ) {
+            add(
+              `turns[${index}].chapterCard`,
+              "backup.chapter_card",
+              "A world_resolves chapter choice must close the parent main thread.",
+            );
+          }
         }
       } else if (turn.stateAfter.plan.chapter !== parentChapter) {
         add(

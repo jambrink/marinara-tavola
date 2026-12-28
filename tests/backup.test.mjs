@@ -16,7 +16,8 @@ import { progressNodeFromTurn } from "../src/core/progress.ts";
 import { fitTurnDocumentToBudget } from "../src/core/budget.ts";
 import { PITCH_HISTORY_LIMITS, RAW_OUTPUT_LIMITS } from "../src/core/limits.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
-import { createEmptyWorldSnapshot, validateWorldSnapshot } from "../src/core/world.ts";
+import { createEmptyWorldSnapshot, storyEnded, validateWorldSnapshot } from "../src/core/world.ts";
+import { selectTurnDirection } from "../src/core/arcs.ts";
 import {
   copiedChapterReplanForTarget,
   copiedOpeningPlanForTarget,
@@ -2610,4 +2611,385 @@ test(`backup format ${SAVE_VERSION} clears the speaker connection on export, ref
     now: NOW,
   });
   assert.equal(remapped.campaign.speakerConnectionId, null);
+});
+
+// --- Beta.13 conclusion historical validation (startsFinale and world_resolves) ---
+
+let beta13BackupSeq = 0;
+
+function beta13BackupRng() {
+  beta13BackupSeq += 1;
+  return `c${beta13BackupSeq.toString(16).padStart(31, "0")}`;
+}
+
+function beta13Opening({
+  stage = "turned",
+  actCount = 21,
+  stageAct = 10,
+  conclusionDeliveredAct = 0,
+  closingDirectionAct = 0,
+  finaleIdleActs = 0,
+  chapter = 1,
+  storyChapters = 3,
+  withQuest = false,
+} = {}) {
+  const { openingTurn } = buildFixture();
+  const opening = structuredClone(openingTurn);
+  opening.id = `tavola:turn:00000000-0000-4000-8000-${String((beta13BackupSeq += 1)).padStart(12, "0")}`;
+  opening.stateAfter.plan.actCount = actCount;
+  opening.stateAfter.plan.idleActs = 2;
+  opening.stateAfter.plan.chapter = chapter;
+  opening.stateAfter.plan.storyChapters = storyChapters;
+  opening.stateAfter.plan.closingDirectionAct = closingDirectionAct;
+  opening.stateAfter.plan.finaleIdleActs = finaleIdleActs;
+  opening.stateAfter.plan.threads[0] = {
+    ...opening.stateAfter.plan.threads[0],
+    stage,
+    stageAct,
+    conclusionDeliveredAct,
+  };
+  if (withQuest) {
+    opening.stateAfter.counters.quest = 1;
+    opening.stateAfter.quests = [
+      {
+        id: "quest:1",
+        title: "Linked quest",
+        kind: "side",
+        status: "active",
+        objective: "Finish it.",
+        involvedIds: [],
+        threadId: "thread:1",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ];
+  }
+  const validated = validateTurnDocument(opening);
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  return validated.value;
+}
+
+function beta13ActTurn(
+  parentTurn,
+  {
+    raw = {},
+    direction = null,
+    actionText = "Decide the matter.",
+    regenerateTarget = null,
+    decidedCheck,
+  } = {},
+) {
+  const requestId = `req-b13-${(beta13BackupSeq += 1)}`;
+  const id = `tavola:turn:00000000-0000-4000-8000-${String(beta13BackupSeq).padStart(12, "0")}`;
+  const rngKey = regenerateTarget ? regenerateTarget.stateAfter.rngKey : beta13BackupRng();
+  const parent = parentTurn.stateAfter;
+  const outcome = actOutcome({
+    raw: records({ recap: "Records recap line.", ...raw }),
+    probeId: requestId,
+    rngKey,
+    parent,
+    storyPoint: parentTurn.storyPoint + 1,
+    rulesVersion: SAVE_VERSION,
+    seed: SEED,
+    sha256,
+    ...(direction !== null ? { direction } : {}),
+    ...(decidedCheck !== undefined ? { decidedCheck } : {}),
+    ...(regenerateTarget !== null ? { regeneration: { copiedCheck: null, storedMove: null } } : {}),
+  });
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  const request = {
+    kind: "act",
+    parentRequestId: parentTurn.requestId,
+    expectedHeadRequestId: parentTurn.requestId,
+    regenerateTargetRequestId: regenerateTarget ? regenerateTarget.requestId : null,
+    action: regenerateTarget ? regenerateTarget.request.action : { kind: "do", text: actionText },
+  };
+  const model = modelInfo();
+  const chapterEnd = outcome.chapterEnd;
+  const chapterCard =
+    chapterEnd === null
+      ? null
+      : {
+          chapter: chapterEnd,
+          story: parent.plan.story,
+          storyChapter: chapterEnd - parent.plan.storyStartChapter + 1,
+          storyEnd: chapterEnd - parent.plan.storyStartChapter + 1 >= parent.plan.storyChapters,
+          recaps: outcome.response.recap.trim() ? [outcome.response.recap] : [],
+          choice:
+            outcome.chapterChoice ?? (parent.plan.pendingChapterEnd !== null ? parent.plan.closeHow : null),
+        };
+  const turn = {
+    schemaVersion: SAVE_VERSION,
+    id,
+    campaignId: CAMPAIGN_ID,
+    parentId: parentTurn.id,
+    kind: "act",
+    requestId,
+    requestHash: hashTuple(request),
+    request,
+    storyPoint: parentTurn.storyPoint + 1,
+    rulesVersion: SAVE_VERSION,
+    response: {
+      prose: "Story prose for the turn.",
+      recap: outcome.response.recap,
+      suggestions: outcome.response.suggestions,
+      ...(outcome.response.check !== undefined ? { check: outcome.response.check } : {}),
+    },
+    roll: outcome.roll ?? null,
+    backOff: null,
+    move: outcome.move ?? null,
+    operations: outcome.operations,
+    notices: outcome.notices,
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: {
+      status: regenerateTarget !== null ? "copied" : outcome.response.check !== undefined ? "check" : "none",
+      model: regenerateTarget !== null ? null : model,
+      failureCode: null,
+    },
+    planCall: null,
+    push:
+      direction !== null && (direction.kind === "push" || direction.kind === "main_beat")
+        ? { threadId: direction.threadId }
+        : null,
+    direction,
+    chapterEnd,
+    chapterCard,
+    chapterReplanCopy: null,
+    timing: { requestedAt: NOW, startedAt: NOW, proseReadyAt: NOW },
+    stateAfter: outcome.snapshot,
+    createdAt: NOW,
+  };
+  const validated = validateTurnDocument(turn, { parentSnapshot: parent });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  return validated.value;
+}
+
+function assertBackupAcceptsAndRemaps(turns, checkImported) {
+  const validated = validateBackupEnvelope(backupFor(structuredClone(turns)), { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-0000000000aa",
+    newTurnId: () =>
+      `tavola:turn:00000000-0000-4000-8000-${String(5000 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  assert.equal(remapped.turns.length, turns.length);
+  checkImported(remapped.turns, validated.value.turns);
+}
+
+function assertBackupRefuses(turns, expectedCode = null) {
+  const result = validateBackupEnvelope(backupFor(structuredClone(turns)), { sha256 });
+  assert.equal(result.ok, false, "invalid variant unexpectedly accepted by backup");
+  if (expectedCode !== null && result.ok === false) {
+    assert.ok(
+      result.errors.some((entry) => entry.code === expectedCode),
+      `expected backup error ${expectedCode}: ${JSON.stringify(result.errors)}`,
+    );
+  }
+}
+
+test("backup accepts startsFinale closes in history, terminal closes, and regenerations", () => {
+  const approachDirection = { kind: "main_beat", threadId: "thread:1", beat: "conclusion" };
+  for (const variant of [
+    {
+      name: "explicit with finaleHow",
+      raw: { closedThreads: ["thread:1"], finaleHow: "You refuse the bargain." },
+      expectedHow: "You refuse the bargain.",
+    },
+    {
+      name: "explicit recap fallback",
+      raw: { closedThreads: ["thread:1"] },
+      expectedHow: "Records recap line.",
+    },
+    {
+      name: "terminal quest with finaleHow",
+      withQuest: true,
+      raw: {
+        finaleHow: "You finish the quest on approach.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      },
+      expectedHow: "You finish the quest on approach.",
+    },
+    {
+      name: "terminal quest without finaleHow",
+      withQuest: true,
+      raw: { quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }] },
+      expectedHow: null,
+    },
+  ]) {
+    const opening = beta13Opening({
+      stage: "turned",
+      actCount: 21,
+      stageAct: 10,
+      withQuest: Boolean(variant.withQuest),
+    });
+    const parentMain = opening.stateAfter.plan.threads[0];
+    assert.equal(parentMain.stage, "turned");
+    const closeTurn = beta13ActTurn(opening, { direction: approachDirection, raw: variant.raw });
+    assert.equal(closeTurn.stateAfter.plan.mainVacant, true, variant.name);
+    assert.equal(closeTurn.stateAfter.plan.pendingChapterEnd, "thread:1", variant.name);
+    assert.equal(closeTurn.stateAfter.plan.closeHow, variant.expectedHow, variant.name);
+    assert.equal(closeTurn.stateAfter.plan.mainConclusionDue, false, variant.name);
+    assert.ok(closeTurn.operations.threads.closed.includes("thread:1"), variant.name);
+
+    const aftermathDir = { kind: "aftermath" };
+    const aftermath = beta13ActTurn(closeTurn, { direction: aftermathDir, actionText: "Watch the result." });
+    assert.equal(aftermath.chapterEnd, 1, variant.name);
+    assert.equal(aftermath.chapterCard.choice, variant.expectedHow, variant.name);
+
+    assertBackupAcceptsAndRemaps([opening, closeTurn, aftermath], (remappedTurns) => {
+      assert.deepEqual(remappedTurns[1].direction, approachDirection);
+      assert.equal(remappedTurns[1].stateAfter.plan.closeHow, variant.expectedHow);
+      assert.equal(remappedTurns[1].stateAfter.plan.pendingChapterEnd, "thread:1");
+      assert.equal(remappedTurns[2].chapterCard.choice, variant.expectedHow);
+      assert.equal(remappedTurns[2].chapterEnd, 1);
+    });
+
+    // A regenerated sibling of the startsFinale close also validates in history.
+    const regen = beta13ActTurn(opening, {
+      direction: approachDirection,
+      raw: variant.raw,
+      regenerateTarget: closeTurn,
+    });
+    assert.equal(regen.request.regenerateTargetRequestId, closeTurn.requestId);
+    assert.equal(regen.stateAfter.plan.closeHow, closeTurn.stateAfter.plan.closeHow);
+    assertBackupAcceptsAndRemaps([opening, closeTurn, regen], (remappedTurns, originalTurns) => {
+      assert.equal(remappedTurns[2].request.regenerateTargetRequestId, remappedTurns[1].requestId);
+      assert.equal(remappedTurns[2].stateAfter.rngKey, originalTurns[1].stateAfter.rngKey);
+      assert.deepEqual(remappedTurns[2].operations.threads, remappedTurns[1].operations.threads);
+    });
+
+    // Ordinary turned without the approach still defers and is not mislabelled startsFinale.
+  }
+
+  // Ordinary turned close without approach is still accepted under beta.12 markers.
+  const turnedPlain = beta13Opening({ stage: "turned", actCount: 21, stageAct: 10 });
+  const dueClose = beta13ActTurn(turnedPlain, {
+    direction: null,
+    raw: { closedThreads: ["thread:1"] },
+  });
+  assert.equal(dueClose.stateAfter.plan.mainConclusionDue, true);
+  assertBackupAcceptsAndRemaps([turnedPlain, dueClose], () => {});
+});
+
+test("backup accepts world_resolves player-choice cards only with explicit main close and finaleHow", () => {
+  for (const mode of ["idle", "limit"]) {
+    const idleMode = mode === "idle";
+    const openingFor = (withQuest = false, finalChapter = false) =>
+      beta13Opening({
+        stage: "finale",
+        actCount: idleMode ? 34 : 41,
+        stageAct: 22,
+        conclusionDeliveredAct: 22,
+        closingDirectionAct: 30,
+        finaleIdleActs: idleMode ? 4 : 0,
+        chapter: finalChapter ? 2 : 1,
+        storyChapters: finalChapter ? 2 : 3,
+        withQuest,
+      });
+    const selectWorldResolves = (opening) => {
+      const plan = opening.stateAfter.plan;
+      const direction = selectTurnDirection({
+        kind: "act",
+        plan,
+        pressures: opening.stateAfter.pressures,
+        actCount: plan.actCount + 1,
+        parentIdleActs: plan.idleActs,
+        hasCheckOffer: false,
+        moveDelivered: false,
+        ancestorMoveDelivered: false,
+        pendingMoveOffer: false,
+      });
+      assert.deepEqual(direction, { kind: "world_resolves", threadId: "thread:1" });
+      return direction;
+    };
+
+    // Valid player choice: explicit close + finaleHow, immediate card choice, no notice.
+    const opening = openingFor();
+    const direction = selectWorldResolves(opening);
+    const how = "You refuse and walk away with the disc.";
+    const playerChoiceTurn = beta13ActTurn(opening, {
+      direction,
+      raw: { closedThreads: ["thread:1"], finaleHow: how, recap: "Recap not used." },
+    });
+    assert.equal(playerChoiceTurn.chapterEnd, 1);
+    assert.equal(playerChoiceTurn.chapterCard.choice, how);
+    assert.equal(playerChoiceTurn.stateAfter.plan.pendingChapterEnd, null);
+    assert.equal(playerChoiceTurn.stateAfter.plan.closeHow, null);
+    assertBackupAcceptsAndRemaps([opening, playerChoiceTurn], (remappedTurns) => {
+      assert.equal(remappedTurns[1].direction.kind, "world_resolves");
+      assert.equal(remappedTurns[1].chapterCard.choice, how);
+      assert.equal(remappedTurns[1].chapterCard.storyEnd, false);
+    });
+
+    // Valid world close: choice null on world-close card.
+    const worldCloseTurn = beta13ActTurn(opening, { direction, raw: {} });
+    assert.equal(worldCloseTurn.chapterCard.choice, null);
+    assertBackupAcceptsAndRemaps([opening, worldCloseTurn], (remappedTurns) => {
+      assert.equal(remappedTurns[1].chapterCard.choice, null);
+    });
+
+    // Final chapter cards (storyEnd true) with player choice or world close also round-trip.
+    for (const playerBranch of [true, false]) {
+      const finalOpening = openingFor(false, true);
+      const finalDir = selectWorldResolves(finalOpening);
+      const finalTurn = beta13ActTurn(finalOpening, {
+        direction: finalDir,
+        raw: playerBranch ? { closedThreads: ["thread:1"], finaleHow: "Final choice." } : {},
+      });
+      assert.equal(finalTurn.chapterCard.storyEnd, true);
+      assert.equal(storyEnded(finalTurn.stateAfter.plan), true);
+      assert.equal(finalTurn.chapterCard.choice, playerBranch ? "Final choice." : null);
+      assertBackupAcceptsAndRemaps([finalOpening, finalTurn], (remappedTurns) => {
+        assert.equal(remappedTurns[1].chapterCard.storyEnd, true);
+        assert.equal(remappedTurns[1].chapterCard.choice, playerBranch ? "Final choice." : null);
+      });
+    }
+
+    // Invalid variants refused by backup.
+    const forgedOnWorldClose = structuredClone(backupFor([opening, worldCloseTurn]));
+    forgedOnWorldClose.turns[1].chapterCard.choice = "Forged on a world close.";
+    assert.equal(validateBackupEnvelope(forgedOnWorldClose, { sha256 }).ok, false);
+    // A null choice card is a valid world-close style card and still validates.
+    assertBackupAcceptsAndRemaps(
+      [opening, { ...playerChoiceTurn, chapterCard: { ...playerChoiceTurn.chapterCard, choice: null } }],
+      () => {},
+    );
+
+    const noExplicitClose = structuredClone(playerChoiceTurn);
+    noExplicitClose.operations.threads.closed = [];
+    assertBackupRefuses([opening, noExplicitClose], "chapterCard.choice_world_resolves");
+
+    const withPendingEnd = structuredClone(playerChoiceTurn);
+    withPendingEnd.stateAfter.plan.pendingChapterEnd = "thread:1";
+    assertBackupRefuses([opening, withPendingEnd], "chapterCard.choice_world_resolves");
+
+    const blankChoice = structuredClone(playerChoiceTurn);
+    blankChoice.chapterCard.choice = "   ";
+    assertBackupRefuses([opening, blankChoice]);
+
+    const badStoryEnd = structuredClone(playerChoiceTurn);
+    badStoryEnd.chapterCard.storyEnd = !badStoryEnd.chapterCard.storyEnd;
+    assertBackupRefuses([opening, badStoryEnd]);
+
+    const badChapter = structuredClone(playerChoiceTurn);
+    badChapter.chapterCard.chapter = playerChoiceTurn.chapterEnd + 1;
+    assertBackupRefuses([opening, badChapter]);
+
+    const wrongMainOpening = beta13Opening({
+      stage: "finale",
+      actCount: idleMode ? 34 : 41,
+      stageAct: 22,
+      conclusionDeliveredAct: 22,
+      closingDirectionAct: 30,
+      finaleIdleActs: idleMode ? 4 : 0,
+    });
+    wrongMainOpening.stateAfter.plan.threads = [
+      { ...wrongMainOpening.stateAfter.plan.threads[0], id: "thread:2" },
+    ];
+    wrongMainOpening.stateAfter.counters.thread = 2;
+    assertBackupRefuses([wrongMainOpening, playerChoiceTurn]);
+  }
 });

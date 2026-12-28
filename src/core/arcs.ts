@@ -74,23 +74,34 @@ export function closingDirectionDue(
   plan: WorldPlan,
   actCount: number,
   rules: RulesTable = RULES,
+  arrivalHold = false,
 ): PlanThread | null {
   const main = mainThreadOf(plan);
   if (!main) return null;
   if (main.stage !== "finale" || main.conclusionDeliveredAct <= 0) return null;
   if (plan.closingDirectionAct !== 0) return null;
-  if (actCount - main.conclusionDeliveredAct < rules.direction.closingDirectionActs) return null;
+  const sinceApproach = actCount - main.conclusionDeliveredAct;
+  if (sinceApproach < rules.direction.closingDirectionActs) return null;
+  // A win holds the arrival only up to arrivalHoldUntilActs after the approach.
+  // Thread progress alone does not set arrivalHold, and N+4 is never held.
+  if (arrivalHold && sinceApproach <= rules.direction.arrivalHoldUntilActs) return null;
   return main;
 }
 
-// After the closing direction and four consecutive idle eligible fresh acts,
-// the next eligible fresh act sends world_resolves.
-export function worldResolvesDue(plan: WorldPlan): PlanThread | null {
+// After the arrival, world_resolves is due on an eligible fresh act once four
+// idle fresh acts complete or actCount reaches closingDirectionAct + finaleLimitActs.
+export function worldResolvesDue(
+  plan: WorldPlan,
+  actCount: number = plan.actCount,
+  rules: RulesTable = RULES,
+): PlanThread | null {
   const main = mainThreadOf(plan);
   if (!main) return null;
   if (main.stage !== "finale" || main.conclusionDeliveredAct <= 0) return null;
   if (plan.closingDirectionAct === 0) return null;
-  if (plan.finaleIdleActs < 4) return null;
+  if (plan.finaleIdleActs < 4 && actCount - plan.closingDirectionAct < rules.direction.finaleLimitActs) {
+    return null;
+  }
   return main;
 }
 
@@ -112,6 +123,9 @@ export interface DirectionSelectionInput {
   facts?: readonly WorldFact[];
   quests?: readonly WorldQuest[];
   holdAfterWin?: boolean;
+  // Non-durable narrow win hold for the arrival: success-band roll or resolved
+  // quest on the parent story Turn (never thread progress or main close).
+  arrivalHold?: boolean;
   rules?: RulesTable;
 }
 
@@ -131,9 +145,9 @@ export function selectTurnDirection(input: DirectionSelectionInput): TurnDirecti
   }
   if (eligibleFreshAct) {
     if (input.plan.pendingChapterEnd !== null) return { kind: "aftermath" };
-    const closing = closingDirectionDue(input.plan, input.actCount, rules);
+    const closing = closingDirectionDue(input.plan, input.actCount, rules, input.arrivalHold === true);
     if (closing) return { kind: "closing", threadId: closing.id };
-    const worldResolves = worldResolvesDue(input.plan);
+    const worldResolves = worldResolvesDue(input.plan, input.actCount, rules);
     if (worldResolves) return { kind: "world_resolves", threadId: worldResolves.id };
     if (input.storyPlanApplied === true) return { kind: "new_story" };
     if (input.time !== undefined && input.time !== null && input.facts && input.quests) {

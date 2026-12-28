@@ -25,7 +25,7 @@ import {
   isOpenQuestStatus,
 } from "./transitions.ts";
 import { fitSnapshotToBudget, pruneStorySnapshot, recordIdsIn, storyPlanPruneSnapshot } from "./budget.ts";
-import { cutModelTextAtWordBoundary } from "./text.ts";
+import { cutModelTextAtWordBoundary, truncateModelText } from "./text.ts";
 import {
   checkIdFor,
   cloneCheckOffer,
@@ -135,6 +135,9 @@ export interface ReduceSnapshotSuccess {
   move: TurnMove | null;
   // The chapter number when this Turn ends a chapter, or null.
   chapterEnd: number | null;
+  // Non-durable chapter card choice for an immediate world_resolves player
+  // close on a due world_resolves turn. Null for every other chapter end.
+  chapterChoice: string | null;
   // The instant act roll and the resolved check offer after any dropped link.
   roll: TurnRoll | null;
   resolvedOffer: CheckOffer | null;
@@ -327,6 +330,19 @@ function closeHowFromResponse(response: ProbeResponse): string | null {
 function closeHowFromFinaleHow(response: ProbeResponse): string | null {
   const finaleHow = typeof response.finaleHow === "string" ? response.finaleHow.trim() : "";
   return finaleHow.length > 0 ? finaleHow : null;
+}
+
+// A player choice on a due world_resolves turn needs a non-empty finaleHow cut
+// to the closeHow bound with the same rules Records validation uses. It never
+// falls back to the recap.
+function finaleChoiceFromResponse(response: ProbeResponse): string | null {
+  const finaleHow = typeof response.finaleHow === "string" ? response.finaleHow.trim() : "";
+  if (finaleHow.length === 0) return null;
+  const bounded =
+    codePointLength(finaleHow) > PROBE_LIMITS.closeHowMax
+      ? truncateModelText(finaleHow, PROBE_LIMITS.closeHowMax).trim()
+      : finaleHow;
+  return bounded.length > 0 ? bounded : null;
 }
 
 function normalizedQuestThreadTitle(title: string): string {
@@ -1452,8 +1468,20 @@ export function reduceSnapshotResponse(
     ((response.check !== undefined && !isInstantOffer(response.check)) ||
       options.regeneration?.copiedCheck != null);
   const ignoreMainClose = actLeavesPausedCheck || options.kind === "back_off";
+  // A conclusion approach direction starting from turned can settle the main
+  // thread on its own turn. Early closes at open or at ordinary turned keep the
+  // beta.12 handling below.
+  const startsFinale =
+    direction !== null &&
+    direction.kind === "main_beat" &&
+    direction.beat === "conclusion" &&
+    currentMainId !== null &&
+    direction.threadId === currentMainId &&
+    mainStageBeforeRecords === "turned";
   let closedMainId: string | null = null;
   let mainClosedByWorldResolves = false;
+  let worldResolvesPlayerChoice = false;
+  let playerFinaleChoice: string | null = null;
   let mainClosedByPlayer = false;
   let mainCloseHow: string | null = null;
   let mainCloseIgnored = false;
@@ -1482,8 +1510,9 @@ export function reduceSnapshotResponse(
       ? []
       : cleanThreadList(response.changes.threads.closed, "records.closedThreads");
     // Early Records closes of the main thread: at open the close is ignored;
-    // at turned the close is ignored and the hidden conclusion becomes due on
-    // the next eligible main push. At finale the close applies as usual,
+    // at turned without the conclusion approach the close is ignored and the
+    // conclusion becomes due on the next eligible main push. On the conclusion
+    // approach turn (startsFinale) and at finale the close applies as usual,
     // except on a Back off or an act that leaves a paused check pending.
     if (currentMainId !== null && closedRaw.includes(currentMainId)) {
       if (mainStageBeforeRecords === "open") {
@@ -1495,7 +1524,7 @@ export function reduceSnapshotResponse(
             "Records closed the main thread before its turn. The close was ignored.",
           ),
         );
-      } else if (mainStageBeforeRecords === "turned") {
+      } else if (mainStageBeforeRecords === "turned" && !startsFinale) {
         closedRaw = closedRaw.filter((id) => id !== currentMainId);
         plan.mainConclusionDue = true;
         notices.push(
@@ -1517,7 +1546,9 @@ export function reduceSnapshotResponse(
           return false;
         }
         if (currentMainId !== null && thread.id === currentMainId) {
-          if (parentMainId !== currentMainId || parentMainStage !== "finale") return false;
+          if (parentMainId !== currentMainId || (parentMainStage !== "finale" && !startsFinale)) {
+            return false;
+          }
           // A main terminal close needs a linked quest that closed in this turn;
           // quests closed in earlier turns do not close the main thread.
           return linked.some((quest) => {
@@ -1556,10 +1587,19 @@ export function reduceSnapshotResponse(
         ),
       );
     }
+    const worldResolvesTarget =
+      direction?.kind === "world_resolves" && currentMainId !== null && direction.threadId === currentMainId;
+    // On a due world_resolves turn, only an explicit main close with a non-empty
+    // finaleHow counts as the player's choice. Back off and paused-check closes
+    // were already removed from closedRaw above. A terminal-only close, an
+    // explicit close without finaleHow, or no close stays a world close.
+    playerFinaleChoice =
+      worldResolvesTarget && !ignoreMainClose && closedRaw.includes(currentMainId as string)
+        ? finaleChoiceFromResponse(response)
+        : null;
+    worldResolvesPlayerChoice = playerFinaleChoice !== null;
     const worldResolvesClosed =
-      direction?.kind === "world_resolves" && currentMainId !== null && direction.threadId === currentMainId
-        ? [currentMainId]
-        : [];
+      worldResolvesTarget && !worldResolvesPlayerChoice && currentMainId !== null ? [currentMainId] : [];
     if (worldResolvesClosed.length > 0) {
       notices.push(
         makeNotice(
@@ -1584,11 +1624,13 @@ export function reduceSnapshotResponse(
       !mainClosedByWorldResolves &&
       (closedRaw.includes(currentMainId as string) || terminalClosed.includes(currentMainId as string));
     const mainClosedExplicitly = closedMainId !== null && closedRaw.includes(closedMainId);
-    mainCloseHow = !mainClosedByPlayer
-      ? null
-      : mainClosedExplicitly
-        ? closeHowFromResponse(response)
-        : closeHowFromFinaleHow(response);
+    mainCloseHow = worldResolvesPlayerChoice
+      ? playerFinaleChoice
+      : !mainClosedByPlayer
+        ? null
+        : mainClosedExplicitly
+          ? closeHowFromResponse(response)
+          : closeHowFromFinaleHow(response);
     for (const id of closedOrder) {
       if (!operations.threads.closed.includes(id)) operations.threads.closed.push(id);
       plan.threads = plan.threads.filter((thread) => thread.id !== id);
@@ -1781,6 +1823,7 @@ export function reduceSnapshotResponse(
   }
 
   let chapterEndValue: number | null = null;
+  let chapterChoice: string | null = null;
   if (options.kind !== "opening") {
     const mainClosedThisTurn = closedMainId !== null;
     const pendingChapterFromParent = parent.plan.pendingChapterEnd;
@@ -1790,9 +1833,12 @@ export function reduceSnapshotResponse(
       if (pendingCheck !== null) {
         plan.pendingChapterEnd = closedMainId;
         plan.closeHow = mainCloseHow;
-      } else if (mainClosedByWorldResolves) {
+      } else if (mainClosedByWorldResolves || worldResolvesPlayerChoice) {
+        // Both world_resolves branches end the chapter on this turn. The reply
+        // already carries the aftermath suffix, so neither sets a pending end.
         plan.pendingChapterEnd = null;
         plan.closeHow = null;
+        chapterChoice = worldResolvesPlayerChoice ? playerFinaleChoice : null;
         endChapter = true;
       } else if (mainClosedByPlayer) {
         plan.pendingChapterEnd = closedMainId;
@@ -1972,6 +2018,7 @@ export function reduceSnapshotResponse(
     reducerIssues,
     move: moveResolution,
     chapterEnd: chapterEndValue,
+    chapterChoice,
     roll: instantActRoll,
     resolvedOffer,
   };

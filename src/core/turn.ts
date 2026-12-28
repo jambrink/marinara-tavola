@@ -10,6 +10,7 @@ import {
   type ValidationOptions,
 } from "./issues.ts";
 import { isValidCampaignDocumentId, isValidTurnId } from "./ids.ts";
+import { NOTICE_CODES } from "./codes.ts";
 import {
   FACT_KINDS,
   FACT_ID_PATTERN,
@@ -260,8 +261,9 @@ export type TurnReadResult =
   | { ok: false; kind: "invalid"; errors: ValidationIssue[] };
 
 export interface TurnValidationOptions extends ValidationOptions {
-  // Parent world snapshot for directions that depend on parent state, such as
-  // the due direction. Optional when only the Turn document is validated.
+  // Parent world snapshot for parent-dependent checks: the due direction,
+  // story-copy pressure removal, story trigger, and world_resolves card choice.
+  // Optional when only the Turn document is validated.
   parentSnapshot?: WorldSnapshot | null;
 }
 
@@ -3217,6 +3219,36 @@ export function validateTurnDocument(
       errors.push(
         issue("direction.kind", "direction.kind", "A roll turn carries only a pressure trigger direction."),
       );
+    }
+    if (direction.kind === "world_resolves" && chapterCard !== null && chapterCard.choice !== null) {
+      // A non-null choice on a world_resolves chapter card records the player's
+      // last-moment choice: an explicit main close with a non-empty finaleHow
+      // (carried as choice) that ended the chapter at once on this Turn.
+      const parent = options.parentSnapshot ?? null;
+      const parentMainId =
+        parent !== null && !parent.plan.mainVacant ? (parent.plan.threads[0]?.id ?? null) : null;
+      const validPlayerChoice =
+        kind === "act" &&
+        chapterEnd !== null &&
+        snapshot !== null &&
+        snapshot.plan.mainVacant &&
+        snapshot.plan.pendingChapterEnd === null &&
+        snapshot.plan.closeHow === null &&
+        operations !== null &&
+        operations.threads.closed.includes(direction.threadId) &&
+        chapterCard.choice.trim().length > 0 &&
+        codePointsAtMost(chapterCard.choice, PROBE_LIMITS.closeHowMax) &&
+        !notices.some((entry) => entry.code === NOTICE_CODES.worldResolves) &&
+        (parent === null || parentMainId === direction.threadId);
+      if (!validPlayerChoice) {
+        errors.push(
+          issue(
+            "chapterCard.choice",
+            "chapterCard.choice_world_resolves",
+            "A world_resolves chapter choice requires an explicit main close with finaleHow.",
+          ),
+        );
+      }
     }
   }
   if (push !== null) {
