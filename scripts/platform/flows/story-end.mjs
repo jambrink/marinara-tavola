@@ -475,8 +475,9 @@ export async function runStoryEndStep(ctx) {
     0,
     "GM notes off renders no internal notices",
   );
-  const publicNoticesText =
-    (await element.locator('[data-testid="history-turn-notices"]').textContent()) ?? "";
+  const publicNoticesText = (
+    await element.locator('[data-testid="history-turn-notices"]').allTextContents()
+  ).join(" ");
   assert.equal(
     publicNoticesText.includes(chapterReplanLeftBehindMessage),
     false,
@@ -499,8 +500,9 @@ export async function runStoryEndStep(ctx) {
     "GM notes on shows the left-behind notice in the GM section",
   );
   // The public notices still do not duplicate the internal notice.
-  const publicNoticesTextOn =
-    (await element.locator('[data-testid="history-turn-notices"]').textContent()) ?? "";
+  const publicNoticesTextOn = (
+    await element.locator('[data-testid="history-turn-notices"]').allTextContents()
+  ).join(" ");
   assert.equal(
     publicNoticesTextOn.includes(chapterReplanLeftBehindMessage),
     false,

@@ -27,6 +27,7 @@ import {
   RAW_OUTPUT_LIMITS,
   SAFE_REQUEST_ID_PATTERN,
   TURN_ANNOTATION_LIMITS,
+  playerQuestStatusLabel,
   type ActActionKind,
 } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
@@ -5405,7 +5406,6 @@ export function groupQuestsByStatus<T extends { status: string }>(
   return { leads, quests: rest };
 }
 
-import { playerQuestStatusLabel } from "../core/limits.ts";
 export { playerQuestStatusLabel };
 
 export const SETUP_STAGES = ["guided", "edit", "review"] as const;

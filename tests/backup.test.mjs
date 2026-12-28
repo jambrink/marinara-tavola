@@ -1209,7 +1209,7 @@ test(`format ${SAVE_VERSION} round-trips a closed thread with historical operati
   assert.equal(validated.value.turns[1].stateAfter.plan.threads.length, 0);
 });
 
-test("backup round-trips the automatic quest abandonment operation and GM-only left-behind notice", () => {
+test("backup round-trips the automatic quest abandonment operation and GM-only thread_closed notice", () => {
   const { openingTurn, actTurn } = buildFixture();
   const opening = structuredClone(openingTurn);
   const act = structuredClone(actTurn);
@@ -1230,8 +1230,10 @@ test("backup round-trips the automatic quest abandonment operation and GM-only l
     },
   ];
 
-  // The act closes the thread. Code automatically abandons the linked open
-  // quest, unlinks it, and emits the GM-only thread_left_behind notice.
+  // The act closes the thread. The reducer unlinks the linked quest with a
+  // thread_closed origin operation and notice, then automatically abandons
+  // the still-open quest with a status operation and a second thread_closed
+  // notice. Both notices are GM-only internal codes.
   act.stateAfter.counters.quest = 1;
   act.stateAfter.quests = [
     {
@@ -1260,17 +1262,24 @@ test("backup round-trips the automatic quest abandonment operation and GM-only l
     },
   );
   act.operations.threads.closed = ["thread:1"];
-  act.notices.push({
-    code: "thread_left_behind",
-    path: "plan.threads.thread:1",
-    message: "Left behind: Main thread.",
-  });
+  act.notices.push(
+    {
+      code: "thread_closed",
+      path: "quests.quest:1",
+      message: "A quest link to a closed thread was removed.",
+    },
+    {
+      code: "thread_closed",
+      path: "quests.quest:1",
+      message: "A quest linked to a closed thread was left unfinished.",
+    },
+  );
 
-  // Turn validation accepts the automatic abandonment operation and notice.
+  // Turn validation accepts the automatic abandonment operation and notices.
   const turnValidated = validateTurnDocument(act, { parentSnapshot: opening.stateAfter });
   assert.equal(turnValidated.ok, true, JSON.stringify(turnValidated.errors));
 
-  // Backup round-trip preserves the abandonment operations and the notice.
+  // Backup round-trip preserves the abandonment operations and the notices.
   const envelope = backupFor([opening, act]);
   const validated = validateBackupEnvelope(envelope, { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated));
@@ -1286,11 +1295,15 @@ test("backup round-trips the automatic quest abandonment operation and GM-only l
     (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
   );
   assert.equal(abandonOps.length, 1);
+  const threadClosedNotices = roundTripped.notices.filter(
+    (notice) => notice.code === "thread_closed" && notice.path === "quests.quest:1",
+  );
+  assert.equal(threadClosedNotices.length, 2);
   assert.ok(
-    roundTripped.notices.some(
-      (notice) => notice.code === "thread_left_behind" && notice.message === "Left behind: Main thread.",
+    threadClosedNotices.some(
+      (notice) => notice.message === "A quest linked to a closed thread was left unfinished.",
     ),
-    "thread_left_behind notice survives the backup round-trip",
+    "thread_closed abandonment notice survives the backup round-trip",
   );
 });
 
