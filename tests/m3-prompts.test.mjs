@@ -5772,8 +5772,8 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
 
 test("beta.13 conclusion prompt texts have exact thread and fallback pins (design section 8 tests 8-11)", () => {
   const conclusion =
-    "At the vault door, the shade offers wealth for opening the seal and Odessa offers to destroy it; the player can open, break, or leave with it.";
-  const turn = "The seal warms whenever the vault bell rings below the square.";
+    "At the stone door, the stranger offers wealth for opening the seal and Tavia offers to destroy it; the player can open, break, or leave with it.";
+  const turn = "The seal warms whenever the tower bell rings below the square.";
   const cast = [{ name: "Mara", reason: "Wants the seal destroyed" }];
   const people = "People: Mara — Wants the seal destroyed. ";
 

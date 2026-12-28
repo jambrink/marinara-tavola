@@ -2489,7 +2489,7 @@ test("threadLeftBehindMessage cuts at a word boundary with an ellipsis, never mi
   // A long outcome cuts at a word boundary within the 300-code-point notice cap,
   // ending with an ellipsis instead of a dangling mid-word fragment.
   const longOutcome =
-    "With the auction exposed as Sera's bait, Cassian's masked bounty loses its value as a threat and his rivalry becomes a separate game Lily can contest on the open water near the cochandlery docks during the festival night while the drums play on and the harbor watch walks its rounds along the crowded waterfront promoting contracts and signatures from being entered into the ledger before the ninth drum sounds across the whole of the old harbor district near the tide gates.";
+    "With the auction exposed as Nessa's bait, Tomas's masked bounty loses its value as a threat and his rivalry becomes a separate game Lily can contest on the open water near the cochandlery docks during the festival night while the drums play on and the harbor watch walks its rounds along the crowded waterfront promoting contracts and signatures from being entered into the ledger before the ninth drum sounds across the whole of the old harbor district near the tide gates.";
   const message = threadLeftBehindMessage("The Masked Rival", longOutcome);
   assert.ok(message.length <= 300, `message fits the notice cap: ${message.length}`);
   assert.ok(message.endsWith("…"), `message ends with ellipsis: ${message}`);
