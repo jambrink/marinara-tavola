@@ -2010,7 +2010,7 @@ test("backup routes round-trip startsFinale closes and world_resolves player-cho
   const exported = await built.source.invoke("GET", `/campaigns/${built.campaignId}/backup`);
   assert.equal(exported.status, 200, JSON.stringify(exported.body));
   const envelope = exported.body;
-  assert.equal(envelope.formatVersion, 15, "backup format stays 15 on this branch");
+  assert.equal(envelope.formatVersion, SAVE_VERSION);
   const pureCheck = validateBackupEnvelope(structuredClone(envelope), { sha256 });
   assert.equal(pureCheck.ok, true, JSON.stringify(pureCheck.errors));
 
