@@ -491,6 +491,10 @@ export function reduceSnapshotResponse(
     ...entry,
     involvedIds: [...entry.involvedIds],
   }));
+  // Quests linked to a thread that code closes. Their status change to
+  // "abandoned" is deferred until after Records operations apply, so an
+  // explicit terminal status from Records on the same Turn wins.
+  const threadCloseAbandonments: string[] = [];
   const pressures: WorldPressure[] = parent.pressures.map(clonePressure);
   const facts: WorldFact[] = parent.facts.map((entry) => ({ ...entry }));
   const parentFactIds = new Set(parent.facts.map((entry) => entry.id));
@@ -574,6 +578,9 @@ export function reduceSnapshotResponse(
   const unlinkQuestsFromThread = (threadId: string, message: string) => {
     for (const quest of quests) {
       if (quest.threadId !== threadId) continue;
+      if (isOpenQuestStatus(quest.status)) {
+        threadCloseAbandonments.push(quest.id);
+      }
       delete quest.threadId;
       operations.quests.push({
         op: "update",
@@ -1954,6 +1961,27 @@ export function reduceSnapshotResponse(
       const record = quests.find((entry) => entry.id === direction.recordId);
       if (record) record.dueShownStoryPoint = storyPoint;
     }
+  }
+
+  // Apply automatic quest abandonment for thread closes. Records operations
+  // have already applied, so an explicit terminal status from Records on the
+  // same Turn wins and is never overwritten here.
+  for (const questId of threadCloseAbandonments) {
+    const quest = quests.find((entry) => entry.id === questId);
+    if (!quest || !isOpenQuestStatus(quest.status)) continue;
+    quest.status = "abandoned";
+    operations.quests.push({
+      op: "update",
+      id: quest.id,
+      changes: { status: "abandoned" },
+    });
+    notices.push(
+      makeNotice(
+        NOTICE_CODES.threadClosed,
+        `quests.${quest.id}`,
+        "A quest linked to a closed thread was left unfinished.",
+      ),
+    );
   }
 
   if (options.kind === "opening" && scene.location.trim().length === 0) {

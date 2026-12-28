@@ -265,6 +265,7 @@ import {
   formatPromptCuts,
   formatPromptTokenBudget,
   groupQuestsByStatus,
+  playerQuestStatusLabel,
   initialSetupScratch,
   isSetupJobActive,
   isSetupJobTerminal,
@@ -4493,6 +4494,37 @@ test("offered quests group under Leads and active quests stay under Quests", () 
     ["quest:1", "quest:3"],
   );
   assert.deepEqual(groupQuestsByStatus(null), { leads: [], quests: [] });
+});
+
+test("playerQuestStatusLabel never shows Abandoned for automatically closed quests", () => {
+  assert.equal(playerQuestStatusLabel("offered"), "Offered");
+  assert.equal(playerQuestStatusLabel("active"), "Active");
+  assert.equal(playerQuestStatusLabel("resolved"), "Resolved");
+  assert.equal(playerQuestStatusLabel("failed"), "Failed");
+  assert.equal(playerQuestStatusLabel("abandoned"), "Left unfinished");
+  assert.equal(playerQuestStatusLabel("unknown-status"), "unknown-status");
+});
+
+test("Records recovery control sits in the Ideas panel with a confirmation step", () => {
+  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
+  const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
+  // The recovery control renders inside the Ideas panel only when Records
+  // failed on the head turn and a retry callback is available.
+  assert.ok(readerSource.includes('data-testid="records-recovery"'));
+  assert.ok(readerSource.includes('data-testid="records-recovery-open"'));
+  assert.ok(readerSource.includes('data-testid="records-recovery-confirm"'));
+  assert.ok(readerSource.includes('data-testid="records-recovery-confirm-button"'));
+  assert.ok(readerSource.includes('data-testid="records-recovery-cancel"'));
+  // The confirmation tells the player that a new Turn version is created.
+  assert.ok(readerSource.includes("creates a new version of"));
+  // The button is disabled while the composer is locked or the live action is not ready.
+  assert.ok(
+    readerSource.includes("disabled={composerLocked || !liveActionReady}"),
+    "recovery button respects composer locking",
+  );
+  // The retry callback is wired to the existing regeneration flow in play.tsx.
+  assert.ok(playSource.includes("onRetryRecords="));
+  assert.ok(playSource.includes("startRegenerateRequest"));
 });
 
 test("raw model output setting stays pending on its own and builds a boolean patch", () => {

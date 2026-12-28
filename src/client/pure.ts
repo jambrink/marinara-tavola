@@ -5394,6 +5394,27 @@ export function groupQuestsByStatus<T extends { status: string }>(
   return { leads, quests: rest };
 }
 
+// One shared player-facing label for quest statuses. A quest closed
+// automatically when its thread closed reads as "Left unfinished" so the
+// wording never suggests the player gave up. GM and raw views may show the
+// stored status instead.
+export function playerQuestStatusLabel(status: string): string {
+  switch (status) {
+    case "offered":
+      return "Offered";
+    case "active":
+      return "Active";
+    case "resolved":
+      return "Resolved";
+    case "failed":
+      return "Failed";
+    case "abandoned":
+      return "Left unfinished";
+    default:
+      return status;
+  }
+}
+
 export const SETUP_STAGES = ["guided", "edit", "review"] as const;
 export type SetupStage = (typeof SETUP_STAGES)[number];
 
@@ -6913,13 +6934,6 @@ export interface WelcomeBackModel {
   recaps: { turnId: string; meta: string; recap: string }[];
 }
 
-const CP_QUEST_STATUS_LABEL: Record<string, string> = {
-  offered: "Offered",
-  active: "Active",
-  resolved: "Resolved",
-  closed: "Closed",
-};
-
 const CP_FACT_KIND_LABEL: Record<string, string> = {
   clue: "Learned",
   injury: "Hurt",
@@ -6969,7 +6983,7 @@ export function welcomeBackThreadLine(turn: WelcomeBackSourceTurn): { label: str
   }
   const firstQuest = turn.hereNow.quests[0];
   if (firstQuest) {
-    const statusLabel = CP_QUEST_STATUS_LABEL[firstQuest.status] ?? firstQuest.status;
+    const statusLabel = playerQuestStatusLabel(firstQuest.status);
     return { label: `Quest · ${statusLabel}`, text: firstQuest.title };
   }
   return null;

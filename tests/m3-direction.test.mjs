@@ -5897,7 +5897,7 @@ test("Story Plan copy applies counters, closures, left-behind notices, pressure 
   assert.equal(reduced.snapshot.counters.fact, 4);
   assert.deepEqual(reduced.operations.threads.closed, ["thread:2", "thread:3", "thread:4"]);
   assert.equal(reduced.snapshot.quests[0].threadId, undefined);
-  assert.equal(reduced.snapshot.quests[0].status, "active");
+  assert.equal(reduced.snapshot.quests[0].status, "abandoned");
   assert.ok(
     reduced.operations.quests.some(
       (entry) => entry.op === "update" && entry.id === "quest:1" && entry.changes.threadId === null,

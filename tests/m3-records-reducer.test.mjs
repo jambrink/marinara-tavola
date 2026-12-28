@@ -2108,6 +2108,152 @@ test("reducer transition table covers progress, closures, counters, Leads, pushe
   }
 });
 
+test("thread close abandons linked open quests, and an explicit Records terminal status wins", () => {
+  const replanClosingThread2 = (parent) =>
+    parseReplanResponse(
+      {
+        threads: [
+          {
+            id: "thread:1",
+            title: "Thread thread:1",
+            objective: "Objective thread:1",
+            lead: "Lead thread:1",
+          },
+          {
+            id: "thread:3",
+            title: "Thread thread:3",
+            objective: "Objective thread:3",
+            lead: "Lead thread:3",
+          },
+        ],
+      },
+      {
+        plan: parent.plan,
+        quests: parent.quests,
+        counters: parent.counters,
+        actCount: parent.plan.actCount + 1,
+        trigger: "no_thread",
+      },
+    );
+
+  // Basic rule: a Replan closes a side thread, and a linked active quest
+  // becomes abandoned with the link removed.
+  {
+    const parent = baseParent();
+    parent.quests = [
+      {
+        id: "quest:1",
+        title: "Open quest",
+        kind: "side",
+        status: "active",
+        objective: "Try.",
+        involvedIds: [],
+        threadId: "thread:2",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+      {
+        id: "quest:2",
+        title: "Offered quest",
+        kind: "side",
+        status: "offered",
+        objective: "Try.",
+        involvedIds: [],
+        threadId: "thread:2",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ];
+    const plan = replanClosingThread2(parent);
+    assert.equal(plan.ok, true, JSON.stringify(plan));
+    const result = reduceActRaw(parent, records(), {
+      plan: { mode: "replan", application: plan.application },
+    });
+    const quest1 = result.reduced.snapshot.quests.find((q) => q.id === "quest:1");
+    const quest2 = result.reduced.snapshot.quests.find((q) => q.id === "quest:2");
+    assert.equal(quest1.status, "abandoned");
+    assert.equal(quest1.threadId, undefined);
+    assert.equal(quest2.status, "abandoned");
+    assert.equal(quest2.threadId, undefined);
+    // Both the unlink and the abandonment are recorded as operations.
+    const unlinks = result.reduced.operations.quests.filter(
+      (entry) => entry.op === "update" && entry.origin === "thread_closed",
+    );
+    assert.equal(unlinks.length, 2);
+    const abandons = result.reduced.operations.quests.filter(
+      (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
+    );
+    assert.equal(abandons.length, 2);
+  }
+
+  // Precedence: Records sets an explicit terminal status on the same Turn.
+  // That status wins and is never overwritten by the automatic closure.
+  {
+    const parent = baseParent();
+    parent.quests = [
+      {
+        id: "quest:1",
+        title: "Open quest",
+        kind: "side",
+        status: "active",
+        objective: "Try.",
+        involvedIds: [],
+        threadId: "thread:2",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ];
+    const plan = replanClosingThread2(parent);
+    assert.equal(plan.ok, true, JSON.stringify(plan));
+    const result = reduceActRaw(
+      parent,
+      records({
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      }),
+      { plan: { mode: "replan", application: plan.application } },
+    );
+    const quest = result.reduced.snapshot.quests.find((q) => q.id === "quest:1");
+    assert.equal(quest.status, "resolved");
+    assert.equal(quest.threadId, undefined);
+    // No abandonment operation is emitted because Records set a terminal status.
+    const abandon = result.reduced.operations.quests.find(
+      (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
+    );
+    assert.equal(abandon, undefined);
+  }
+
+  // A quest already in a terminal status before the close keeps its status
+  // and is not abandoned.
+  {
+    const parent = baseParent();
+    parent.quests = [
+      {
+        id: "quest:1",
+        title: "Done quest",
+        kind: "side",
+        status: "resolved",
+        objective: "Done.",
+        involvedIds: [],
+        threadId: "thread:2",
+        due: null,
+        dueShownStoryPoint: null,
+      },
+    ];
+    const plan = replanClosingThread2(parent);
+    assert.equal(plan.ok, true, JSON.stringify(plan));
+    const result = reduceActRaw(parent, records(), {
+      plan: { mode: "replan", application: plan.application },
+    });
+    const quest = result.reduced.snapshot.quests.find((q) => q.id === "quest:1");
+    assert.equal(quest.status, "resolved");
+    assert.equal(quest.threadId, undefined);
+    const abandon = result.reduced.operations.quests.find(
+      (entry) => entry.op === "update" && entry.changes?.status === "abandoned",
+    );
+    assert.equal(abandon, undefined);
+  }
+});
+
 test("Roll and Back off keep actCount while accepted progress resets idle and uses parent act count", () => {
   const parent = baseParent();
   parent.plan.idleActs = 2;

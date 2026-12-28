@@ -40,6 +40,7 @@ import {
   parseCorrectionDrafts,
   plansForHead,
   playerPresentLabel,
+  playerQuestStatusLabel,
   playerTraitsLine,
   pressureCorrectionBaseValues,
   pressureDisplayName,
@@ -779,7 +780,7 @@ export function CampaignView({
                     <span className="tavola-label">Kind:</span> {quest.kind}
                   </p>
                   <p>
-                    <span className="tavola-label">Status:</span> {quest.status}
+                    <span className="tavola-label">Status:</span> {playerQuestStatusLabel(quest.status)}
                   </p>
                   <p>
                     <span className="tavola-label">Objective:</span> {quest.objective}

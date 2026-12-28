@@ -24,6 +24,7 @@ import {
 import type { ReaderTurnView } from "../reader/types.ts";
 import type { LineSummaryView } from "../api.ts";
 import { otherLineChapterCaption } from "../reader/lines.ts";
+import { playerQuestStatusLabel } from "../pure.ts";
 import { SpeakerPortrait } from "../art/portrait.tsx";
 import { SceneArtFeature } from "../art/scene-art.tsx";
 import type { ArtPlaceView, ArtPortraitView } from "../../core/art.ts";
@@ -40,13 +41,6 @@ export interface PortraitLightboxRequest {
 }
 
 type PersonRow = ReaderTurnView["hereNow"]["people"][number];
-
-const QUEST_STATUS_LABEL: Record<string, string> = {
-  offered: "Offered",
-  active: "Active",
-  resolved: "Resolved",
-  closed: "Closed",
-};
 
 function TextList({ items, empty }: { items: readonly string[]; empty: string }) {
   if (items.length === 0) return <p className="drawer-meta">{empty}</p>;
@@ -251,7 +245,7 @@ export function HereNowDrawerBody({
 
       {turn.hereNow.quests.map((quest) => (
         <div key={quest.id} className="quest-drawer-block">
-          <h3>Quest · {QUEST_STATUS_LABEL[quest.status] ?? quest.status}</h3>
+          <h3>Quest · {playerQuestStatusLabel(quest.status)}</h3>
           <p className="person-summary">
             <strong>{quest.title}.</strong> {quest.objective}
           </p>
