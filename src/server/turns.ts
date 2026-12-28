@@ -138,6 +138,7 @@ import {
   storyPlanPruneSnapshot,
 } from "../core/budget.ts";
 import { PLAYER_REF, PROBE_LIMITS, TURN_ACT_ACTION_KINDS, type TurnActActionKind } from "../core/limits.ts";
+import { truncateModelText } from "../core/text.ts";
 import {
   PROGRESS_SCHEMA_VERSION,
   cloneProgressLines,
@@ -4298,6 +4299,38 @@ export class TurnPipeline {
     }
   }
 
+  // Fallback Ideas when Records fails. The player still gets actionable
+  // suggestions derived from the reduced snapshot so a Records failure never
+  // leaves the composer without Ideas. These are generic on purpose: they do
+  // not pretend Records succeeded and never reference unrecorded state.
+  private fallbackSuggestions(snapshot: WorldSnapshot): { kind: "say" | "do"; text: string }[] {
+    const suggestions: { kind: "say" | "do"; text: string }[] = [];
+    const presentNpc = snapshot.npcs.find(
+      (npc) =>
+        npc.id !== PLAYER_REF &&
+        snapshot.scene.presentIds.includes(npc.id) &&
+        npc.knownToPlayer &&
+        npc.status === "active",
+    );
+    if (presentNpc !== undefined) {
+      suggestions.push({
+        kind: "say",
+        text: truncateModelText(
+          `I ask ${presentNpc.name} what they make of this.`,
+          PROBE_LIMITS.suggestionTextMax,
+        ),
+      });
+    }
+    suggestions.push({
+      kind: "do",
+      text: truncateModelText(
+        "I take a moment to look around and take stock.",
+        PROBE_LIMITS.suggestionTextMax,
+      ),
+    });
+    return suggestions;
+  }
+
   private recordsFailure(
     ctx: ModelJobContext,
     context: {
@@ -4348,7 +4381,7 @@ export class TurnPipeline {
           : undefined;
     const response: ProbeResponse = {
       recap: recapFromProse(context.prose),
-      suggestions: [],
+      suggestions: reduced.snapshot.pendingCheck !== null ? [] : this.fallbackSuggestions(reduced.snapshot),
       usedComplication: false,
       changes,
       ...(responseCheck !== undefined ? { check: cloneCheckOffer(responseCheck) } : {}),

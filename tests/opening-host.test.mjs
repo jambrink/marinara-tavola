@@ -149,7 +149,7 @@ test("Records failure commits the exact prose through an empty reduction and rep
     const turn = host.documents.peek(opened.turnId).data;
     assert.equal(turn.response.prose, "Rain falls on the river city.", scenario.name);
     assert.equal(turn.response.recap, "Rain falls on the river city.", scenario.name);
-    assert.deepEqual(turn.response.suggestions, [], scenario.name);
+    assert.ok(turn.response.suggestions.length > 0, `${scenario.name}: fallback Ideas`);
     assert.equal(turn.records.status, "failed", scenario.name);
     assert.equal(turn.records.failureCode, scenario.expectedCode, scenario.name);
     if (scenario.expectedModel) {

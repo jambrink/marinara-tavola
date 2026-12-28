@@ -537,7 +537,7 @@ test("a Roll Records failure still reveals the result and applies a linked Miss"
   const roll = host.documents.peek(rollTurn.turnId).data;
   assert.equal(roll.response.prose, "The miss lands.");
   assert.equal(roll.response.recap, "The miss lands.");
-  assert.deepEqual(roll.response.suggestions, []);
+  assert.ok(roll.response.suggestions.length > 0, "Roll Records failure provides fallback Ideas");
   assert.equal(roll.records.status, "failed");
   assert.deepEqual(roll.roll.dice, pending.result.dice);
   assert.equal(roll.roll.total, pending.result.total);
@@ -632,7 +632,7 @@ test("Records failure during regeneration keeps copied move, Roll or Back off fa
     assert.equal(regenTurn.request.regenerateTargetRequestId, target.requestId, targetKind);
     assert.equal(regenTurn.response.prose, `Regenerated ${targetKind} prose.`, targetKind);
     assert.equal(regenTurn.response.recap, `Regenerated ${targetKind} prose.`, targetKind);
-    assert.deepEqual(regenTurn.response.suggestions, [], targetKind);
+    assert.ok(regenTurn.response.suggestions.length > 0, `${targetKind}: fallback Ideas`);
     assert.equal(regenTurn.records.status, "failed", targetKind);
     assert.deepEqual(regenTurn.move, targetTurn.move, targetKind);
     assert.equal(regenTurn.stateAfter.rngKey, targetTurn.stateAfter.rngKey, targetKind);
@@ -931,7 +931,7 @@ test("a Records reducer failure takes the prose fallback with the parent records
   const turn = host.documents.peek(actTurn.turnId).data;
   assert.equal(turn.response.prose, "The record overflows. Extra.");
   assert.equal(turn.response.recap, "The record overflows.");
-  assert.deepEqual(turn.response.suggestions, []);
+  assert.ok(turn.response.suggestions.length > 0, "Records failure provides fallback Ideas");
   assert.equal(turn.records.status, "failed");
   assert.equal(turn.records.failureCode, "snapshot_over_budget");
   assert.notEqual(turn.records.model, null);
@@ -2174,7 +2174,7 @@ test("an instant easy act rolls once, shows the job roll before the Narrator cal
   assert.equal(recordsPrompt.includes("Roll: "), false);
 });
 
-test("an instant act Records failure keeps roll and response.check with no Ideas", async (t) => {
+test("an instant act Records failure keeps roll and response.check with fallback Ideas", async (t) => {
   const { chat } = queueChat({
     decision: [decisionCheckReply({ tier: "routine", stake: "Lift the purse", onMiss: "M" })],
     narrator: [proseReply("Rain falls."), proseReply("You lift the purse.")],
@@ -2200,7 +2200,8 @@ test("an instant act Records failure keeps roll and response.check with no Ideas
   assert.ok(turn.response.check);
   assert.equal(turn.response.check.stake, "Lift the purse");
   assert.equal(turn.response.check.backOff, "allowed");
-  assert.deepEqual(turn.response.suggestions, []);
+  assert.ok(turn.response.suggestions.length > 0, "Records failure still provides fallback Ideas");
+  assert.ok(turn.response.suggestions.every((s) => s.kind === "say" || s.kind === "do"));
   assert.equal(turn.checkDecision.status, "check");
   assert.ok(turn.notices.some((notice) => notice.code === "records_failed"));
 });

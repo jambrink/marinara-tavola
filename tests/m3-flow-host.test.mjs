@@ -1954,7 +1954,7 @@ test("Records failure preserves exact prose while a code-owned push still commit
   assert.equal(turn.response.prose, "The ferryman looks up.");
   assert.equal(turn.records.status, "failed");
   assert.equal(turn.records.failureCode, "format_invalid");
-  assert.deepEqual(turn.response.suggestions, []);
+  assert.ok(turn.response.suggestions.length > 0, "Records failure provides fallback Ideas");
   assert.deepEqual(turn.push, { threadId: "thread:1" });
   assert.equal(turn.stateAfter.plan.threads[0].pushes, 1);
   assert.equal(turn.stateAfter.plan.threads[0].inPlay, true);
