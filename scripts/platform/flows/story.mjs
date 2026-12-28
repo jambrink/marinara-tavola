@@ -1866,9 +1866,7 @@ export async function runStoryStep(ctx) {
     "second check shows the back off cost",
   );
   assert.equal(
-    await element
-      .locator('[data-testid="check-tier"], [data-testid="check-bands"]')
-      .count(),
+    await element.locator('[data-testid="check-tier"], [data-testid="check-bands"]').count(),
     0,
     "second check has no duplicated tier/percent rows",
   );
@@ -2076,9 +2074,7 @@ export async function runStoryStep(ctx) {
     "forced check hint",
   );
   assert.equal(
-    await element
-      .locator('[data-testid="check-tier"], [data-testid="check-bands"]')
-      .count(),
+    await element.locator('[data-testid="check-tier"], [data-testid="check-bands"]').count(),
     0,
     "forced check has no duplicated tier/percent rows",
   );

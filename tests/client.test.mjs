@@ -1757,7 +1757,7 @@ test("Play and History share Say hiding while GM data and paused check card keep
     request: { kind: "act", action: { kind: "say", text: originalSay } },
     response: { ...baseDoc.response, prose: coveringProse },
   };
-  assert.equal(SAVE_VERSION, 15);
+  assert.equal(SAVE_VERSION, 16);
 
   // TurnView carries existing action and prose fields; no new Turn field appears.
   const view = turnView(doc);
