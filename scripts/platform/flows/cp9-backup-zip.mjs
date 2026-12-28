@@ -24,6 +24,48 @@ const ASSET_ID = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9";
 const PNG_WIDTH = 320;
 const PNG_HEIGHT = 180;
 
+// WCAG relative luminance and contrast ratio helpers for forced-colors
+// readable-label proofs. Parse "rgb(r, g, b)" computed color strings.
+function parseRgb(colorStr) {
+  const match = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/u.exec(colorStr);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function relativeLuminance([r, g, b]) {
+  const toLinear = (c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function contrastRatio(foreground, background) {
+  const fg = parseRgb(foreground);
+  const bg = parseRgb(background);
+  if (!fg || !bg) return null;
+  const l1 = relativeLuminance(fg);
+  const l2 = relativeLuminance(bg);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+// Reads the effective (computed) foreground and background colors of an
+// element inside the shadow root and returns their WCAG contrast ratio.
+async function effectiveContrast(element, locator, label) {
+  const colors = await locator.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return { color: style.color, backgroundColor: style.backgroundColor };
+  });
+  const ratio = contrastRatio(colors.color, colors.backgroundColor);
+  assert.ok(
+    ratio !== null && ratio >= 3.0,
+    `${label} has readable contrast in forced colors: fg=${colors.color} bg=${colors.backgroundColor} ratio=${ratio?.toFixed(2)}`,
+  );
+  return { ...colors, ratio: ratio?.toFixed(2) };
+}
+
 export async function runCp9BackupZipProof(ctx, { page, ui, element, source, provider }) {
   const campaignId = source.campaignId;
   const results = {};
@@ -396,9 +438,32 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     storyBounds.left >= -1 && storyBounds.right <= storyBounds.viewportWidth + 1,
     `forced-colors story stays within the viewport: ${JSON.stringify(storyBounds)}`,
   );
+
+  // Readable primary/selected labels: effective color contrast, not just visibility.
+  const sendButton = element.locator('[data-testid="composer-send"]');
+  const sendContrast = await effectiveContrast(element, sendButton, "forced-colors Send button");
+  const selectedTab = element.locator('button.camp-tab[aria-pressed="true"]').first();
+  const selectedTabContrast = await effectiveContrast(
+    element,
+    selectedTab,
+    "forced-colors selected Play tab",
+  );
+  // Element-specific rendered label captures for visual re-check.
+  await ui.capture("cp10-forced-colors-send.png", '[data-testid="composer-send"]', {
+    block: "center",
+    mustBeVisible: ['[data-testid="composer-send"]'],
+  });
+  await ui.capture("cp10-forced-colors-selected-tab.png", 'button.camp-tab[aria-pressed="true"]', {
+    block: "center",
+    mustBeVisible: ['button.camp-tab[aria-pressed="true"]'],
+  });
   await ui.capture("cp10-forced-colors-play.png", '[data-testid="story"]', {
     block: "center",
-    mustBeVisible: ['[data-testid="story"]', '[data-testid="composer-text"]'],
+    mustBeVisible: [
+      '[data-testid="story"]',
+      '[data-testid="composer-text"]',
+      '[data-testid="composer-send"]',
+    ],
   });
 
   // One modal: Look drawer opens, focus stays visible inside, Escape closes.
@@ -427,6 +492,30 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     );
   });
   assert.ok(drawerFocusVisible, "forced-colors drawer control shows a visible focus indicator");
+
+  // Seg pressed-vs-unpressed distinction: the pressed segment button must have
+  // a surviving visual marker (outline) that the unpressed one lacks.
+  const segDistinction = await element.evaluate((host) => {
+    const root = host.shadowRoot;
+    const pressed = root?.querySelector('.seg button[aria-pressed="true"]');
+    const unpressed = root?.querySelector('.seg button[aria-pressed="false"]');
+    if (!pressed || !unpressed) return { found: false };
+    const pressedStyle = getComputedStyle(pressed);
+    const unpressedStyle = getComputedStyle(unpressed);
+    const pressedOutline = `${pressedStyle.outlineStyle} ${pressedStyle.outlineWidth} ${pressedStyle.outlineColor}`;
+    const unpressedOutline = `${unpressedStyle.outlineStyle} ${unpressedStyle.outlineWidth} ${unpressedStyle.outlineColor}`;
+    return {
+      found: true,
+      pressedOutline,
+      unpressedOutline,
+      distinct: pressedOutline !== unpressedOutline,
+    };
+  });
+  assert.ok(segDistinction.found, "forced-colors Look drawer has a seg button group");
+  assert.ok(
+    segDistinction.distinct,
+    `forced-colors seg pressed vs unpressed are visually distinct: pressed=${segDistinction.pressedOutline} unpressed=${segDistinction.unpressedOutline}`,
+  );
   await ui.capture("cp10-forced-colors-drawer.png", '[data-testid="play-drawer"]', {
     block: "center",
     mustBeVisible: ['[data-testid="play-drawer"]'],
@@ -452,6 +541,15 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   assert.ok(await exportButton.isEnabled(), "forced-colors export button is enabled");
   const exportZipButton = element.locator('[data-testid="export-backup-zip"]');
   assert.ok(await exportZipButton.isEnabled(), "forced-colors ZIP export button is enabled");
+
+  // Save button (tavola-primary) readable contrast in forced colors.
+  const saveButton = element.locator("button.tavola-primary").first();
+  await saveButton.waitFor({ state: "visible", timeout: 10_000 });
+  const saveContrast = await effectiveContrast(element, saveButton, "forced-colors Save button");
+  await ui.capture("cp10-forced-colors-save.png", "button.tavola-primary", {
+    block: "center",
+    mustBeVisible: ["button.tavola-primary"],
+  });
   await ui.capture("cp10-forced-colors-backup.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
     block: "center",
     mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
@@ -466,12 +564,18 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     playVisible: true,
     storyWithinViewport: true,
     composerFocusVisible,
+    sendContrast,
+    selectedTabContrast,
     drawerVisible: true,
     drawerWithinViewport: true,
     drawerFocusVisible,
+    segPressedDistinct: segDistinction.distinct,
+    segPressedOutline: segDistinction.pressedOutline,
+    segUnpressedOutline: segDistinction.unpressedOutline,
     backupVisible: true,
     backupWithinViewport: true,
     exportButtonsEnabled: true,
+    saveContrast,
     noPageErrors: true,
   };
 

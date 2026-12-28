@@ -1160,7 +1160,11 @@ export const PLAY_STYLES = `
       border-color: ButtonText;
     }
     .play-ui .btn.primary, .play-ui button.camp-tab[aria-pressed="true"] {
-      background: Highlight; color: HighlightText; border-color: Highlight;
+      forced-color-adjust: none;
+      background: var(--amber); color: var(--on-amber); border-color: var(--amber);
+    }
+    .play-ui .seg button[aria-pressed="true"] {
+      outline: 2px solid Highlight; outline-offset: -2px;
     }
     .play-ui .q, .play-ui .say-text, .play-ui .roll-result-title, .play-ui .check-title { color: CanvasText; }
     .play-ui .q { text-decoration: underline; text-underline-offset: 2px; }

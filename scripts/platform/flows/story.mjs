@@ -1417,7 +1417,14 @@ export async function runStoryStep(ctx) {
   assertIso(failGm.gm.timing?.requestedAt, "Records failure requestedAt");
   assertIso(failGm.gm.timing?.proseReadyAt, "Records failure proseReadyAt");
   const callsBeforeCorrectLink = provider.totalCalls();
-  await element.locator('[data-testid="records-failed-correct"]').click();
+  const correctLink = element.locator('[data-testid="records-failed-correct"]');
+  await correctLink.focus();
+  assert.equal(
+    await correctLink.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Records failure Correct link received keyboard focus",
+  );
+  await page.keyboard.press("Enter");
   await element.locator('[data-testid="campaign-people"]').waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(provider.totalCalls(), callsBeforeCorrectLink, "Records failure Correct link made no call");
   await element.locator('[data-testid="tab-play"]').click();
@@ -1912,7 +1919,13 @@ export async function runStoryStep(ctx) {
       /^\/api\/tavola\/campaigns\/[^/]+\/back-off$/u.test(new URL(candidate.url()).pathname),
     { timeout: 30_000 },
   );
-  await backOffButton.click();
+  await backOffButton.focus();
+  assert.equal(
+    await backOffButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Back off control received keyboard focus",
+  );
+  await page.keyboard.press("Enter");
   const backOffResponse = await backOffResponsePromise;
   const backOffResponseBody = await backOffResponse.json();
   const backOffRequest = backOffResponse.request().postDataJSON();
@@ -2285,7 +2298,14 @@ export async function runStoryStep(ctx) {
       /^\/api\/tavola\/campaigns\/[^/]+\/roll$/u.test(new URL(candidate.url()).pathname),
     { timeout: 30_000 },
   );
-  await element.locator('[data-testid="check-roll"]').click();
+  const forcedRollButton = element.locator('[data-testid="check-roll"]');
+  await forcedRollButton.focus();
+  assert.equal(
+    await forcedRollButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "forced Roll control received keyboard focus",
+  );
+  await page.keyboard.press("Enter");
   const forcedRollResponse = await forcedRollResponsePromise;
   const forcedRollResponseBody = await forcedRollResponse.json();
   const forcedRollRequest = forcedRollResponse.request().postDataJSON();

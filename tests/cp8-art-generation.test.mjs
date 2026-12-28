@@ -713,7 +713,13 @@ test("same-origin measurement caches by asset ID and canvas failure stays neutra
 
 test("platform act helper waits for an enabled composer before replacing a retained draft", async () => {
   const action = { kind: "say", text: "Next explicit action" };
-  const state = { text: "Unsubmitted opening idea", disabledReads: 0, fills: [], checkedKinds: [] };
+  const state = {
+    text: "Unsubmitted opening idea",
+    disabledReads: 0,
+    fills: [],
+    focused: [],
+    keyPresses: [],
+  };
   const composerText = {
     waitFor: async () => undefined,
     inputValue: async () => state.text,
@@ -732,13 +738,20 @@ test("platform act helper waits for an enabled composer before replacing a retai
       if (selector === '[data-testid="composer-text"]') return composerText;
       if (selector === `[data-testid="composer-kind-${action.kind}"]`) {
         return {
-          check: async () => {
-            state.checkedKinds.push(action.kind);
+          waitFor: async () => undefined,
+          focus: async () => {
+            state.focused.push(selector);
           },
         };
       }
       if (selector === '[data-testid="composer-send"]') {
-        return { waitFor: async () => undefined, click: async () => undefined };
+        return {
+          waitFor: async () => undefined,
+          isDisabled: async () => false,
+          focus: async () => {
+            state.focused.push(selector);
+          },
+        };
       }
       throw new Error(`Unexpected selector: ${selector}`);
     },
@@ -753,12 +766,22 @@ test("platform act helper waits for an enabled composer before replacing a retai
     waitForResponse: async () => response,
     on: () => undefined,
     off: () => undefined,
+    keyboard: {
+      press: async (key) => {
+        state.keyPresses.push(key);
+      },
+    },
   };
 
   const result = await sendActViaUi(page, action);
   assert.equal(result.status, 202);
   assert.ok(state.disabledReads >= 2, "helper waits for the composer to become enabled");
-  assert.deepEqual(state.checkedKinds, [action.kind]);
+  assert.deepEqual(
+    state.focused,
+    [`[data-testid="composer-kind-${action.kind}"]`, '[data-testid="composer-send"]'],
+    "helper focuses the kind radio and Send control for keyboard activation",
+  );
+  assert.deepEqual(state.keyPresses, ["Space", "Enter"], "helper uses Space for kind and Enter for Send");
   assert.deepEqual(state.fills, [action.text], "explicit fill replaces the retained draft");
 });
 

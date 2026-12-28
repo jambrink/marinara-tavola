@@ -779,9 +779,11 @@ export async function sendActViaUi(page, action) {
   const element = tavolaElement(page);
   // A live page resting on a chapter-end card shows a local "Turn the page" control
   // instead of the composer until the player turns the page. Turning it is local only.
+  // Keyboard activation: focus + Enter, matching a keyboard-only play loop.
   const turnPage = element.locator('[data-testid="turn-page-button"]');
   if ((await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false))) {
-    await turnPage.click();
+    await turnPage.focus();
+    await page.keyboard.press("Enter");
   }
   const composerText = element.locator('[data-testid="composer-text"]');
   await composerText.waitFor({ state: "visible", timeout: 15_000 });
@@ -795,10 +797,21 @@ export async function sendActViaUi(page, action) {
     }
     await delay(100);
   }
-  await element.locator(`[data-testid="composer-kind-${action.kind}"]`).check();
+  // Keyboard activation: focus the Say/Do radio and press Space to select it.
+  const kindRadio = element.locator(`[data-testid="composer-kind-${action.kind}"]`);
+  await kindRadio.waitFor({ state: "visible", timeout: 15_000 });
+  await kindRadio.focus();
+  await page.keyboard.press("Space");
   await element.locator('[data-testid="composer-text"]').fill(action.text);
   const send = element.locator('[data-testid="composer-send"]');
   await send.waitFor({ state: "visible", timeout: 15_000 });
+  const sendEnabledDeadline = Date.now() + 15_000;
+  while (await send.isDisabled()) {
+    if (Date.now() >= sendEnabledDeadline) {
+      throw new Error("The Send control did not become enabled before submitting the act.");
+    }
+    await delay(100);
+  }
   const responsePromise = page.waitForResponse(
     (candidate) => {
       const pathname = new URL(candidate.url()).pathname;
@@ -819,9 +832,11 @@ export async function sendActViaUi(page, action) {
   try {
     let response;
     try {
-      // Attach both waits at once. If the click is still pending when the
+      // Attach both waits at once. If the keypress is still pending when the
       // response wait fails, neither rejection escapes before diagnostics run.
-      [response] = await Promise.all([responsePromise, send.click()]);
+      // Keyboard activation: focus + Enter on the Send control.
+      await send.focus();
+      [response] = await Promise.all([responsePromise, page.keyboard.press("Enter")]);
     } catch (error) {
       const state = await composerState(page).catch(() => null);
       const reader = await element

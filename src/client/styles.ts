@@ -209,7 +209,10 @@ export const STYLES =
     .tavola button, .tavola input, .tavola textarea, .tavola select, .tavola-notice, .tavola-row, .tavola-radio, .tavola-card, .tavola-details {
       border: 1px solid ButtonText;
     }
-    .tavola button.tavola-primary { background: Highlight; color: HighlightText; border-color: Highlight; }
+    .tavola button.tavola-primary {
+      forced-color-adjust: none;
+      background: var(--primary, #1d4ed8); color: var(--primary-foreground, #ffffff); border-color: var(--primary, #1d4ed8);
+    }
     .tavola-tabs button[aria-pressed="true"] { border-color: Highlight; }
     .tavola-history-entry.tavola-history-selected { border-color: Highlight; }
     .tavola-history-select { border-color: ButtonText; }
