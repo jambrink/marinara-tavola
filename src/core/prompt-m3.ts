@@ -35,9 +35,9 @@ import {
 const THREAD_PERSONAL_STAKE_RULE =
   "- Every new or revised thread states the player character's personal stake in its objective, drawn from the setup (background, goals, ties): something the player character wants, owes, fears, or lost.";
 const THREAD_SECRET_SHAPE_RULE =
-  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.";
+  "- Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion names a decisive situation, the incompatible wants in it, and what refusal or escape changes; at least two outcomes remain possible and none is fixed. It may name a place, but never requires the player character to travel there or be present for other people to act.";
 const THREAD_WORKED_EXAMPLE_RULE =
-  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark."';
+  '- Worked example: secret "The harbourmaster moved the harbor lamp to hide a second channel." turn "The lamp burns on the old reef, so the chart everyone trusts is false." conclusion "The harbourmaster offers to guide your boat through the second channel if you leave the reef light dark; if you refuse or sail away, he sends another crew and the false chart stays in use."';
 const THREAD_CAST_RULE =
   "- cast: 0-3 people per thread who drive its turn or conclusion, {name, reason, npcId?}: reason says where they are in this stretch of the story and why. Reuse a listed person before inventing one. The conclusion is a situation, not a place.";
 const PRESSURE_WORLD_FORCE_RULE =
@@ -60,7 +60,7 @@ export const PLAN_SYSTEM_TEXT = [
   "- threads has 1 to 3 ordered entries. The first thread is the main thread and the strongest. title is a short phrase; objective, lead, turn, and conclusion are one or two sentences each; contact is a name and role; secret is two or three sentences.",
   "- Titles and objectives are player-safe plain descriptions or names already in setup or pitch. Put new names only in the hidden lead and contact fields.",
   THREAD_PERSONAL_STAKE_RULE,
-  "- Each lead is a concrete person, place, notice, or object. Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion is a decisive situation with at least two outcomes the player chooses between, and it never fixes a winner.",
+  "- Each lead is a concrete person, place, notice, or object. Each secret is an answer, not another question. Each turn follows from that secret and changes what the thread means or what the player can do. Each conclusion names a decisive situation, the incompatible wants in it, and what refusal or escape changes; at least two outcomes remain possible and none is fixed. It may name a place, but never requires the player character to travel there or be present for other people to act.",
   THREAD_WORKED_EXAMPLE_RULE,
   "- pressures has zero or one entry. Its name is a short phrase; goal, sign, and consequence are one or two sentences; moves has four escalating one-sentence strings.",
   PRESSURE_WORLD_FORCE_RULE,

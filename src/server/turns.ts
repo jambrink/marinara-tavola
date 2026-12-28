@@ -112,6 +112,7 @@ import {
 import {
   buildChapterCardRecaps,
   cloneWorldPlan,
+  mainThreadOf,
   selectTurnDirection,
   type ChapterCard,
   type ChapterReplanCopy,
@@ -322,6 +323,7 @@ interface RecordsStepResult {
   operations: ValidatedChanges;
   move: TurnMove | null;
   chapterEnd: number | null;
+  chapterChoice: string | null;
   roll: TurnRoll | null;
 }
 
@@ -386,6 +388,7 @@ interface PromptHistory {
   missedChecks: { checkId: string; stake: string }[];
   recentPresentIds: string[];
   holdAfterWin: boolean;
+  arrivalHold: boolean;
 }
 
 interface NarratorStepResult {
@@ -408,6 +411,7 @@ interface ModelJobResult {
   push: TurnPush | null;
   direction: TurnDirection | null;
   chapterEnd: number | null;
+  chapterChoice: string | null;
   chapterReplanCopy: ChapterReplanCopy | null;
   openingTraits: CampaignTraits | null;
   timing: TurnTiming;
@@ -2597,6 +2601,7 @@ export class TurnPipeline {
           facts: ctx.parentSnapshot.facts,
           quests: ctx.parentSnapshot.quests,
           holdAfterWin: history.holdAfterWin,
+          arrivalHold: history.arrivalHold,
           rules,
         });
       const push: TurnPush | null =
@@ -2654,6 +2659,14 @@ export class TurnPipeline {
           break;
         }
       }
+      const promptMain = mainThreadOf(promptPlan);
+      const finaleStarting =
+        direction !== null &&
+        direction.kind === "main_beat" &&
+        direction.beat === "conclusion" &&
+        promptMain !== null &&
+        promptMain.id === direction.threadId &&
+        promptMain.stage === "turned";
       const recordsInput: RecordsPromptInput = {
         kind: "records",
         campaign: ctx.campaign,
@@ -2669,6 +2682,7 @@ export class TurnPipeline {
         plan: promptPlan,
         checkPending: isPausedCheckAct(ctx.kind, checkOfferForTurn),
         ...(rollInAct ? { rollInAct: true } : {}),
+        ...(finaleStarting ? { finaleStarting: true } : {}),
       };
       const existing = existingFromSnapshot(promptSnapshot);
       if (opening && openingRecordsPressureId !== null) {
@@ -2718,6 +2732,7 @@ export class TurnPipeline {
         chapterEnd: records.chapterEnd,
         chapterReplanCopy,
         openingTraits,
+        chapterChoice: records.chapterChoice,
         timing: {
           requestedAt: timing.requestedAt,
           startedAt: timing.startedAt,
@@ -3423,6 +3438,7 @@ export class TurnPipeline {
     result: {
       direction: TurnDirection | null;
       chapterEnd: number | null;
+      chapterChoice: string | null;
       recap: string;
     },
   ): Promise<ChapterCard | null> {
@@ -3473,7 +3489,7 @@ export class TurnPipeline {
       ),
     );
     const plan = ctx.parentSnapshot.plan;
-    const choice = plan.pendingChapterEnd !== null ? plan.closeHow : null;
+    const choice = result.chapterChoice ?? (plan.pendingChapterEnd !== null ? plan.closeHow : null);
     const storyChapter = result.chapterEnd - plan.storyStartChapter + 1;
     return {
       chapter: result.chapterEnd,
@@ -3812,6 +3828,7 @@ export class TurnPipeline {
     }
     storyChoices.sort((left, right) => left.chapter - right.chapter);
     let holdAfterWin = false;
+    let arrivalHold = false;
     const holdAncestor = skipAncestor(ctx.pathNodes, ctx.parentId);
     if (holdAncestor !== null && holdAncestor.kind !== "opening") {
       const holdTurn = await readTurnForHistory(holdAncestor.turnId);
@@ -3827,6 +3844,9 @@ export class TurnPipeline {
           holdTurn.operations.threads.closed.includes(closedMainId) &&
           holdTurn.direction?.kind !== "world_resolves";
         holdAfterWin = successRoll || questResolved || threadAdvanced || mainClosedByPlayer;
+        // Narrow arrival hold: only a roll win or resolved quest holds the
+        // arrival, and only until N+3. Thread progress never holds the arrival.
+        arrivalHold = successRoll || questResolved;
       }
     }
     // Opening-area scenery is derived from the active turn chain and plan state.
@@ -3887,6 +3907,7 @@ export class TurnPipeline {
       missedChecks,
       recentPresentIds,
       holdAfterWin,
+      arrivalHold,
     };
   }
 
@@ -4263,6 +4284,7 @@ export class TurnPipeline {
         operations: reduced.operations,
         move: reduced.move,
         chapterEnd: reduced.chapterEnd,
+        chapterChoice: reduced.chapterChoice,
         roll: reduced.roll,
       };
     } catch (error) {
@@ -4345,6 +4367,7 @@ export class TurnPipeline {
       operations: reduced.operations,
       move: reduced.move,
       chapterEnd: reduced.chapterEnd,
+      chapterChoice: reduced.chapterChoice,
       roll: reduced.roll,
     };
   }
@@ -4417,6 +4440,7 @@ export class TurnPipeline {
     const chapterCard = await this.buildChapterCard(ctx, {
       direction: result.direction,
       chapterEnd: result.chapterEnd,
+      chapterChoice: result.chapterChoice,
       recap: result.response.recap,
     });
     const turn: TurnDocument = {

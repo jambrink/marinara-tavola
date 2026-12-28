@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CHILD_SAFETY_RULE, OPENING_SCENERY_HEADER, outcomeDirection } from "../src/core/prompt.ts";
+import {
+  CHILD_SAFETY_RULE,
+  NARRATOR_AFTERMATH_SUFFIX,
+  NARRATOR_STORY_END_PREFIX,
+  OPENING_SCENERY_HEADER,
+  outcomeDirection,
+  RECORDS_FINALE_HOW_SENTENCE,
+} from "../src/core/prompt.ts";
 import { carryingLine, storyEnded } from "../src/core/world.ts";
 import { planOutputExhaustedNotice } from "../src/client/pure.ts";
 import { estimatePromptTokens, planOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
@@ -5510,4 +5517,762 @@ test("explicit Records main close still records recap choice on the chapter card
   const ended = await commitUntilChapterEnd(host, campaignId, closed, "req-explicit-after");
   assert.equal(ended.turn.chapterEnd, 1);
   assert.equal(ended.turn.chapterCard.choice, "You paid the ferryman's price in full.");
+});
+
+// ---------------------------------------------------------------------------
+// Beta.13 conclusion host flows (design section 8 tests 2a, 3a, and startsFinale)
+// ---------------------------------------------------------------------------
+
+test("beta.13 test 2a host: consecutive Records advanced on main still arrives at N+2 and resolves at arrival+12", async (t) => {
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      (messages) => {
+        const user = messages.map((message) => message.content).join("\n");
+        if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+        // Material thread progress on every act after the opening, including the approach and arrival.
+        return recordsReply({
+          recap: "The player presses forward and changes the main thread.",
+          advanced: ["thread:1"],
+        });
+      },
+    ],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence(), jobManagerOptions: { maxJobs: 256 } },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 11;
+    turn.stateAfter.plan.idleActs = 2;
+    turn.stateAfter.plan.threads[0].stage = "turned";
+    turn.stateAfter.plan.threads[0].stageAct = 1;
+    turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 0;
+  });
+
+  const approach = await commitAct(host, campaignId, "req-2a-approach", opening.requestId, {
+    kind: "do",
+    text: "Pursue the main thread.",
+  });
+  const approachTurn = host.documents.peek(approach.turnId).data;
+  assert.deepEqual(approachTurn.direction, {
+    kind: "main_beat",
+    threadId: "thread:1",
+    beat: "conclusion",
+  });
+  const N = approachTurn.stateAfter.plan.threads[0].conclusionDeliveredAct;
+  assert.equal(N, 12);
+  assert.equal(approachTurn.stateAfter.plan.actCount, N);
+  assert.equal(approachTurn.stateAfter.plan.threads[0].stage, "finale");
+  assert.equal(approachTurn.stateAfter.plan.closingDirectionAct, 0);
+
+  // N+1: free turn for arrival (arrival is not due at N+1); Records advances main again.
+  const n1 = await commitAct(host, campaignId, "req-2a-n1", approach.requestId, {
+    kind: "do",
+    text: "Press closer.",
+  });
+  const n1Turn = host.documents.peek(n1.turnId).data;
+  assert.equal(n1Turn.stateAfter.plan.actCount, N + 1);
+  assert.notEqual(n1Turn.direction?.kind, "closing", "N+1 has no arrival");
+  assert.deepEqual(n1Turn.operations.threads.advanced, ["thread:1"]);
+  assert.equal(n1Turn.stateAfter.plan.closingDirectionAct, 0);
+
+  // N+2: despite N+1's advanced setting holdAfterWin in turns.ts and N+2 advancing again, arrival fires.
+  const n2 = await commitAct(host, campaignId, "req-2a-n2", n1.requestId, {
+    kind: "do",
+    text: "Push further.",
+  });
+  const n2Turn = host.documents.peek(n2.turnId).data;
+  assert.deepEqual(n2Turn.direction, { kind: "closing", threadId: "thread:1" });
+  assert.deepEqual(n2Turn.operations.threads.advanced, ["thread:1"]);
+  const A = n2Turn.stateAfter.plan.closingDirectionAct;
+  assert.equal(A, N + 2);
+  assert.ok(A > 0, "closingDirectionAct is nonzero");
+  assert.equal(n2Turn.stateAfter.plan.actCount, A);
+  assert.equal(n2Turn.stateAfter.plan.finaleIdleActs, 0);
+
+  // Keep advancing main on every act: idle stays 0, so only the 12-act limit can resolve it.
+  let head = n2;
+  let resolvesTurn = null;
+  for (let index = 1; index <= 16; index += 1) {
+    const act = await commitAct(host, campaignId, `req-2a-after-${index}`, head.requestId, {
+      kind: "do",
+      text: `Keep struggling ${index}.`,
+    });
+    const turn = host.documents.peek(act.turnId).data;
+    head = act;
+    if (turn.direction?.kind === "world_resolves") {
+      resolvesTurn = turn;
+      break;
+    }
+    assert.notEqual(turn.direction?.kind, "closing", "no second arrival while limit waits");
+    assert.equal(turn.chapterEnd, null, `chapter still open before A+12 (act ${index})`);
+    assert.deepEqual(turn.operations.threads.advanced, ["thread:1"]);
+    assert.equal(turn.stateAfter.plan.finaleIdleActs, 0, "progress resets idle count on every act");
+    assert.equal(turn.stateAfter.plan.actCount, A + index);
+  }
+  assert.ok(resolvesTurn !== null, "world_resolves fired under consecutive advanced");
+  assert.deepEqual(resolvesTurn.direction, { kind: "world_resolves", threadId: "thread:1" });
+  assert.equal(
+    resolvesTurn.stateAfter.plan.actCount,
+    A + 12,
+    "world_resolves at exact arrival + 12 actCount",
+  );
+  assert.equal(resolvesTurn.stateAfter.plan.actCount - A, 12);
+  assert.equal(resolvesTurn.stateAfter.plan.closingDirectionAct, A);
+  assert.equal(resolvesTurn.chapterEnd, 1, "world_resolves ends the chapter immediately");
+  assert.equal(resolvesTurn.chapterCard.choice, null);
+  assert.ok(resolvesTurn.notices.some((notice) => notice.code === "world_resolves"));
+});
+
+test("beta.13 test 2 arrivalHold host: resolved-quest wins hold arrival at N+2/N+3 but never at N+4", async (t) => {
+  let actNumber = 0;
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) {
+      return recordsReply({
+        recap: "Three jobs open.",
+        quests: [
+          {
+            op: "create",
+            ref: "new:quest:0",
+            title: "Job one",
+            kind: "side",
+            status: "active",
+            objective: "One.",
+          },
+          {
+            op: "create",
+            ref: "new:quest:1",
+            title: "Job two",
+            kind: "side",
+            status: "active",
+            objective: "Two.",
+          },
+          {
+            op: "create",
+            ref: "new:quest:2",
+            title: "Job three",
+            kind: "side",
+            status: "active",
+            objective: "Three.",
+          },
+        ],
+      });
+    }
+    actNumber += 1;
+    // Act 1 is approach N; acts N+1, N+2, N+3 resolve a fresh quest each (arrivalHold on N+2, N+3, N+4).
+    const resolveIds = { 2: "quest:1", 3: "quest:2", 4: "quest:3" };
+    const questId = resolveIds[actNumber];
+    return recordsReply({
+      recap: questId ? `Quest ${questId} resolves.` : "No new win.",
+      ...(questId ? { quests: [{ op: "update", id: questId, changes: { status: "resolved" } }] } : {}),
+    });
+  };
+  const { chat } = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [records],
+  });
+  const host = await createHost(
+    t,
+    { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+    { randomSeed: () => seedFor("0"), randomUUID: fixedUuidSequence() },
+  );
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(host, campaignId);
+  await updateStoredTurn(host, opening.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 11;
+    turn.stateAfter.plan.idleActs = 2;
+    turn.stateAfter.plan.threads[0].stage = "turned";
+    turn.stateAfter.plan.threads[0].stageAct = 1;
+  });
+
+  let head = opening;
+  const turns = [];
+  for (let index = 0; index < 5; index += 1) {
+    const act = await commitAct(host, campaignId, `req-ah-${index}`, head.requestId, {
+      kind: "do",
+      text: `Arrival hold probe ${index}.`,
+    });
+    head = act;
+    turns.push(host.documents.peek(act.turnId).data);
+  }
+  const [approachTurn, n1, n2, n3, n4] = turns;
+  assert.equal(approachTurn.direction?.beat, "conclusion");
+  const N = approachTurn.stateAfter.plan.threads[0].conclusionDeliveredAct;
+  assert.equal(N, 12);
+  assert.equal(n1.stateAfter.plan.actCount, N + 1);
+  assert.equal(
+    n1.operations.quests.some((op) => op.id === "quest:1" && op.changes?.status === "resolved"),
+    true,
+  );
+  assert.notEqual(n2.direction?.kind, "closing", "arrivalHold from quest win holds arrival at N+2");
+  assert.equal(n2.stateAfter.plan.closingDirectionAct, 0);
+  assert.notEqual(n3.direction?.kind, "closing", "arrivalHold from second quest win holds arrival at N+3");
+  assert.equal(n3.stateAfter.plan.closingDirectionAct, 0);
+  assert.deepEqual(n4.direction, { kind: "closing", threadId: "thread:1" }, "arrivalHold cannot hold at N+4");
+  assert.equal(n4.stateAfter.plan.closingDirectionAct, N + 4);
+});
+
+test("beta.13 test 3a host: world_resolves player choice and world close at 4-idle and 12-limit (non-final chapters)", async (t) => {
+  const cases = [
+    {
+      name: "decisive explicit with finaleHow",
+      branch: "player",
+      raw: {
+        closedThreads: ["thread:1"],
+        finaleHow: "You refuse the shade and keep the disc.",
+        recap: "A different recap not used as choice.",
+      },
+      expectedChoice: "You refuse the shade and keep the disc.",
+    },
+    {
+      name: "lasting escape with finaleHow",
+      branch: "player",
+      raw: {
+        closedThreads: ["thread:1"],
+        finaleHow: "You flee the square and escape downriver.",
+        recap: "Harbor water.",
+      },
+      expectedChoice: "You flee the square and escape downriver.",
+    },
+    {
+      name: "terminal quest plus explicit and finaleHow",
+      branch: "player",
+      withQuest: true,
+      raw: {
+        closedThreads: ["thread:1"],
+        finaleHow: "You end the linked task and refuse.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      },
+      expectedChoice: "You end the linked task and refuse.",
+    },
+    {
+      name: "terminal quest with finaleHow only stays world",
+      branch: "world",
+      withQuest: true,
+      raw: {
+        finaleHow: "Claimed by the world.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      },
+      expectedChoice: null,
+    },
+    {
+      name: "explicit without finaleHow stays world",
+      branch: "world",
+      raw: { closedThreads: ["thread:1"], recap: "Recap not used on world close." },
+      expectedChoice: null,
+    },
+    {
+      name: "no close is world",
+      branch: "world",
+      raw: {},
+      expectedChoice: null,
+    },
+  ];
+
+  for (const mode of ["idle", "limit"]) {
+    for (const entry of cases) {
+      const label = `${mode}/${entry.name}`;
+      const replanCalls = [];
+      const { chat } = makeChat({
+        plan: [responseOk(defaultPlan({ storyChapters: 3 }))],
+        decision: [decisionReply(null)],
+        records: [
+          openingRecordsReply(),
+          () => recordsReply({ recap: "The moment resolves.", usedComplication: false, ...entry.raw }),
+        ],
+        narrator: [
+          (messages) => {
+            const user = lastUser(messages);
+            if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
+            if (user.includes("world resolves")) return proseReply("The harbor answers and time moves on.");
+            return proseReply("Life in the harbor goes on.");
+          },
+        ],
+        replan: [
+          (messages) => {
+            replanCalls.push(messages);
+            return responseOk({
+              threads: [
+                {
+                  title: "Second chapter main",
+                  objective: "Follow the next sign.",
+                  lead: "A harbor bell",
+                  secret: "HIDDEN_S2_SECRET",
+                  turn: "HIDDEN_S2_TURN",
+                  conclusion: "HIDDEN_S2_CONCLUSION",
+                },
+              ],
+              pressures: [],
+            });
+          },
+        ],
+      });
+      const host = await createHost(
+        t,
+        { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+        { randomSeed: () => seedFor("1"), randomUUID: fixedUuidSequence() },
+      );
+      const created = await createCampaign(host);
+      const campaignId = created.campaign.id;
+      const opening = await openCampaign(host, campaignId);
+      await updateStoredTurn(host, opening.turnId, (turn) => {
+        turn.stateAfter.plan.actCount = mode === "idle" ? 34 : 41;
+        turn.stateAfter.plan.closingDirectionAct = 30;
+        turn.stateAfter.plan.finaleIdleActs = mode === "idle" ? 4 : 0;
+        turn.stateAfter.plan.threads[0].stage = "finale";
+        turn.stateAfter.plan.threads[0].stageAct = 22;
+        turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 22;
+        if (entry.withQuest) {
+          turn.stateAfter.counters.quest = 1;
+          turn.stateAfter.quests = [
+            {
+              id: "quest:1",
+              title: "Linked quest",
+              kind: "side",
+              status: "active",
+              objective: "Finish it.",
+              involvedIds: [],
+              threadId: "thread:1",
+              due: null,
+              dueShownStoryPoint: null,
+            },
+          ];
+        }
+      });
+
+      const narratorBefore = narratorPromptTexts(host).length;
+      const firstAct = await commitAct(host, campaignId, `req-3a-${mode}`, opening.requestId, {
+        kind: "do",
+        text: entry.branch === "player" ? "I act to settle this myself." : "I watch from the side.",
+      });
+      const firstTurn = host.documents.peek(firstAct.turnId).data;
+      assert.deepEqual(firstTurn.direction, { kind: "world_resolves", threadId: "thread:1" }, label);
+      assert.equal(firstTurn.chapterEnd, 1, `${label}: chapter ends on this turn`);
+      assert.equal(firstTurn.stateAfter.plan.chapter, 2, label);
+      assert.equal(firstTurn.stateAfter.plan.mainVacant, true, label);
+      assert.equal(firstTurn.stateAfter.plan.pendingChapterEnd, null, `${label}: no pendingChapterEnd`);
+      assert.equal(firstTurn.stateAfter.plan.closeHow, null, `${label}: no stored closeHow`);
+      assert.equal(firstTurn.chapterCard.choice, entry.expectedChoice, label);
+      assert.equal(firstTurn.chapterCard.storyEnd, false, label);
+      assert.equal(
+        firstTurn.notices.some((notice) => notice.code === "world_resolves"),
+        entry.branch === "world",
+        `${label}: world_resolves notice only on world close`,
+      );
+      const firstNarratorPrompts = narratorPromptTexts(host).slice(narratorBefore);
+      assert.equal(firstNarratorPrompts.length, 1, label);
+      assert.ok(firstNarratorPrompts[0].includes("DIRECTION (thread thread:1 — world resolves)"), label);
+      assert.ok(firstNarratorPrompts[0].includes(NARRATOR_AFTERMATH_SUFFIX), label);
+
+      // Next act: no aftermath and no second chapter end (chapter Replan opens chapter 2 instead).
+      const narratorBeforeNext = narratorPromptTexts(host).length;
+      const nextAct = await commitAct(host, campaignId, `req-3a-${mode}-next`, firstAct.requestId, {
+        kind: "do",
+        text: "Continue into the next chapter.",
+      });
+      const nextTurn = host.documents.peek(nextAct.turnId).data;
+      assert.notEqual(nextTurn.direction?.kind, "aftermath", `${label}: no next-act aftermath`);
+      assert.equal(nextTurn.chapterEnd, null, `${label}: no next-act chapter end`);
+      assert.notEqual(replanCalls.length, 0, `${label}: chapter Replan runs on the next act`);
+      assert.equal(nextTurn.planCall?.trigger, "chapter", label);
+      const nextNarratorPrompts = narratorPromptTexts(host).slice(narratorBeforeNext);
+      assert.ok(
+        nextNarratorPrompts.every((prompt) => !prompt.includes("DIRECTION (aftermath)")),
+        `${label}: no aftermath prompt on next act`,
+      );
+    }
+  }
+});
+
+test("beta.13 test 3a host: paused check on a due world_resolves act defers and blocks player close", async (t) => {
+  for (const mode of ["idle", "limit"]) {
+    const { chat } = makeChat({
+      plan: [responseOk(defaultPlan())],
+      decision: [
+        decisionCheckReply({ tier: "risky", stake: "Intervene in time", onMiss: "The chance is gone." }),
+        decisionReply(null),
+        decisionReply(null),
+      ],
+      records: [
+        openingRecordsReply(),
+        recordsReply({
+          recap: "The attempt pauses.",
+          closedThreads: ["thread:1"],
+          finaleHow: "I intervene before it is too late.",
+        }),
+        recordsReply({ recap: "The roll lands." }),
+        recordsReply({ recap: "The world moves on." }),
+      ],
+    });
+    const host = await createHost(
+      t,
+      { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+      { randomSeed: () => seedFor("2"), randomUUID: fixedUuidSequence() },
+    );
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    await updateStoredTurn(host, opening.turnId, (turn) => {
+      turn.stateAfter.plan.actCount = mode === "idle" ? 34 : 41;
+      turn.stateAfter.plan.closingDirectionAct = 30;
+      turn.stateAfter.plan.finaleIdleActs = mode === "idle" ? 4 : 0;
+      turn.stateAfter.plan.threads[0].stage = "finale";
+      turn.stateAfter.plan.threads[0].stageAct = 22;
+      turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 22;
+    });
+
+    const offerAct = await commitAct(host, campaignId, `req-3a-pc-${mode}-offer`, opening.requestId, {
+      kind: "do",
+      text: "Try to intervene.",
+    });
+    const offerTurn = host.documents.peek(offerAct.turnId).data;
+    assert.equal(offerTurn.direction, null, "check offer defers world_resolves direction");
+    assert.notEqual(offerTurn.stateAfter.pendingCheck, null, "check is paused");
+    assert.equal(offerTurn.stateAfter.plan.mainVacant, false, "paused check blocks main close");
+    assert.equal(offerTurn.stateAfter.plan.pendingChapterEnd, null);
+    assert.equal(offerTurn.stateAfter.plan.closeHow, null);
+    assert.equal(offerTurn.chapterEnd, null);
+
+    const roll = await commitRoll(
+      host,
+      campaignId,
+      `req-3a-pc-${mode}-roll`,
+      offerAct.requestId,
+      offerTurn.stateAfter.pendingCheck.id,
+    );
+    const rollTurn = host.documents.peek(roll.turnId).data;
+    assert.equal(rollTurn.chapterEnd, null, "no pending chapter end from blocked close");
+    assert.equal(rollTurn.stateAfter.plan.mainVacant, false);
+
+    const nextAct = await commitAct(host, campaignId, `req-3a-pc-${mode}-after`, roll.requestId, {
+      kind: "do",
+      text: "See what the world does.",
+    });
+    const nextTurn = host.documents.peek(nextAct.turnId).data;
+    assert.deepEqual(
+      nextTurn.direction,
+      { kind: "world_resolves", threadId: "thread:1" },
+      "world_resolves still comes on the next eligible fresh act",
+    );
+    assert.equal(nextTurn.chapterEnd, 1);
+  }
+});
+
+test("beta.13 test 3a host: final chapter world_resolves player and world branches give exactly one story end and next-act Story Plan", async (t) => {
+  for (const mode of ["idle", "limit"]) {
+    for (const branch of ["player", "world"]) {
+      const label = `${mode}/${branch}`;
+      const planCalls = [];
+      const replanCalls = [];
+      const storyPlanRaw = {
+        hook: "HIDDEN_NEW_STORY_HOOK",
+        opening: "A fresh bell rings over a calm harbor.",
+        storyChapters: 3,
+        threads: [
+          {
+            title: "Next story main",
+            objective: "Follow the new bell.",
+            lead: "A bell tower",
+            secret: "HIDDEN_NEW_SECRET",
+            turn: "HIDDEN_NEW_TURN",
+            conclusion: "HIDDEN_NEW_CONCLUSION",
+          },
+        ],
+        pressures: [],
+      };
+      const finaleHow = "You give your own answer at the last moment.";
+      const { chat } = makeChat({
+        plan: [
+          responseOk(defaultPlan({ storyChapters: 2 })),
+          (messages) => {
+            planCalls.push(messages);
+            return responseOk(storyPlanRaw);
+          },
+        ],
+        replan: [
+          (messages) => {
+            replanCalls.push(messages);
+            return responseOk({ threads: [], pressures: [] });
+          },
+        ],
+        decision: [decisionReply(null)],
+        records: [
+          openingRecordsReply(),
+          () =>
+            branch === "player"
+              ? recordsReply({ recap: "Player recap.", closedThreads: ["thread:1"], finaleHow })
+              : recordsReply({ recap: "World settles it." }),
+        ],
+        narrator: [
+          (messages) => {
+            const user = lastUser(messages);
+            if (/^# Your job\n\nOPENING$/mu.test(user)) return proseReply("Rain falls on the river city.");
+            if (user.includes("DIRECTION (new story):")) return proseReply("A new story begins at dawn.");
+            return proseReply("The final answer is spoken and the harbor falls quiet.");
+          },
+        ],
+      });
+      const host = await createHost(
+        t,
+        { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+        { randomSeed: () => seedFor("3"), randomUUID: fixedUuidSequence() },
+      );
+      const created = await createCampaign(host);
+      const campaignId = created.campaign.id;
+      const opening = await openCampaign(host, campaignId);
+      await updateStoredTurn(host, opening.turnId, (turn) => {
+        turn.stateAfter.plan.chapter = 2;
+        turn.stateAfter.plan.storyStartChapter = 1;
+        turn.stateAfter.plan.storyChapters = 2;
+        turn.stateAfter.plan.actCount = mode === "idle" ? 34 : 41;
+        turn.stateAfter.plan.closingDirectionAct = 30;
+        turn.stateAfter.plan.finaleIdleActs = mode === "idle" ? 4 : 0;
+        turn.stateAfter.plan.threads[0].stage = "finale";
+        turn.stateAfter.plan.threads[0].stageAct = 22;
+        turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 22;
+      });
+
+      const narratorBefore = narratorPromptTexts(host).length;
+      const firstAct = await commitAct(host, campaignId, `req-final-${mode}-${branch}`, opening.requestId, {
+        kind: "do",
+        text: branch === "player" ? "I decide for myself." : "I leave it to the world.",
+      });
+      const firstTurn = host.documents.peek(firstAct.turnId).data;
+      assert.deepEqual(firstTurn.direction, { kind: "world_resolves", threadId: "thread:1" }, label);
+      assert.equal(firstTurn.chapterEnd, 2, `${label}: story chapter ends on this turn`);
+      assert.equal(firstTurn.stateAfter.plan.chapter, 3, label);
+      assert.equal(storyEnded(firstTurn.stateAfter.plan), true, `${label}: story ended immediately`);
+      assert.equal(firstTurn.stateAfter.plan.pendingChapterEnd, null, label);
+      assert.equal(firstTurn.stateAfter.plan.closeHow, null, label);
+      assert.equal(firstTurn.chapterCard.storyEnd, true, label);
+      assert.equal(firstTurn.chapterCard.storyChapter, 2, label);
+      assert.equal(firstTurn.chapterCard.choice, branch === "player" ? finaleHow : null, label);
+      assert.equal(
+        firstTurn.notices.some((notice) => notice.code === "world_resolves"),
+        branch === "world",
+        label,
+      );
+
+      const firstNarratorPrompts = narratorPromptTexts(host).slice(narratorBefore);
+      assert.equal(firstNarratorPrompts.length, 1, label);
+      const storyEndLineCount = (text) => text.split(NARRATOR_STORY_END_PREFIX).length - 1;
+      assert.equal(storyEndLineCount(firstNarratorPrompts[0]), 1, `${label}: one STORY END line on turn`);
+      assert.equal(firstNarratorPrompts[0].includes("DIRECTION (story end)"), false, label);
+      assert.equal(firstNarratorPrompts[0].includes("DIRECTION (aftermath)"), false, label);
+
+      // Next act: Story Plan in the chapter slot with new_story, never a story-end aftermath.
+      const narratorBeforeNext = narratorPromptTexts(host).length;
+      const storyAct = await commitAct(
+        host,
+        campaignId,
+        `req-final-next-${mode}-${branch}`,
+        firstAct.requestId,
+        {
+          kind: "do",
+          text: "Start whatever comes next.",
+        },
+      );
+      const storyTurn = host.documents.peek(storyAct.turnId).data;
+      assert.equal(storyTurn.planCall?.trigger, "story", label);
+      assert.equal(storyTurn.planCall?.status, "replanned", label);
+      assert.equal(storyTurn.chapterReplanCopy?.mode, "story", label);
+      assert.deepEqual(storyTurn.direction, { kind: "new_story" }, label);
+      assert.equal(storyTurn.chapterEnd, null, label);
+      assert.equal(storyTurn.stateAfter.plan.story, 2, label);
+      assert.equal(storyEnded(storyTurn.stateAfter.plan), false, label);
+      assert.equal(storyTurn.stateAfter.plan.mainVacant, false, label);
+      assert.equal(planCalls.length, 1, label);
+      assert.equal(replanCalls.length, 0, `${label}: no chapter Replan ran`);
+
+      const nextNarratorPrompts = narratorPromptTexts(host).slice(narratorBeforeNext);
+      assert.equal(nextNarratorPrompts.length, 1, label);
+      assert.equal(storyEndLineCount(nextNarratorPrompts[0]), 0, `${label}: no STORY END on next act`);
+      assert.equal(nextNarratorPrompts[0].includes("DIRECTION (story end)"), false, label);
+      assert.equal(nextNarratorPrompts[0].includes("DIRECTION (aftermath)"), false, label);
+      assert.ok(nextNarratorPrompts[0].includes("DIRECTION (new story):"), label);
+
+      // Across the whole campaign, exactly one Narrator prompt carried story-end text.
+      assert.equal(
+        narratorPromptTexts(host).filter((prompt) => storyEndLineCount(prompt) > 0).length,
+        1,
+        `${label}: exactly one story-end Narrator presentation in the campaign`,
+      );
+    }
+  }
+});
+
+test("beta.13 host: startsFinale wires Records finaleStarting label and finaleHow sentence and resolves via aftermath", async (t) => {
+  const variants = [
+    {
+      name: "explicit finaleHow",
+      raw: { closedThreads: ["thread:1"], finaleHow: "You refuse the vault bargain." },
+      expectedHow: "You refuse the vault bargain.",
+    },
+    {
+      name: "explicit recap fallback",
+      raw: { closedThreads: ["thread:1"] },
+      expectedHow: "Close recap on approach.",
+    },
+    {
+      name: "terminal quest with finaleHow",
+      withQuest: true,
+      raw: {
+        finaleHow: "You finish the gate task yourself.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      },
+      expectedHow: "You finish the gate task yourself.",
+    },
+    {
+      name: "terminal quest without finaleHow",
+      withQuest: true,
+      raw: { quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }] },
+      expectedHow: null,
+    },
+  ];
+  for (let variantIndex = 0; variantIndex < variants.length; variantIndex += 1) {
+    const variant = variants[variantIndex];
+    const label = variant.name;
+    const tag = `v${variantIndex}`;
+    const recordsPrompts = [];
+    const records = (messages) => {
+      const user = messages.map((message) => message.content).join("\n");
+      if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+      recordsPrompts.push(user);
+      return recordsReply({ recap: "Close recap on approach.", usedComplication: false, ...variant.raw });
+    };
+    const { chat } = makeChat({
+      plan: [responseOk(defaultPlan({ storyChapters: 3 }))],
+      decision: [decisionReply(null)],
+      records: [records],
+    });
+    const host = await createHost(
+      t,
+      { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } },
+      { randomSeed: () => seedFor("4"), randomUUID: fixedUuidSequence() },
+    );
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opening = await openCampaign(host, campaignId);
+    await updateStoredTurn(host, opening.turnId, (turn) => {
+      turn.stateAfter.plan.actCount = 11;
+      turn.stateAfter.plan.idleActs = 2;
+      turn.stateAfter.plan.threads[0].stage = "turned";
+      turn.stateAfter.plan.threads[0].stageAct = 1;
+      turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 0;
+      if (variant.withQuest) {
+        turn.stateAfter.counters.quest = 1;
+        turn.stateAfter.quests = [
+          {
+            id: "quest:1",
+            title: "Linked approach quest",
+            kind: "side",
+            status: "active",
+            objective: "Close the gate.",
+            involvedIds: [],
+            threadId: "thread:1",
+            due: null,
+            dueShownStoryPoint: null,
+          },
+        ];
+      }
+    });
+
+    const approach = await commitAct(host, campaignId, `req-sf-${tag}`, opening.requestId, {
+      kind: "do",
+      text: "Answer the offer on my terms.",
+    });
+    const approachTurn = host.documents.peek(approach.turnId).data;
+    const approachDir = { kind: "main_beat", threadId: "thread:1", beat: "conclusion" };
+    assert.deepEqual(approachTurn.direction, approachDir, label);
+    assert.equal(recordsPrompts.length, 1, label);
+    assert.ok(recordsPrompts[0].includes("- thread:1: Main thread (finale)"), `${label}: Records label`);
+    assert.ok(recordsPrompts[0].includes(RECORDS_FINALE_HOW_SENTENCE), `${label}: finaleHow sentence`);
+    assert.equal(approachTurn.chapterEnd, null, label);
+    assert.equal(approachTurn.stateAfter.plan.mainVacant, true, label);
+    assert.equal(approachTurn.stateAfter.plan.pendingChapterEnd, "thread:1", label);
+    assert.equal(approachTurn.stateAfter.plan.closeHow, variant.expectedHow, label);
+    assert.equal(approachTurn.stateAfter.plan.mainConclusionDue, false, label);
+
+    // Regeneration of the approach re-derives the same direction and finaleStarting Records prompt.
+    const regen = await commitRegenerate(
+      host,
+      campaignId,
+      `req-sf-regen-${tag}`,
+      approachTurn.id,
+      approachTurn.requestId,
+    );
+    const regenTurn = host.documents.peek(regen.turnId).data;
+    assert.deepEqual(regenTurn.direction, approachDir, label);
+    assert.equal(recordsPrompts.length, 2, label);
+    assert.ok(recordsPrompts[1].includes("- thread:1: Main thread (finale)"), label);
+    assert.ok(recordsPrompts[1].includes(RECORDS_FINALE_HOW_SENTENCE), label);
+    assert.equal(regenTurn.stateAfter.plan.closeHow, variant.expectedHow, label);
+    assert.equal(regenTurn.stateAfter.plan.pendingChapterEnd, "thread:1", label);
+    assert.equal(regenTurn.stateAfter.plan.mainConclusionDue, false, label);
+
+    // Next act after regeneration runs aftermath and ends the chapter with closeHow on the card.
+    const aftermath = await commitAct(host, campaignId, `req-sf-after-${tag}`, regen.requestId, {
+      kind: "do",
+      text: "Watch what follows.",
+    });
+    const aftermathTurn = host.documents.peek(aftermath.turnId).data;
+    assert.deepEqual(aftermathTurn.direction, { kind: "aftermath" }, label);
+    assert.equal(aftermathTurn.chapterEnd, 1, label);
+    assert.equal(aftermathTurn.chapterCard.choice, variant.expectedHow, label);
+    assert.equal(aftermathTurn.stateAfter.plan.pendingChapterEnd, null, label);
+  }
+
+  // Control: ordinary turned WITHOUT the approach direction has no (finale) label, no
+  // finaleHow sentence, and keeps beta.12 mainConclusionDue handling.
+  const controlRecordsPrompts = [];
+  const controlChat = makeChat({
+    plan: [responseOk(defaultPlan())],
+    decision: [decisionReply(null)],
+    records: [
+      openingRecordsReply(),
+      (messages) => {
+        controlRecordsPrompts.push(messages.map((message) => message.content).join("\n"));
+        return recordsReply({
+          recap: "Early close attempt.",
+          closedThreads: ["thread:1"],
+          finaleHow: "Too early.",
+        });
+      },
+    ],
+  });
+  const controlHost = await createHost(t, { "conn-1": { chat: controlChat.chat } });
+  const controlCreated = await createCampaign(controlHost);
+  const controlOpening = await openCampaign(controlHost, controlCreated.campaign.id);
+  await updateStoredTurn(controlHost, controlOpening.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 13;
+    turn.stateAfter.plan.idleActs = 0; // push path not eligible -> no main beat approach this act
+    turn.stateAfter.plan.threads[0].stage = "turned";
+    turn.stateAfter.plan.threads[0].stageAct = 12;
+  });
+  const earlyAct = await commitAct(
+    controlHost,
+    controlCreated.campaign.id,
+    "req-sf-early-control",
+    controlOpening.requestId,
+    { kind: "do", text: "Try to end it early." },
+  );
+  const earlyTurn = controlHost.documents.peek(earlyAct.turnId).data;
+  assert.notEqual(earlyTurn.direction?.beat, "conclusion");
+  assert.equal(controlRecordsPrompts.length, 1);
+  assert.equal(controlRecordsPrompts[0].includes(RECORDS_FINALE_HOW_SENTENCE), false);
+  assert.equal(controlRecordsPrompts[0].includes("(finale)"), false);
+  assert.equal(earlyTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(earlyTurn.stateAfter.plan.mainConclusionDue, true);
+  assert.equal(earlyTurn.stateAfter.plan.closeHow, null);
+  assert.ok(earlyTurn.notices.some((notice) => notice.code === "main_conclusion_due"));
 });

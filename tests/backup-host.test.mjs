@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION } from "../src/core/backup.ts";
+import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION, validateBackupEnvelope } from "../src/core/backup.ts";
+import { sha256 } from "./hash.mjs";
 import { checkTierFor } from "../src/core/check.ts";
 import { campaignStateLabel } from "../src/client/pure.ts";
 import { responseOk, turnListCalls } from "./fake-host.mjs";
@@ -1853,4 +1854,269 @@ test(`format ${SAVE_VERSION} annotation records survive publication, head moves,
   assert.equal(lostMove.status, 409, JSON.stringify(lostMove.body));
   assert.equal(lostMove.body.error, "turn_lost");
   assert.deepEqual(storedAnnotations(host, campaignId), annotations);
+});
+
+async function updateStoredTurnForBackup(host, turnId, mutate) {
+  const record = host.documents.peek(turnId);
+  const data = structuredClone(record.data);
+  mutate(data);
+  const updated = await host.documents.store.update({
+    id: turnId,
+    packageId: "tavola",
+    expectedRevision: record.revision,
+    name: record.name,
+    description: record.description,
+    data,
+    updatedAt: record.updatedAt,
+  });
+  assert.notEqual(updated, null, "stored turn fixture updated");
+}
+
+async function buildBeta13BackupHistory(t, { playerWorldChoice = true } = {}) {
+  const openingPlanRaw = {
+    hook: "HIDDEN_HOOK",
+    opening: "You stand at the river dock.",
+    storyChapters: 3,
+    threads: [
+      {
+        title: "Main thread",
+        objective: "Find who closed the locks.",
+        lead: "The lock keeper's ledger",
+        secret: "HIDDEN_MAIN_SECRET",
+        turn: "HIDDEN_MAIN_TURN",
+        conclusion: "HIDDEN_MAIN_CONCLUSION",
+      },
+    ],
+    pressures: [],
+  };
+  const chapterTwoPlanRaw = {
+    threads: [
+      {
+        title: "Chapter two main",
+        objective: "Follow the storm.",
+        lead: "A harbor bell",
+        secret: "HIDDEN_S2_SECRET",
+        turn: "HIDDEN_S2_TURN",
+        conclusion: "HIDDEN_S2_CONCLUSION",
+      },
+    ],
+    pressures: [],
+  };
+  let nonOpeningRecords = 0;
+  const records = (messages) => {
+    const user = messages.map((message) => message.content).join("\n");
+    if (/Turn type:\s*opening/u.test(user)) return openingRecordsReply();
+    nonOpeningRecords += 1;
+    if (nonOpeningRecords === 1) {
+      return recordsReply({
+        recap: "Approach close recap.",
+        closedThreads: ["thread:1"],
+        finaleHow: "You settle chapter one on the approach.",
+      });
+    }
+    if (nonOpeningRecords === 4) {
+      if (!playerWorldChoice) return recordsReply({ recap: "World closes chapter two." });
+      const mainMatch = /^- (thread:\d+):/mu.exec(user);
+      const mainId = mainMatch ? mainMatch[1] : "thread:2";
+      return recordsReply({
+        recap: "World turn recap.",
+        closedThreads: [mainId],
+        finaleHow: "You choose chapter two at the last moment.",
+      });
+    }
+    return recordsReply({ recap: `Ordinary recap ${nonOpeningRecords}.` });
+  };
+  const chat = (messages) => {
+    const system = messages.find((m) => m.role === "system")?.content ?? "";
+    if (system.startsWith("You decide one thing only")) return decisionReply(null);
+    if (system.startsWith("You create a hidden story plan")) return responseOk(openingPlanRaw);
+    if (system.startsWith("You begin the next chapter")) return responseOk(chapterTwoPlanRaw);
+    if (system.startsWith("You write") || system.startsWith("You revise")) {
+      return responseOk(chapterTwoPlanRaw);
+    }
+    if (system.startsWith("You are the narrator")) {
+      return proseReply("The harbor scene plays out plainly.");
+    }
+    if (system.startsWith("You read one finished turn")) {
+      return records(messages);
+    }
+    return responseOk({});
+  };
+
+  const source = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opening = await openCampaign(source, campaignId);
+  await updateStoredTurnForBackup(source, opening.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 11;
+    turn.stateAfter.plan.idleActs = 2;
+    turn.stateAfter.plan.threads[0].stage = "turned";
+    turn.stateAfter.plan.threads[0].stageAct = 1;
+  });
+
+  const approach = await commitAct(source, campaignId, "req-bh-approach", opening.requestId, {
+    kind: "do",
+    text: "Answer on approach.",
+  });
+  const approachTurn = source.documents.peek(approach.turnId).data;
+  assert.equal(approachTurn.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.equal(approachTurn.stateAfter.plan.mainConclusionDue, false);
+
+  const aftermath = await commitAct(source, campaignId, "req-bh-aftermath", approach.requestId, {
+    kind: "do",
+    text: "Watch the aftermath.",
+  });
+  const aftermathTurn = source.documents.peek(aftermath.turnId).data;
+  assert.equal(aftermathTurn.chapterEnd, 1);
+  assert.equal(aftermathTurn.chapterCard.choice, "You settle chapter one on the approach.");
+
+  const replan = await commitAct(source, campaignId, "req-bh-replan", aftermath.requestId, {
+    kind: "do",
+    text: "Open chapter two.",
+  });
+  const replanTurn = source.documents.peek(replan.turnId).data;
+  assert.equal(replanTurn.planCall?.trigger, "chapter", JSON.stringify(replanTurn.planCall));
+  await updateStoredTurnForBackup(source, replan.turnId, (turn) => {
+    turn.stateAfter.plan.actCount = 34;
+    turn.stateAfter.plan.closingDirectionAct = 30;
+    turn.stateAfter.plan.finaleIdleActs = 4;
+    turn.stateAfter.plan.threads[0].stage = "finale";
+    turn.stateAfter.plan.threads[0].stageAct = 22;
+    turn.stateAfter.plan.threads[0].conclusionDeliveredAct = 22;
+  });
+
+  const wr = await commitAct(source, campaignId, "req-bh-wr", replan.requestId, {
+    kind: "do",
+    text: playerWorldChoice ? "I decide at the last second." : "I leave it to the world.",
+  });
+  const wrTurn = source.documents.peek(wr.turnId).data;
+  assert.equal(wrTurn.direction?.kind, "world_resolves");
+  assert.equal(wrTurn.direction.threadId, replanTurn.stateAfter.plan.threads[0].id);
+  assert.equal(wrTurn.chapterEnd, 2);
+  return {
+    source,
+    campaignId,
+    requestIds: {
+      approach: approach.requestId,
+      aftermath: aftermath.requestId,
+      replan: replan.requestId,
+      wr: wr.requestId,
+    },
+  };
+}
+
+test("backup routes round-trip startsFinale closes and world_resolves player-choice cards and refuse invalid variants", async (t) => {
+  const built = await buildBeta13BackupHistory(t, { playerWorldChoice: true });
+  const exported = await built.source.invoke("GET", `/campaigns/${built.campaignId}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  assert.equal(envelope.formatVersion, 15, "backup format stays 15 on this branch");
+  const pureCheck = validateBackupEnvelope(structuredClone(envelope), { sha256 });
+  assert.equal(pureCheck.ok, true, JSON.stringify(pureCheck.errors));
+
+  const exportedApproach = envelope.turns.find((turn) => turn.requestId === built.requestIds.approach);
+  const exportedWr = envelope.turns.find((turn) => turn.requestId === built.requestIds.wr);
+  assert.deepEqual(exportedApproach.direction, {
+    kind: "main_beat",
+    threadId: "thread:1",
+    beat: "conclusion",
+  });
+  assert.equal(exportedApproach.chapterEnd, null);
+  assert.equal(exportedApproach.stateAfter.plan.pendingChapterEnd, "thread:1");
+  assert.equal(exportedApproach.stateAfter.plan.closeHow, "You settle chapter one on the approach.");
+  assert.equal(exportedWr.direction.kind, "world_resolves");
+  assert.equal(exportedWr.chapterEnd, 2);
+  assert.equal(exportedWr.chapterCard.choice, "You choose chapter two at the last moment.");
+
+  const target = await createHost(t, { "conn-1": {} });
+  const imported = await target.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+  assert.notEqual(importedId, built.campaignId);
+  const importedTurns = [...target.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const importedApproach = importedTurns.find((turn) => turn.requestId === built.requestIds.approach);
+  const importedAftermath = importedTurns.find((turn) => turn.requestId === built.requestIds.aftermath);
+  const importedWr = importedTurns.find((turn) => turn.requestId === built.requestIds.wr);
+  assert.equal(importedApproach.stateAfter.plan.closeHow, "You settle chapter one on the approach.");
+  assert.equal(importedApproach.stateAfter.plan.mainConclusionDue, false);
+  assert.equal(importedAftermath.chapterCard.choice, "You settle chapter one on the approach.");
+  assert.equal(importedWr.chapterCard.choice, "You choose chapter two at the last moment.");
+  assert.equal(importedWr.stateAfter.plan.pendingChapterEnd, null);
+  assert.equal(importedWr.stateAfter.plan.closeHow, null);
+
+  const reexported = await target.invoke("GET", `/campaigns/${importedId}/backup`);
+  assert.equal(reexported.status, 200);
+
+  // World-close world_resolves card with null choice also round-trips via routes.
+  const worldBuilt = await buildBeta13BackupHistory(t, { playerWorldChoice: false });
+  const worldExport = await worldBuilt.source.invoke("GET", `/campaigns/${worldBuilt.campaignId}/backup`);
+  assert.equal(worldExport.status, 200);
+  const worldTarget = await createHost(t, { "conn-1": {} });
+  const worldImport = await worldTarget.invoke(
+    "POST",
+    "/campaigns/import",
+    structuredClone(worldExport.body),
+  );
+  assert.equal(worldImport.status, 201, JSON.stringify(worldImport.body));
+  const worldImportedTurns = [...worldTarget.documents.records.values()]
+    .filter((record) => record.kind === "turn")
+    .map((record) => record.data);
+  const worldWr = worldImportedTurns.find((turn) => turn.requestId === worldBuilt.requestIds.wr);
+  assert.equal(worldWr.chapterCard.choice, null);
+
+  // Refusal cases via the import route write nothing and return 400 invalid_backup.
+  const refusals = [
+    {
+      name: "choice without explicit main close on Turn",
+      envelope: () => {
+        const copy = structuredClone(envelope);
+        copy.turns.find((turn) => turn.requestId === built.requestIds.wr).operations.threads.closed = [];
+        return copy;
+      },
+      code: "chapterCard.choice_world_resolves",
+    },
+    {
+      name: "forged choice on world-close card with world_resolves notice",
+      envelope: () => {
+        const copy = structuredClone(worldExport.body);
+        copy.turns.find((turn) => turn.requestId === worldBuilt.requestIds.wr).chapterCard.choice =
+          "Forged world choice.";
+        return copy;
+      },
+      code: "chapterCard.choice_world_resolves",
+    },
+    {
+      name: "choice on world_resolves with inconsistent pending end",
+      envelope: () => {
+        const copy = structuredClone(envelope);
+        copy.turns.find((turn) => turn.requestId === built.requestIds.wr).stateAfter.plan.pendingChapterEnd =
+          "thread:2";
+        return copy;
+      },
+    },
+    {
+      name: "story counters mismatch still refused",
+      envelope: () => {
+        const copy = structuredClone(envelope);
+        copy.turns.find((turn) => turn.requestId === built.requestIds.wr).chapterCard.storyEnd = true;
+        return copy;
+      },
+      code: "chapterCard.storyEnd_mismatch",
+    },
+  ];
+  for (const entry of refusals) {
+    const rejectHost = await createHost(t, { "conn-1": {} });
+    const response = await rejectHost.invoke("POST", "/campaigns/import", entry.envelope());
+    assert.equal(response.status, 400, `${entry.name}: ${JSON.stringify(response.body)}`);
+    assert.equal(response.body.error, "invalid_backup", entry.name);
+    if (entry.code) {
+      assert.ok(
+        response.body.issues.some((issue) => issue.code === entry.code),
+        `${entry.name}: ${JSON.stringify(response.body.issues)}`,
+      );
+    }
+    assert.deepEqual(writeCounts(rejectHost.documents), { create: 0, update: 0, remove: 0 }, entry.name);
+  }
 });

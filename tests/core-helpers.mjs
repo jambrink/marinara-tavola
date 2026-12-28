@@ -154,6 +154,7 @@ export function actOutcome(options) {
     semanticErrors: validation.semanticErrors,
     move: reduced.move,
     chapterEnd: reduced.chapterEnd,
+    chapterChoice: reduced.chapterChoice,
     roll: reduced.roll,
     resolvedOffer: reduced.resolvedOffer,
   };
@@ -204,6 +205,7 @@ export function rollOutcome(options) {
     roll,
     move: reduced.move,
     chapterEnd: reduced.chapterEnd,
+    chapterChoice: reduced.chapterChoice,
   };
 }
 
@@ -245,5 +247,6 @@ export function backOffOutcome(options) {
     semanticErrors: validation.semanticErrors,
     move: reduced.move,
     chapterEnd: reduced.chapterEnd,
+    chapterChoice: reduced.chapterChoice,
   };
 }

@@ -1115,13 +1115,19 @@ export function parseReplanResponse(
   };
 }
 
-// Ordinary push selection: non-cold live threads, never pushed first, then
-// oldest lastPushAct, then plan order.
+// Ordinary push selection: non-cold live threads other than a finale main,
+// never pushed first, then oldest lastPushAct, then plan order. A finale main's
+// lead describes the opening, so pushing it at the climax repeats stale text.
 export function selectPushThread(plan: WorldPlan, rules: RulesTable = RULES): PlanThread | null {
   if (plan.threads.length === 0) return null;
+  const main = plan.mainVacant ? null : (plan.threads[0] ?? null);
   const nonCold = plan.threads
     .map((thread, index) => ({ thread, index }))
-    .filter((entry) => entry.thread.pushes < rules.direction.pushesBeforeCold);
+    .filter(
+      (entry) =>
+        !(main !== null && entry.thread.id === main.id && entry.thread.stage === "finale") &&
+        entry.thread.pushes < rules.direction.pushesBeforeCold,
+    );
   if (nonCold.length === 0) return null;
   nonCold.sort((left, right) => {
     const leftNever = left.thread.lastPushAct === 0;

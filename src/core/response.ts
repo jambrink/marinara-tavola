@@ -1685,6 +1685,12 @@ export function validateRecordsResponse(
     if (allowedTop.has(key)) continue;
     norm.dropped(`records.${key}`, "An unknown top-level field was removed.");
   }
+  // Narrow compatibility alias (like the beta.12 boolean-quote fix in result.ts):
+  // the schema's intentional asymmetry pairs `advanced` with `closedThreads`, so
+  // models sometimes coin `advancedThreads`. Accept that one raw alias only when
+  // canonical `advanced` is absent (canonical wins, never merged); the drop notice
+  // for `advancedThreads` above still fires either way.
+  const rawAdvanced = input.advanced === undefined ? input.advancedThreads : input.advanced;
   let recap = "";
   if (typeof input.recap === "string") {
     if (codePointLength(input.recap) > PROBE_LIMITS.recapMax) {
@@ -1958,7 +1964,7 @@ export function validateRecordsResponse(
   }
 
   changes.threads = {
-    advanced: parseThreadList(input.advanced, "records.advanced", norm, false, stores.quest.threadIds),
+    advanced: parseThreadList(rawAdvanced, "records.advanced", norm, false, stores.quest.threadIds),
     closed: parseThreadList(
       input.closedThreads,
       "records.closedThreads",

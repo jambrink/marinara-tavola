@@ -2,7 +2,7 @@
 
 ## 0.4.0
 
-This release adds the play-screen UI: a paged public reader, the new play screen with all check bands, save version 16 with named story lines and bookmarks, monotonic read state with cross-chapter Find and a safe Welcome back, device-local Look preferences with motion and hint rules, linked and generated art with deliberate painting, and both portable backups (story-only JSON and story + art ZIP). It also includes everything from 0.3.0-beta.12.
+This release adds the play-screen UI: a paged public reader, the new play screen with all check bands, save version 16 with named story lines and bookmarks, monotonic read state with cross-chapter Find and a safe Welcome back, device-local Look preferences with motion and hint rules, linked and generated art with deliberate painting, and both portable backups (story-only JSON and story + art ZIP). It also makes a chapter's conclusion approach over several turns instead of arriving in one forced reply, and updates the Plan-family conclusion rules, the Narrator direction texts, and the Records thread rules. It also includes everything from 0.3.0-beta.12.
 
 ### Play screen, lines, and read state
 
@@ -41,6 +41,39 @@ This release adds the play-screen UI: a paged public reader, the new play screen
 - Added `GET /campaigns/:id/art`, `GET /campaigns/:id/art/:assetId` (a `media: true` route served through `api.files.serve` for registered non-SVG assets only), and `GET /art/owners`. Campaign removal and interrupted-import cleanup delete the campaign's art folder.
 - Client speaker faces: when Speaker labels is on and Art is on, attributed ready labels for known people and You can show a decorative `aria-hidden` non-tabbable face beside the label on desktop and phone. Unknown, Not sure, and Not spoken labels show no face and leak no hidden names or IDs. Faces preserve prose text, italics, speaker correction controls, and unlabelled DOM byte-for-byte, and disappear under Art Off and staged-instant concealment. Correction-projected rows fetch art with the correction head Turn ID and alias views to base display IDs. `ArtLightbox` opens on the trigger's currently shown candidate and falls back to its bounded unavailable line. Portrait triggers stay non-tabbable until image load and move focus to the person heading if a focused trigger unmounts. Margin faces are 60x60 round and scene paintings and figure triggers carry `aria-hidden` open badges. Campaign body cap `CAMPAIGN_BODY_MAX_BYTES` is derived from complete schema limits (270,336 bytes) so max-Unicode NPC-link patches pass through the real route. `isEngineImageUrl` decodes pathname once, refuses malformed escapes and encoded separators, and checks canonical path for SVG, control characters, and traversal segments.
 - Story-only JSON backups now also clear `imageConnectionId` on export and import and refuse non-null values in imported backups. They keep owner links for NPCs in the backup, `playerOwner`, and `artDirection`, and exclude generated art assets and assignments. `remapBackup` remaps art Turn references and rebuilds asset paths for imported envelopes that carry art.
+
+### Conclusion timing
+
+- Only fresh `act` turns advance `actCount`. Roll, Back off, and correction turns add no act. Directions other than a pressure trigger need an eligible fresh act. An eligible fresh act has no check offer (paused or instant) and no delivered world move. Priority order does not change: `pressure_trigger`, `aftermath`, `closing`, `world_resolves`, `new_story`, `due`, `main_beat`, then `push`.
+- The approach still uses `main_beat` with beat `conclusion`. It is due at main stage `turned` when `mainConclusionDue` is true or 10 acts have passed since `stageAct`. It rides the existing main push path and still waits during `holdAfterWin`. The approach sets stage `finale` and records the approach act in `conclusionDeliveredAct`.
+- The arrival still uses `closing`. With the approach at act N, arrival is due on an eligible fresh act with `actCount >= N + 2`. `closingDirectionActs` is now 2, down from 8. The marker `closingDirectionAct` records the arrival act.
+- A narrow win hold (`arrivalHold`) can delay the arrival at N+2 and N+3 only. It is non-durable and comes from the parent story Turn. A success-band roll or a quest newly moved to `resolved` sets it. Thread progress and main closes do not set it. From N+4 on, `arrivalHold` never holds the arrival (`arrivalHoldUntilActs` is 3). Check offers and delivered moves still defer the arrival. `holdAfterWin` from thread progress alone never holds the arrival.
+- `world_resolves` is due after the arrival when `finaleIdleActs` is 4 or more, or when `actCount - closingDirectionAct` is 12 or more (`finaleLimitActs` is 12). Code selects it on the first eligible fresh act that meets either condition. A higher-priority direction or an already closed main prevents selection. Ineligible fresh acts still add to `actCount`, so checks and moves can make resolution later. No win hold or progress hold blocks `world_resolves`.
+
+### Player choices at the conclusion
+
+- A close on the approach turn now counts (`startsFinale`). On that turn, an explicit main `closedThreads` close or a same-turn terminal linked-quest close acts as a finale player close. It sets `pendingChapterEnd` and `closeHow` under the existing rules and leaves `mainConclusionDue` false. The next eligible fresh act carries `aftermath` and ends the chapter. On that turn the Records prompt labels the main `(finale)` and asks for `finaleHow`.
+- Back off and paused-check protections still block every main close, including `startsFinale` and `world_resolves` player choices. Early closes at `open`, or at `turned` without the approach direction, keep their beta.12 behavior.
+- On a due `world_resolves` turn, only one close counts as the player's choice. Records must put the main thread in `closedThreads` and supply a non-empty `finaleHow`. A terminal quest close without that pair, an explicit close without `finaleHow`, or no close stays a world close.
+- Both `world_resolves` branches end the chapter on that same turn. Neither sets `pendingChapterEnd` or stored `closeHow`, and no `aftermath` follows on the next act.
+  - In the player-choice branch, the chapter card `choice` gets `finaleHow` cut to 200 code points. Code emits no `world_resolves` notice.
+  - In the world-close branch, the chapter card `choice` is null and the `world_resolves` notice stays.
+- On a final chapter, both `world_resolves` branches end the story on that turn. The player receives one story-end narration on that turn. The next eligible fresh act runs the Story Plan with `new_story`, not a story-end aftermath.
+- A finale main thread no longer receives ordinary pushes, which would repeat its stale opening lead. Side threads can still receive pushes.
+
+### Validators, prompts, and Records input
+
+- Turn validation and backup import accept `startsFinale` player closes in history. A non-null chapter card `choice` on a `world_resolves` turn requires the main id in `operations.threads.closed` and a non-blank bounded `choice`. The Turn must end the chapter at once, carry no pending chapter end, store no `closeHow`, and carry no `world_resolves` notice; with a parent, the parent live main must match. The Turn stores no `finaleHow` and the world close records the same closed id, so these checks are stored evidence of the player branch, not proof of an explicit close. Chapter and story counter checks still apply.
+- The Narrator system prompt adds a rule for planned conclusions. A planned conclusion never authorizes a cut to it, unchosen travel, or a player decision. The approach, arrival, turn beat, and `world_resolves` texts now answer the player's action first. They forbid moving the player character to force the climax.
+- While the main is `finale` before its arrival, the Narrator plan line labels its conclusion `conclusion (approaching; do not force the decision before play reaches it)`. After the arrival the label returns to `conclusion`.
+- Plan-family prompts now write conclusions as decisive situations with incompatible wants. They state what refusal or escape changes. A conclusion may name a place, but never requires the player character to travel there or be present. Other people can still act when the player character is away. New system caps and lengths are listed below.
+- Records asks for `advanced` (`Put a live thread in advanced when...`) when prose materially changes a live thread, including approach, resistance, flight, and refusal. Records validation also accepts the narrow `advancedThreads` alias only when `advanced` is absent. Canonical `advanced` always wins.
+
+### System caps and versions
+
+- System caps in UTF-16 characters are Narrator 6,200, Records 7,015, Decision 4,150, Plan 4,400, Story Plan 5,600, Replan 3,500, and chapter Replan 4,600.
+- System text lengths are Narrator 6,168, Records 7,015, Decision 4,119, Plan 4,340, Replan 3,128, chapter Replan 4,514, and Story Plan 5,496.
+- This release uses save version 16 and package version 0.4.0.
 
 **Save compatibility:** This release uses save version 16 and backup format 16 only. Campaigns and backups from 0.3.0-beta.12 (save version 15 and backup format 15) and all older versions are unsupported by this release. Old campaigns appear as unsupported with a Remove action. Old backups are refused, and the import writes nothing. There is no migration. Existing 0.3.0-beta.12 campaigns cannot be carried into this release, and 0.3.0-beta.12 backups cannot be imported.
 

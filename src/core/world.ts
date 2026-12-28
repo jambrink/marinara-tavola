@@ -89,6 +89,7 @@ export interface PlanThread {
   stage: PlanThreadStage;
   stageAct: number;
   lastPushAct: number;
+  // Act when the conclusion approach started, or 0 before the approach.
   conclusionDeliveredAct: number;
   lastProgressStoryPoint: number;
   lastProgressAct: number;
@@ -115,6 +116,7 @@ export interface WorldPlan {
   mainVacant: boolean;
   pendingChapterEnd: string | null;
   closeHow: string | null;
+  // Act when the closing arrival direction started, or 0 before it.
   closingDirectionAct: number;
   finaleIdleActs: 0 | 1 | 2 | 3 | 4;
   mainConclusionDue: boolean;

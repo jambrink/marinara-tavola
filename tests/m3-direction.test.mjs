@@ -50,6 +50,12 @@ import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
 import { firstModelTextSentenceEnd } from "../src/core/text.ts";
 import { sha256 } from "./hash.mjs";
 import { actOutcome, checkTierFields } from "./core-helpers.mjs";
+import {
+  applyCorrection,
+  CORRECTION_PROTECTED_FIELDS,
+  validateCorrectionEdits,
+} from "../src/core/correction.ts";
+import { PROBE_LIMITS } from "../src/core/limits.ts";
 
 const PITCH = "A flooded river city where the locks stay shut while the tide rises.";
 
@@ -1863,9 +1869,24 @@ test("direction table priority, eligibility, boundaries, and push rotation", () 
     closingDirectionAct: 30,
     finaleIdleActs: 0,
   });
-  assert.deepEqual(
+  assert.equal(
     selectTurnDirection({ ...base, plan: closingDone, pressures: [{ ...trigger, triggerShown: true }] }),
-    { kind: "push", threadId: "thread:1" },
+    null,
+    "a finale-only plan never pushes the finale main's stale opening lead",
+  );
+  assert.deepEqual(
+    selectTurnDirection({
+      ...base,
+      plan: arcPlan({
+        threads: [finaleThread, fullThread({ id: "thread:2", title: "Side", lastPushAct: 0 })],
+        actCount: 29,
+        closingDirectionAct: 30,
+        finaleIdleActs: 0,
+      }),
+      pressures: [{ ...trigger, triggerShown: true }],
+    }),
+    { kind: "push", threadId: "thread:2" },
+    "side threads can still push while the main is in finale",
   );
   const resolvedDue = arcPlan({
     threads: [finaleThread],
@@ -1925,8 +1946,8 @@ test("direction table priority, eligibility, boundaries, and push rotation", () 
   assert.equal(mainBeatDue(turnedPlan, 22), "conclusion");
   assert.equal(mainBeatDue(finalePlan, 40), null);
 
-  assert.equal(closingDirectionDue(finalePlan, 29), null);
-  assert.equal(closingDirectionDue(finalePlan, 30)?.id, "thread:1");
+  assert.equal(closingDirectionDue(finalePlan, 23), null);
+  assert.equal(closingDirectionDue(finalePlan, 24)?.id, "thread:1");
   assert.equal(closingDirectionDue(closingDone, 31), null);
   assert.equal(
     closingDirectionDue(
@@ -6673,4 +6694,1621 @@ test("chapter Replan promote copy emits the plain public notice only for side pr
     failedResult.notices.some((notice) => notice.code === "chapter_replan_failed"),
     true,
   );
+});
+
+// ---------------------------------------------------------------------------
+// Beta.13 conclusion timing, holds, limits, and player closes (design section 8)
+// ---------------------------------------------------------------------------
+
+const BETA13_NOW = "2026-12-17T00:00:00.000Z";
+
+function beta13Model() {
+  return {
+    modelName: "fixture",
+    providerImplementation: "fixture",
+    usage: { promptTokens: null, outputTokens: null, reasoningTokens: null },
+    latencyMs: 0,
+    finishReason: "stop",
+    repairAttempted: false,
+    repairSucceeded: false,
+    promptCharacters: 0,
+    promptTokenBudget: null,
+    promptCuts: [],
+    rawOutputs: [],
+  };
+}
+
+let beta13TurnCounter = 0;
+
+// Mirrors publishModelTurn in src/server/turns.ts for act Turns, including the
+// chapter card choice rule (immediate world_resolves override or parent closeHow).
+function actTurnFromOutcome(parent, outcome, direction, overrides = {}) {
+  beta13TurnCounter += 1;
+  const suffix = String(beta13TurnCounter).padStart(12, "0");
+  const model = beta13Model();
+  const request = {
+    kind: "act",
+    parentRequestId: "req-parent",
+    expectedHeadRequestId: "req-parent",
+    regenerateTargetRequestId: null,
+    action: { kind: "do", text: "Act on the conclusion." },
+    ...(overrides.request ?? {}),
+  };
+  const cardChapterEnd = outcome.chapterEnd;
+  const chapterCard =
+    cardChapterEnd === null
+      ? null
+      : {
+          chapter: cardChapterEnd,
+          story: parent.plan.story,
+          storyChapter: cardChapterEnd - parent.plan.storyStartChapter + 1,
+          storyEnd: cardChapterEnd - parent.plan.storyStartChapter + 1 >= parent.plan.storyChapters,
+          recaps: outcome.response.recap.trim().length > 0 ? [outcome.response.recap] : [],
+          choice:
+            outcome.chapterChoice ?? (parent.plan.pendingChapterEnd !== null ? parent.plan.closeHow : null),
+        };
+  const turn = {
+    schemaVersion: SAVE_VERSION,
+    id: `tavola:turn:00000000-0000-4000-8000-${suffix}`,
+    campaignId: "tavola:campaign:00000000-0000-4000-8000-000000000099",
+    parentId: "tavola:turn:00000000-0000-4000-8000-000000000001",
+    kind: "act",
+    requestId: `req-beta13-${beta13TurnCounter}`,
+    requestHash: sha256(canonicalJson(request)),
+    request,
+    storyPoint: outcome.snapshot.storyPoint,
+    rulesVersion: SAVE_VERSION,
+    response: {
+      prose: "Prose.",
+      recap: outcome.response.recap,
+      suggestions: outcome.response.suggestions,
+      ...(outcome.response.check !== undefined ? { check: outcome.response.check } : {}),
+    },
+    roll: outcome.roll ?? null,
+    backOff: null,
+    move: outcome.move ?? null,
+    operations: outcome.operations,
+    notices: outcome.notices,
+    model,
+    records: { status: "applied", model, failureCode: null },
+    checkDecision: {
+      status: outcome.response.check !== undefined ? "check" : "none",
+      model,
+      failureCode: null,
+    },
+    planCall: null,
+    push:
+      direction !== null && (direction.kind === "push" || direction.kind === "main_beat")
+        ? { threadId: direction.threadId }
+        : null,
+    direction,
+    chapterEnd: outcome.chapterEnd,
+    chapterCard,
+    chapterReplanCopy: null,
+    timing: { requestedAt: BETA13_NOW, startedAt: BETA13_NOW, proseReadyAt: BETA13_NOW },
+    stateAfter: outcome.snapshot,
+    createdAt: BETA13_NOW,
+    ...(overrides.turn ?? {}),
+  };
+  return turn;
+}
+
+function beta13RawRecords(overrides = {}) {
+  return {
+    recap: "The harbor settles.",
+    usedComplication: false,
+    scene: { location: "Dock" },
+    npcs: [],
+    quests: [],
+    facts: [],
+    pressures: [],
+    suggestions: [],
+    ...overrides,
+  };
+}
+
+function beta13Select(parent, extra = {}) {
+  return selectTurnDirection({
+    kind: "act",
+    plan: parent.plan,
+    pressures: parent.pressures,
+    actCount: parent.plan.actCount + 1,
+    parentIdleActs: parent.plan.idleActs,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+    ...extra,
+  });
+}
+
+test("beta.13 test 1: approach keeps 10-act gate, push-path gate, combined win hold, and actCount timing", () => {
+  const turnedMain = (stageAct, extra = {}) => fullThread({ stage: "turned", stageAct, ...extra });
+  const quietParent = (actCount, mainExtra = {}, planExtra = {}) =>
+    arcSnapshot(arcPlan({ actCount, idleActs: 2, threads: [turnedMain(12, mainExtra)], ...planExtra }), {
+      storyPoint: actCount + 1,
+    });
+
+  assert.equal(RULES.direction.mainConclusionBeatActs, 10);
+  const beforeGate = quietParent(20); // next fresh act is 21, only 9 acts after stageAct 12
+  assert.equal(mainBeatDue(beforeGate.plan, 21), null);
+  assert.notEqual(beta13Select(beforeGate)?.beat, "conclusion");
+  const atGate = quietParent(21); // next fresh act is act 22 = stageAct 12 + 10
+  assert.equal(mainBeatDue(atGate.plan, 22), "conclusion");
+  assert.deepEqual(beta13Select(atGate), {
+    kind: "main_beat",
+    threadId: "thread:1",
+    beat: "conclusion",
+  });
+  const dueBeforeClock = quietParent(13, {}, { mainConclusionDue: true });
+  assert.equal(mainBeatDue(dueBeforeClock.plan, 14), "conclusion");
+  assert.deepEqual(beta13Select(dueBeforeClock), {
+    kind: "main_beat",
+    threadId: "thread:1",
+    beat: "conclusion",
+  });
+
+  // Push path requires parentIdleActs >= idleActsBeforePush - 1 (2).
+  assert.equal(RULES.direction.idleActsBeforePush - 1, 2);
+  const lowIdle = quietParent(21, {}, { idleActs: 1 });
+  assert.notEqual(beta13Select(lowIdle)?.beat, "conclusion");
+  const idleTwo = quietParent(21, {}, { idleActs: 2 });
+  assert.equal(beta13Select(idleTwo)?.beat, "conclusion");
+  assert.equal(beta13Select(idleTwo, { parentIdleActs: 1 }), null);
+
+  // Combined holdAfterWin holds the approach whatever arrivalHold is.
+  for (const arrivalHold of [false, true]) {
+    assert.equal(beta13Select(idleTwo, { holdAfterWin: true, arrivalHold }), null);
+  }
+
+  // Push path and fresh-act gates.
+  for (const extra of [
+    { hasCheckOffer: true },
+    { moveDelivered: true },
+    { ancestorMoveDelivered: true },
+    { pendingMoveOffer: true },
+    { kind: "roll" },
+    { kind: "back_off" },
+    { kind: "correction" },
+    { kind: "opening" },
+  ]) {
+    const direction = beta13Select(idleTwo, extra);
+    assert.notEqual(direction?.kind, "main_beat", JSON.stringify(extra));
+    assert.notEqual(direction?.kind, "push", JSON.stringify(extra));
+  }
+  // A triggered pressure may ride a Roll, never a conclusion approach.
+  const triggered = arcPressure({ status: "triggered", triggerShown: false });
+  const rollTrigger = selectTurnDirection({
+    kind: "roll",
+    plan: idleTwo.plan,
+    pressures: [triggered],
+    actCount: idleTwo.plan.actCount,
+    parentIdleActs: 2,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  });
+  assert.deepEqual(rollTrigger, { kind: "pressure_trigger", pressureId: "pressure:1" });
+
+  // Only fresh act Turns advance actCount; Roll and Back off do not.
+  const actAdvanced = reduceArc(idleTwo, arcResponse());
+  assert.equal(actAdvanced.ok, true, JSON.stringify(actAdvanced));
+  assert.equal(actAdvanced.snapshot.plan.actCount, idleTwo.plan.actCount + 1);
+
+  const offer = reduceArc(idleTwo, arcResponse({ check: { ...ARC_OFFER } }));
+  assert.equal(offer.ok, true, JSON.stringify(offer));
+  assert.equal(offer.snapshot.plan.actCount, idleTwo.plan.actCount + 1, "offering fresh act counts");
+  const roll = reduceArc(offer.snapshot, arcResponse(), {
+    kind: "roll",
+    checkId: offer.snapshot.pendingCheck.id,
+  });
+  assert.equal(roll.ok, true, JSON.stringify(roll));
+  assert.equal(roll.snapshot.plan.actCount, offer.snapshot.plan.actCount, "Roll adds no act");
+  const backOff = reduceArc(offer.snapshot, arcResponse(), {
+    kind: "back_off",
+    checkId: offer.snapshot.pendingCheck.id,
+  });
+  assert.equal(backOff.ok, true, JSON.stringify(backOff));
+  assert.equal(backOff.snapshot.plan.actCount, offer.snapshot.plan.actCount, "Back off adds no act");
+});
+
+test("beta.13 test 2: arrival N+1/N+2, bounded narrow arrivalHold, progress never holds, defers", () => {
+  const approachAct = 20;
+  const planAt = (actCount, planExtra = {}) =>
+    arcPlan({
+      actCount,
+      threads: [fullThread({ stage: "finale", stageAct: approachAct, conclusionDeliveredAct: approachAct })],
+      ...planExtra,
+    });
+  const selectAt = (actCount, extra = {}) =>
+    selectTurnDirection({
+      kind: "act",
+      plan: planAt(actCount - 1),
+      pressures: [],
+      actCount,
+      parentIdleActs: 0,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+      ...extra,
+    });
+
+  assert.equal(RULES.direction.closingDirectionActs, 2);
+  assert.equal(RULES.direction.arrivalHoldUntilActs, 3);
+  assert.equal(selectAt(approachAct + 1), null, "N+1 gives no closing (the free turn)");
+  assert.deepEqual(selectAt(approachAct + 2), { kind: "closing", threadId: "thread:1" });
+
+  // Single win hold at N+2 defers to N+3.
+  assert.equal(selectAt(approachAct + 2, { arrivalHold: true, holdAfterWin: true }), null);
+  assert.deepEqual(selectAt(approachAct + 3, { arrivalHold: false }), {
+    kind: "closing",
+    threadId: "thread:1",
+  });
+  // Holds at N+2 and N+3 still force arrival at N+4.
+  assert.equal(selectAt(approachAct + 2, { arrivalHold: true }), null);
+  assert.equal(selectAt(approachAct + 3, { arrivalHold: true }), null);
+  assert.deepEqual(selectAt(approachAct + 4, { arrivalHold: true, holdAfterWin: true }), {
+    kind: "closing",
+    threadId: "thread:1",
+  });
+
+  // Combined holdAfterWin from thread progress or main close never holds arrival.
+  for (const actCount of [approachAct + 2, approachAct + 3, approachAct + 4]) {
+    assert.deepEqual(selectAt(actCount, { holdAfterWin: true, arrivalHold: false }), {
+      kind: "closing",
+      threadId: "thread:1",
+    });
+  }
+
+  // Check offers, delivered moves, Roll, Back off, correction, and higher priority defer.
+  const trigger = arcPressure({ status: "triggered", triggerShown: false });
+  for (const extra of [
+    { hasCheckOffer: true },
+    { moveDelivered: true },
+    { kind: "roll" },
+    { kind: "back_off" },
+    { kind: "correction" },
+  ]) {
+    assert.equal(selectAt(approachAct + 2, extra), null, JSON.stringify(extra));
+  }
+  assert.deepEqual(
+    selectAt(approachAct + 2, { pressures: [trigger] }),
+    { kind: "pressure_trigger", pressureId: "pressure:1" },
+    "pressure trigger has priority over arrival",
+  );
+  // After a deferred N+2 (check offer or pressure), the first eligible unheld act gets arrival.
+  assert.deepEqual(selectAt(approachAct + 3), { kind: "closing", threadId: "thread:1" });
+
+  // If the main closes first, no arrival comes.
+  const closedMainPlan = arcPlan({ mainVacant: true, threads: [], actCount: approachAct + 3 });
+  assert.equal(closingDirectionDue(closedMainPlan, approachAct + 4), null);
+  assert.equal(
+    selectTurnDirection({
+      kind: "act",
+      plan: closedMainPlan,
+      pressures: [],
+      actCount: approachAct + 4,
+      parentIdleActs: 0,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+    }),
+    null,
+  );
+
+  // Reducer effect and arrivalHold not holding world_resolves / aftermath / due.
+  const arrivalParent = arcSnapshot(planAt(approachAct + 1), { storyPoint: 20 });
+  const arrival = reduceArc(arrivalParent, arcResponse(), {
+    direction: { kind: "closing", threadId: "thread:1" },
+  });
+  assert.equal(arrival.ok, true, JSON.stringify(arrival));
+  assert.equal(arrival.snapshot.plan.closingDirectionAct, approachAct + 2);
+  assert.equal(arrival.snapshot.plan.finaleIdleActs, 0);
+  assert.equal(closingDirectionDue(arrival.snapshot.plan, approachAct + 4, RULES, false), null);
+  // A win in the turn AFTER arrival (arrivalHold true) cannot hold anything or close again.
+  assert.equal(
+    selectTurnDirection({
+      kind: "act",
+      plan: arrival.snapshot.plan,
+      pressures: [],
+      actCount: arrival.snapshot.plan.actCount + 1,
+      parentIdleActs: 0,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+      arrivalHold: true,
+      holdAfterWin: true,
+    }),
+    null,
+  );
+});
+
+test("beta.13 test 3: world_resolves idle/limit boundaries, never held, exact DoD counter semantics", () => {
+  assert.equal(RULES.direction.finaleLimitActs, 12);
+  const closingAct = 30;
+  const finalePlan = (extra = {}) =>
+    arcPlan({
+      actCount: 34,
+      closingDirectionAct: closingAct,
+      finaleIdleActs: 0,
+      threads: [fullThread({ stage: "finale", stageAct: 22, conclusionDeliveredAct: 22 })],
+      ...extra,
+    });
+  const dueInput = (plan, actCount, extra = {}) => ({
+    kind: "act",
+    plan,
+    pressures: [],
+    actCount,
+    parentIdleActs: 0,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+    ...extra,
+  });
+
+  // Idle 4 boundary.
+  const idle4 = finalePlan({ actCount: 34, finaleIdleActs: 4 });
+  assert.equal(worldResolvesDue(idle4, 35)?.id, "thread:1");
+  assert.deepEqual(selectTurnDirection(dueInput(idle4, 35)), {
+    kind: "world_resolves",
+    threadId: "thread:1",
+  });
+  // 12-limit boundary at 12 with idle 0, and not at 11 with idle 3.
+  const at12 = finalePlan({ actCount: 41, finaleIdleActs: 0 });
+  assert.equal(42 - closingAct, 12);
+  assert.equal(worldResolvesDue(at12, 42)?.id, "thread:1");
+  assert.deepEqual(selectTurnDirection(dueInput(at12, 42)), {
+    kind: "world_resolves",
+    threadId: "thread:1",
+  });
+  assert.equal(worldResolvesDue(at12, 41), null);
+  const idle3at11 = finalePlan({ actCount: 40, finaleIdleActs: 3 });
+  assert.equal(worldResolvesDue(idle3at11, 41), null);
+  assert.equal(selectTurnDirection(dueInput(idle3at11, 41)), null);
+
+  // Never due before closing direction, or after main closes.
+  assert.equal(worldResolvesDue(finalePlan({ closingDirectionAct: 0, finaleIdleActs: 4 }), 50), null);
+  assert.equal(worldResolvesDue(arcPlan({ mainVacant: true, threads: [] }), 50), null);
+  assert.equal(
+    selectTurnDirection(dueInput(arcPlan({ mainVacant: true, threads: [] }), 50)),
+    null,
+    "main already closed: no world_resolves",
+  );
+
+  // No hold blocks world_resolves (neither holdAfterWin nor arrivalHold).
+  for (const plan of [idle4, at12]) {
+    const actCount = plan === idle4 ? 35 : 42;
+    for (const holds of [
+      { holdAfterWin: true },
+      { arrivalHold: true },
+      { holdAfterWin: true, arrivalHold: true },
+    ]) {
+      assert.deepEqual(selectTurnDirection(dueInput(plan, actCount, holds)), {
+        kind: "world_resolves",
+        threadId: "thread:1",
+      });
+    }
+  }
+
+  // Priority: pressure_trigger beats world_resolves, world_resolves beats due and push.
+  const trigger = arcPressure({
+    status: "triggered",
+    triggerShown: false,
+    clock: { segments: 4, filled: 4 },
+  });
+  assert.deepEqual(selectTurnDirection(dueInput(at12, 42, { pressures: [trigger] })), {
+    kind: "pressure_trigger",
+    pressureId: "pressure:1",
+  });
+  const dueTime = { day: 3, part: "morning" };
+  assert.deepEqual(
+    selectTurnDirection(
+      dueInput(at12, 42, {
+        parentIdleActs: 2,
+        time: dueTime,
+        facts: [dueFact("fact:1", dueTime)],
+        quests: [],
+      }),
+    ),
+    { kind: "world_resolves", threadId: "thread:1" },
+    "world_resolves outranks due and push",
+  );
+
+  // Exact DoD counter semantics: ineligible fresh acts still increment actCount,
+  // and deferral on the due act makes world_resolves run on the next eligible act.
+  const baseParent = arcSnapshot(
+    arcPlan({
+      actCount: 22,
+      closingDirectionAct: 22,
+      finaleIdleActs: 0,
+      threads: [fullThread({ stage: "finale", stageAct: 20, conclusionDeliveredAct: 20 })],
+    }),
+    { storyPoint: 21 },
+  );
+  // Ineligible check-offer act from actCount 22 to 23: no direction, actCount advances.
+  assert.equal(beta13Select(baseParent, { hasCheckOffer: true }), null);
+  const offerTurn = reduceArc(baseParent, arcResponse({ check: { ...ARC_OFFER } }));
+  assert.equal(offerTurn.ok, true, JSON.stringify(offerTurn));
+  assert.equal(offerTurn.snapshot.plan.actCount, 23, "ineligible fresh act still increments actCount");
+  assert.equal(offerTurn.chapterEnd, null);
+  // A Roll resolving that check also adds no act and selects no world_resolves.
+  const rollTurn = reduceArc(offerTurn.snapshot, arcResponse(), {
+    kind: "roll",
+    checkId: offerTurn.snapshot.pendingCheck.id,
+  });
+  assert.equal(rollTurn.ok, true, JSON.stringify(rollTurn));
+  assert.equal(rollTurn.snapshot.plan.actCount, 23);
+
+  // Parent at actCount 33 with closingDirectionAct 22: input actCount 34 is delta 12.
+  const nearLimitParent = arcSnapshot(
+    arcPlan({
+      actCount: 33,
+      closingDirectionAct: 22,
+      finaleIdleActs: 0,
+      threads: [fullThread({ stage: "finale", stageAct: 20, conclusionDeliveredAct: 20 })],
+    }),
+    { storyPoint: 33 },
+  );
+  assert.equal(selectTurnDirection(dueInput(nearLimitParent.plan, 33)), null, "delta 11 is not due");
+  assert.deepEqual(selectTurnDirection(dueInput(nearLimitParent.plan, 34)), {
+    kind: "world_resolves",
+    threadId: "thread:1",
+  });
+  // Deferred at delta 12 by a check offer: ineligible fresh act advances actCount to 34.
+  assert.equal(
+    selectTurnDirection(dueInput(nearLimitParent.plan, 34, { hasCheckOffer: true })),
+    null,
+    "check offer defers even when the limit is due",
+  );
+  const deferredByOffer = reduceArc(nearLimitParent, arcResponse({ check: { ...ARC_OFFER } }));
+  assert.equal(deferredByOffer.ok, true, JSON.stringify(deferredByOffer));
+  assert.equal(deferredByOffer.chapterEnd, null);
+  assert.equal(deferredByOffer.snapshot.plan.actCount, 34);
+  const resolveRoll = reduceArc(deferredByOffer.snapshot, arcResponse(), {
+    kind: "roll",
+    checkId: deferredByOffer.snapshot.pendingCheck.id,
+  });
+  assert.equal(resolveRoll.ok, true, JSON.stringify(resolveRoll));
+  assert.equal(resolveRoll.snapshot.plan.actCount, 34, "Roll does not advance actCount");
+  // First eligible fresh act after deferral has actCount 35: delta is 13, still >= 12, so it selects.
+  assert.deepEqual(nearLimitFresh(selectTurnDirection, resolveRoll.snapshot), {
+    kind: "world_resolves",
+    threadId: "thread:1",
+  });
+  // And when a pressure trigger outranks at the exact due act, world_resolves follows on the next eligible act.
+  const triggerAtLimit = selectTurnDirection(dueInput(nearLimitParent.plan, 34, { pressures: [trigger] }));
+  assert.deepEqual(triggerAtLimit, { kind: "pressure_trigger", pressureId: "pressure:1" });
+  const triggerTurn = reduceArc(
+    arcSnapshot(nearLimitParent.plan, {
+      storyPoint: 33,
+      pressures: [trigger],
+      counters: { pressure: 1 },
+    }),
+    arcResponse(),
+    { direction: triggerAtLimit },
+  );
+  assert.equal(triggerTurn.ok, true, JSON.stringify(triggerTurn));
+  assert.deepEqual(
+    beta13Select(triggerTurn.snapshot),
+    { kind: "world_resolves", threadId: "thread:1" },
+    "first eligible fresh act after higher-priority trigger still selects world_resolves",
+  );
+});
+
+function nearLimitFresh(selectFn, snapshot) {
+  return selectFn({
+    kind: "act",
+    plan: snapshot.plan,
+    pressures: snapshot.pressures,
+    actCount: snapshot.plan.actCount + 1,
+    parentIdleActs: snapshot.plan.idleActs,
+    hasCheckOffer: false,
+    moveDelivered: false,
+    ancestorMoveDelivered: false,
+    pendingMoveOffer: false,
+  });
+}
+
+let beta13ProbeSeq = 0;
+
+// Parent due for world_resolves by ONLY four idle acts ("idle") or ONLY the
+// 12-act limit ("limit"), optionally on the final story chapter.
+function beta13WorldResolvesParent(mode, { finalChapter = false, withQuests = false } = {}) {
+  const closingAct = 30;
+  const idleMode = mode === "idle";
+  const parentActCount = idleMode ? 34 : 41; // next fresh act is 35 (delta 5) or 42 (delta 12)
+  const plan = arcPlan({
+    actCount: parentActCount,
+    chapter: finalChapter ? 2 : 1,
+    story: 1,
+    storyStartChapter: 1,
+    storyChapters: finalChapter ? 2 : 3,
+    closingDirectionAct: closingAct,
+    finaleIdleActs: idleMode ? 4 : 0,
+    threads: [fullThread({ stage: "finale", stageAct: 22, conclusionDeliveredAct: 22 })],
+  });
+  const quests = withQuests
+    ? [linkedQuestFor("quest:1", "resolved"), linkedQuestFor("quest:2", "active")]
+    : [];
+  return arcSnapshot(plan, {
+    storyPoint: parentActCount + 1,
+    counters: { quest: quests.length, thread: 1 },
+    quests,
+  });
+}
+
+test("beta.13 test 3a: world_resolves player choice vs world close at 4-idle and 12-limit turns", () => {
+  for (const mode of ["idle", "limit"]) {
+    const label = `(${mode})`;
+    const direction = { kind: "world_resolves", threadId: "thread:1" };
+    const runDue = (parent, rawOverrides, runOpts = {}) => {
+      const selected = beta13Select(parent);
+      if (runOpts.checkSelection !== false) {
+        assert.deepEqual(selected, direction, `${label} parent selects world_resolves`);
+      }
+      const useDirection = runOpts.direction !== undefined ? runOpts.direction : selected;
+      const outcome = actOutcome({
+        raw: beta13RawRecords(rawOverrides),
+        probeId: `req-3a-${(beta13ProbeSeq += 1)}`,
+        rngKey: ARC_RNG,
+        parent,
+        storyPoint: parent.storyPoint + 1,
+        rulesVersion: SAVE_VERSION,
+        seed: ARC_SEED,
+        sha256,
+        ...(useDirection !== null && useDirection !== undefined ? { direction: useDirection } : {}),
+        ...(runOpts.decidedCheck !== undefined ? { decidedCheck: runOpts.decidedCheck } : {}),
+        ...(runOpts.recordsFailed !== undefined ? { recordsFailed: runOpts.recordsFailed } : {}),
+      });
+      assert.equal(outcome.ok, true, `${label}: ${JSON.stringify(outcome)}`);
+      return outcome;
+    };
+
+    const assertImmediatePlayerClose = (outcome, parent, useDirection, expectedChoice) => {
+      assert.equal(outcome.chapterEnd, parent.plan.chapter, `${label} chapter ends on this turn`);
+      assert.equal(outcome.snapshot.plan.chapter, parent.plan.chapter + 1, `${label} chapter counter`);
+      assert.equal(outcome.chapterChoice, expectedChoice, `${label} chapter choice from finaleHow`);
+      assert.notEqual(expectedChoice, null);
+      assert.equal(outcome.snapshot.plan.pendingChapterEnd, null, `${label} no pendingChapterEnd`);
+      assert.equal(outcome.snapshot.plan.closeHow, null, `${label} no stored closeHow`);
+      assert.equal(outcome.snapshot.plan.mainVacant, true);
+      assert.ok(outcome.operations.threads.closed.includes("thread:1"));
+      assert.equal(
+        outcome.notices.some((notice) => notice.code === "world_resolves"),
+        false,
+        `${label} no world_resolves notice on player choice`,
+      );
+      const turn = actTurnFromOutcome(parent, outcome, useDirection);
+      assert.equal(turn.chapterCard.choice, expectedChoice);
+      assert.equal(
+        turn.chapterCard.storyEnd,
+        storyEnded(outcome.snapshot.plan),
+        `${label} card storyEnd matches ended state`,
+      );
+      for (const opts of [{ parentSnapshot: parent }, {}]) {
+        const validated = validateTurnDocument(turn, opts);
+        assert.equal(validated.ok, true, `${label}: ${JSON.stringify(validated.errors)}`);
+      }
+      // No next-act aftermath and no second chapter end.
+      const nextDirection = beta13Select(outcome.snapshot);
+      assert.notEqual(nextDirection?.kind, "aftermath", `${label} next act has no aftermath direction`);
+      const next = reduceArc(outcome.snapshot, arcResponse(), {
+        direction: nextDirection ?? undefined,
+      });
+      assert.equal(next.ok, true, JSON.stringify(next));
+      assert.equal(next.chapterEnd, null, `${label} next act does not end the chapter again`);
+      return turn;
+    };
+
+    const assertImmediateWorldClose = (outcome, parent, useDirection) => {
+      assert.equal(outcome.chapterEnd, parent.plan.chapter, `${label} world close ends chapter now`);
+      assert.equal(outcome.snapshot.plan.chapter, parent.plan.chapter + 1);
+      assert.equal(outcome.chapterChoice, null, `${label} world close card choice null`);
+      assert.equal(outcome.snapshot.plan.pendingChapterEnd, null);
+      assert.equal(outcome.snapshot.plan.closeHow, null);
+      assert.equal(outcome.snapshot.plan.mainVacant, true);
+      assert.ok(outcome.notices.some((notice) => notice.code === "world_resolves"));
+      const turn = actTurnFromOutcome(parent, outcome, useDirection);
+      assert.equal(turn.chapterCard.choice, null);
+      for (const opts of [{ parentSnapshot: parent }, {}]) {
+        const validated = validateTurnDocument(turn, opts);
+        assert.equal(validated.ok, true, `${label}: ${JSON.stringify(validated.errors)}`);
+      }
+      const nextDirection = beta13Select(outcome.snapshot);
+      assert.notEqual(nextDirection?.kind, "aftermath", `${label} no world-close aftermath`);
+      const next = reduceArc(outcome.snapshot, arcResponse(), {
+        direction: nextDirection ?? undefined,
+      });
+      assert.equal(next.chapterEnd, null);
+      return turn;
+    };
+
+    // 1. Explicit close + non-empty finaleHow: decisive action and lasting escape.
+    const decisiveParent = beta13WorldResolvesParent(mode);
+    const decisiveHow = "You refuse the shade and keep the disc.";
+    const decisive = runDue(decisiveParent, {
+      recap: "A separate recap that must not become the choice.",
+      closedThreads: ["thread:1"],
+      finaleHow: decisiveHow,
+    });
+    assertImmediatePlayerClose(decisive, decisiveParent, direction, decisiveHow);
+
+    const escapeHow = "You escape down the side streets and never go back to the vault.";
+    const escapeParent = beta13WorldResolvesParent(mode);
+    const escape = runDue(escapeParent, {
+      recap: "Distant bells ring over the harbor.",
+      closedThreads: ["thread:1"],
+      finaleHow: escapeHow,
+    });
+    assertImmediatePlayerClose(escape, escapeParent, direction, escapeHow);
+
+    // Long finaleHow is cut to closeHowMax under existing cut rules.
+    const longHow = "You refuse the shade and walk away with the disc. ".repeat(8).trim();
+    assert.ok(codePointLength(longHow) > PROBE_LIMITS.closeHowMax);
+    const longHowOutcome = runDue(beta13WorldResolvesParent(mode), {
+      closedThreads: ["thread:1"],
+      finaleHow: longHow,
+    });
+    assert.ok(longHowOutcome.chapterChoice !== null);
+    assert.ok(codePointLength(longHowOutcome.chapterChoice) <= PROBE_LIMITS.closeHowMax);
+    assertImmediatePlayerClose(
+      longHowOutcome,
+      beta13WorldResolvesParent(mode),
+      direction,
+      longHowOutcome.chapterChoice,
+    );
+
+    // 2. Terminal linked quest + explicit close + finaleHow -> same player choice.
+    const questPlusExplicitParent = beta13WorldResolvesParent(mode, { withQuests: true });
+    const questPlusExplicitHow = "You finish the quest and refuse the offer.";
+    const questPlusExplicit = runDue(questPlusExplicitParent, {
+      recap: "Recap not used.",
+      closedThreads: ["thread:1"],
+      finaleHow: questPlusExplicitHow,
+      quests: [{ op: "update", id: "quest:2", changes: { status: "resolved" } }],
+    });
+    assertImmediatePlayerClose(questPlusExplicit, questPlusExplicitParent, direction, questPlusExplicitHow);
+    assert.equal(
+      questPlusExplicit.snapshot.quests.find((quest) => quest.id === "quest:2")?.threadId,
+      undefined,
+      "chapter end unlinks quests from the closed main",
+    );
+
+    // 3. World close variants: terminal alone (with or without finaleHow), explicit
+    // without finaleHow, whitespace finaleHow, and no close.
+    const terminalOnly = runDue(beta13WorldResolvesParent(mode, { withQuests: true }), {
+      recap: "Someone else completes the last task.",
+      quests: [{ op: "update", id: "quest:2", changes: { status: "resolved" } }],
+    });
+    assertImmediateWorldClose(terminalOnly, beta13WorldResolvesParent(mode, { withQuests: true }), direction);
+
+    const terminalWithHowOnly = runDue(beta13WorldResolvesParent(mode, { withQuests: true }), {
+      recap: "Other hands close the matter.",
+      finaleHow: "Other people settled it.",
+      quests: [{ op: "update", id: "quest:2", changes: { status: "resolved" } }],
+    });
+    assertImmediateWorldClose(
+      terminalWithHowOnly,
+      beta13WorldResolvesParent(mode, { withQuests: true }),
+      direction,
+    );
+
+    const explicitNoHow = runDue(beta13WorldResolvesParent(mode), {
+      recap: "An explicit close recap that must not become a world close choice.",
+      closedThreads: ["thread:1"],
+    });
+    assertImmediateWorldClose(explicitNoHow, beta13WorldResolvesParent(mode), direction);
+
+    const whitespaceHow = runDue(beta13WorldResolvesParent(mode), {
+      recap: "Whitespace finaleHow is omitted by Records validation.",
+      closedThreads: ["thread:1"],
+      finaleHow: "   ",
+    });
+    assertImmediateWorldClose(whitespaceHow, beta13WorldResolvesParent(mode), direction);
+    const rawWhitespace = reduceArc(
+      beta13WorldResolvesParent(mode),
+      arcResponse({
+        recap: "Recap.",
+        finaleHow: "   ",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { direction },
+    );
+    assert.equal(rawWhitespace.ok, true, JSON.stringify(rawWhitespace));
+    assert.equal(rawWhitespace.chapterChoice, null, "reducer trims whitespace finaleHow");
+    assert.equal(rawWhitespace.chapterEnd, 1);
+
+    const noClose = runDue(beta13WorldResolvesParent(mode), { recap: "Nothing settles for you." });
+    const noCloseWorldTurn = assertImmediateWorldClose(noClose, beta13WorldResolvesParent(mode), direction);
+
+    // Records failure on a due world_resolves turn is still a world close.
+    const failedRecords = runDue(
+      beta13WorldResolvesParent(mode),
+      { closedThreads: ["thread:1"], finaleHow: "Ignored on failure." },
+      { recordsFailed: true },
+    );
+    assertImmediateWorldClose(failedRecords, beta13WorldResolvesParent(mode), direction);
+
+    // 4. Invalid chapter card variants are refused by the Turn validator.
+    const decisiveTurn = actTurnFromOutcome(decisiveParent, decisive, direction);
+    assert.ok(decisiveTurn.chapterCard.choice !== null);
+    const expectChoiceRefused = (mutate, parentOpt = decisiveParent, code = null) => {
+      const candidate = structuredClone(decisiveTurn);
+      mutate(candidate);
+      const opts = parentOpt === null ? {} : { parentSnapshot: parentOpt };
+      const result = validateTurnDocument(candidate, opts);
+      assert.equal(result.ok, false, `${label} invalid world_resolves choice accepted`);
+      if (code !== null && result.ok === false) {
+        assert.ok(
+          result.errors.some((entry) => entry.code === code),
+          `${label} expected error ${code}: ${JSON.stringify(result.errors)}`,
+        );
+      }
+    };
+    // A world-close card (choice null) is always fine, even from a player-choice Turn.
+    const nullChoiceCandidate = structuredClone(decisiveTurn);
+    nullChoiceCandidate.chapterCard.choice = null;
+    assert.equal(validateTurnDocument(nullChoiceCandidate, { parentSnapshot: decisiveParent }).ok, true);
+    // On a stored Turn, chapterCard.choice itself is the non-empty finaleHow text
+    // for this branch. It must stay a non-blank string within closeHowMax.
+    // Non-null choice on a world-close Turn (has world_resolves notice) is refused,
+    // checked directly on a real world-close Turn too.
+    for (const withParent of [true, false]) {
+      const forgedWorldCard = structuredClone(noCloseWorldTurn);
+      forgedWorldCard.chapterCard.choice = "Forged on world close.";
+      const check = validateTurnDocument(
+        forgedWorldCard,
+        withParent ? { parentSnapshot: beta13WorldResolvesParent(mode) } : {},
+      );
+      assert.equal(check.ok, false);
+      assert.ok(check.errors.some((entry) => entry.code === "chapterCard.choice_world_resolves"));
+    }
+    expectChoiceRefused((turn) => {
+      turn.operations.threads.closed = [];
+    });
+    expectChoiceRefused((turn) => {
+      turn.operations.threads.closed = ["thread:2"];
+    });
+    expectChoiceRefused((turn) => {
+      turn.chapterCard.choice = "   ";
+    });
+    expectChoiceRefused((turn) => {
+      turn.chapterCard.choice = "x".repeat(PROBE_LIMITS.closeHowMax + 1);
+    });
+    expectChoiceRefused((turn) => {
+      turn.stateAfter.plan.pendingChapterEnd = "thread:1";
+    });
+    expectChoiceRefused(
+      (turn) => {
+        turn.notices.push({
+          code: "world_resolves",
+          path: "plan.threads",
+          message: "The world resolved the main thread without the player character.",
+        });
+      },
+      decisiveParent,
+      "chapterCard.choice_world_resolves",
+    );
+    // Wrong parent main in parentSnapshot is refused.
+    const otherParent = beta13WorldResolvesParent(mode);
+    otherParent.plan.threads = [
+      fullThread({ id: "thread:2", stage: "finale", conclusionDeliveredAct: 22, stageAct: 22 }),
+      ...otherParent.plan.threads,
+    ];
+    otherParent.counters.thread = 2;
+    expectChoiceRefused(() => {}, otherParent);
+    const vacantParent = structuredClone(beta13WorldResolvesParent(mode));
+    vacantParent.plan.mainVacant = true;
+    expectChoiceRefused(() => {}, vacantParent);
+    // Chapter/story counter invariants still hold on these cards.
+    expectChoiceRefused((turn) => {
+      turn.chapterCard.storyEnd = !turn.chapterCard.storyEnd;
+    });
+    expectChoiceRefused((turn) => {
+      turn.chapterCard.chapter = turn.chapterEnd + 1;
+    });
+    expectChoiceRefused((turn) => {
+      turn.chapterCard.storyChapter = turn.chapterCard.storyChapter + 1;
+    });
+
+    // 5. Back off and paused-check protections block the player's choice.
+    const dueParent = beta13WorldResolvesParent(mode);
+    assert.equal(beta13Select(dueParent, { hasCheckOffer: true }), null, "check offer defers step");
+    assert.equal(beta13Select(dueParent, { kind: "back_off" }), null, "Back off carries no step");
+
+    // Production selection path: check offer defers world_resolves and ignores close.
+    const pausedOfferAct = reduceArc(
+      dueParent,
+      arcResponse({
+        check: { ...ARC_OFFER },
+        finaleHow: "Late close during offer.",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { direction: beta13Select(dueParent, { hasCheckOffer: true }) },
+    );
+    assert.equal(pausedOfferAct.ok, true, JSON.stringify(pausedOfferAct));
+    assert.equal(pausedOfferAct.snapshot.plan.mainVacant, false);
+    assert.equal(pausedOfferAct.chapterEnd, null);
+    assert.equal(pausedOfferAct.snapshot.plan.closeHow, null);
+    assert.ok(pausedOfferAct.notices.some((notice) => notice.code === "main_close_ignored"));
+    const rollAfterOffer = reduceArc(pausedOfferAct.snapshot, arcResponse(), {
+      kind: "roll",
+      checkId: pausedOfferAct.snapshot.pendingCheck.id,
+    });
+    assert.equal(rollAfterOffer.ok, true, JSON.stringify(rollAfterOffer));
+    assert.equal(rollAfterOffer.chapterEnd, null, "blocked close did not pend a chapter end");
+    assert.equal(rollAfterOffer.snapshot.plan.mainVacant, false);
+    assert.deepEqual(beta13Select(rollAfterOffer.snapshot), direction, "step still due after check");
+
+    // Direct reducer path: forced direction on a paused-check act still takes no player choice.
+    const forcedPending = reduceArc(
+      dueParent,
+      arcResponse({
+        check: { ...ARC_OFFER },
+        finaleHow: "Late close forced with direction.",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { direction },
+    );
+    assert.equal(forcedPending.ok, true, JSON.stringify(forcedPending));
+    assert.equal(forcedPending.chapterChoice, null);
+    assert.equal(forcedPending.snapshot.plan.closeHow, null);
+    assert.ok(forcedPending.notices.some((notice) => notice.code === "world_resolves"));
+    if (forcedPending.snapshot.pendingCheck !== null) {
+      const forcedRoll = reduceArc(forcedPending.snapshot, arcResponse(), {
+        kind: "roll",
+        checkId: forcedPending.snapshot.pendingCheck.id,
+      });
+      assert.equal(forcedRoll.chapterEnd, 1);
+      assert.equal(forcedRoll.chapterChoice, null);
+      assert.equal(forcedRoll.snapshot.plan.closeHow, null);
+    }
+
+    // Back off protection: both with no direction and with a synthetic forced direction.
+    const offerForBackOff = reduceArc(dueParent, arcResponse({ check: { ...ARC_OFFER } }));
+    assert.equal(offerForBackOff.ok, true, JSON.stringify(offerForBackOff));
+    const pendingCheckId = offerForBackOff.snapshot.pendingCheck.id;
+    const backOffPlain = reduceArc(
+      offerForBackOff.snapshot,
+      arcResponse({
+        finaleHow: "Escape on Back off.",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { kind: "back_off", checkId: pendingCheckId, direction: null },
+    );
+    assert.equal(backOffPlain.ok, true, JSON.stringify(backOffPlain));
+    assert.equal(backOffPlain.snapshot.plan.mainVacant, false);
+    assert.equal(backOffPlain.snapshot.plan.pendingChapterEnd, null);
+    assert.equal(backOffPlain.snapshot.plan.closeHow, null);
+    assert.equal(backOffPlain.chapterEnd, null);
+    assert.ok(backOffPlain.notices.some((notice) => notice.code === "main_close_ignored"));
+
+    const backOffForced = reduceArc(
+      offerForBackOff.snapshot,
+      arcResponse({
+        finaleHow: "Escape on forced Back off.",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { kind: "back_off", checkId: pendingCheckId, direction },
+    );
+    assert.equal(backOffForced.ok, true, JSON.stringify(backOffForced));
+    assert.equal(backOffForced.chapterChoice, null, "Back off never records the player's finale choice");
+    assert.equal(backOffForced.snapshot.plan.closeHow, null);
+
+    // 6. Final chapter: both branches end the story at once on this turn, card matches
+    // story counters, and the next act is Story Plan (not aftermath).
+    for (const branch of ["player", "world"]) {
+      const finalParent = beta13WorldResolvesParent(mode, { finalChapter: true });
+      const finalHow = "You answer the story on your own terms.";
+      const finalOutcome = runDue(
+        finalParent,
+        branch === "player"
+          ? { recap: "Final recap.", closedThreads: ["thread:1"], finaleHow: finalHow }
+          : { recap: "The harbor decides." },
+      );
+      assert.equal(finalOutcome.chapterEnd, 2, `${label} ${branch} immediate story chapter end`);
+      assert.equal(finalOutcome.snapshot.plan.chapter, 3);
+      assert.equal(finalOutcome.snapshot.plan.story, 1);
+      assert.equal(finalOutcome.snapshot.plan.storyStartChapter, 1);
+      assert.equal(storyEnded(finalOutcome.snapshot.plan), true);
+      assert.equal(finalOutcome.snapshot.plan.pendingChapterEnd, null);
+      assert.equal(finalOutcome.snapshot.plan.closeHow, null);
+      assert.equal(finalOutcome.chapterChoice, branch === "player" ? finalHow : null);
+      if (branch === "player") {
+        assert.equal(
+          finalOutcome.notices.some((n) => n.code === "world_resolves"),
+          false,
+        );
+      } else {
+        assert.equal(
+          finalOutcome.notices.some((n) => n.code === "world_resolves"),
+          true,
+        );
+      }
+      const finalTurn = actTurnFromOutcome(finalParent, finalOutcome, direction);
+      assert.equal(finalTurn.chapterCard.storyEnd, true);
+      assert.equal(finalTurn.chapterCard.storyChapter, 2);
+      assert.equal(finalTurn.chapterCard.choice, branch === "player" ? finalHow : null);
+      const finalValidated = validateTurnDocument(finalTurn, { parentSnapshot: finalParent });
+      assert.equal(finalValidated.ok, true, JSON.stringify(finalValidated.errors));
+
+      assert.deepEqual(deriveReplanEligibility(finalOutcome.snapshot.plan), {
+        eligible: true,
+        trigger: "story",
+      });
+      const nextDirection = beta13Select(finalOutcome.snapshot);
+      assert.notEqual(nextDirection?.kind, "aftermath");
+      assert.notEqual(nextDirection?.kind, "world_resolves");
+    }
+  }
+});
+
+function beta13ApproachParent({
+  stage = "turned",
+  mainConclusionDue = false,
+  withQuests = false,
+  actCount = 21,
+} = {}) {
+  const main = fullThread({
+    id: "thread:1",
+    stage,
+    stageAct: stage === "turned" ? 10 : stage === "finale" ? 5 : 0,
+    conclusionDeliveredAct: stage === "finale" ? 5 : 0,
+  });
+  const plan = arcPlan({
+    actCount,
+    idleActs: 2,
+    mainConclusionDue,
+    threads: [main],
+  });
+  const quests = withQuests ? [linkedQuestFor("quest:1", "active")] : [];
+  return arcSnapshot(plan, {
+    storyPoint: actCount + 1,
+    counters: { quest: quests.length, thread: 1 },
+    quests,
+  });
+}
+
+test("beta.13 test 4: startsFinale explicit and terminal closes, early-stage controls, protections", () => {
+  const approachDirection = { kind: "main_beat", threadId: "thread:1", beat: "conclusion" };
+
+  // Approach direction really is selected from the turned parent.
+  const approachBase = beta13ApproachParent({ stage: "turned" });
+  assert.deepEqual(beta13Select(approachBase), approachDirection);
+
+  const runApproach = (parent, rawOverrides, direction = beta13Select(parent), extraOpts = {}) => {
+    const outcome = actOutcome({
+      raw: beta13RawRecords(rawOverrides),
+      probeId: `req-4-${(beta13ProbeSeq += 1)}`,
+      rngKey: ARC_RNG,
+      parent,
+      storyPoint: parent.storyPoint + 1,
+      rulesVersion: SAVE_VERSION,
+      seed: ARC_SEED,
+      sha256,
+      ...(direction !== null ? { direction } : {}),
+      ...extraOpts,
+    });
+    assert.equal(outcome.ok, true, JSON.stringify(outcome));
+    return outcome;
+  };
+
+  // 1. Explicit close on the approach turn gives a player close and aftermath next act.
+  const explicitHow = "You refuse the shade and close the vault road.";
+  const explicit = runApproach(approachBase, {
+    recap: "Recap that is not used while finaleHow exists.",
+    closedThreads: ["thread:1"],
+    finaleHow: explicitHow,
+  });
+  assert.equal(explicit.chapterEnd, null, "startsFinale close waits for the aftermath turn");
+  assert.equal(explicit.snapshot.plan.chapter, 1);
+  assert.equal(explicit.snapshot.plan.mainVacant, true);
+  assert.equal(explicit.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(explicit.snapshot.plan.closeHow, explicitHow);
+  assert.equal(explicit.snapshot.plan.mainConclusionDue, false);
+  assert.equal(explicit.snapshot.plan.closingDirectionAct, 0);
+  assert.deepEqual(explicit.snapshot.plan.threads, []);
+  assert.deepEqual(explicit.operations.threads.closed, ["thread:1"]);
+  assert.equal(
+    explicit.notices.some((n) => n.code === "main_conclusion_due"),
+    false,
+  );
+  assert.equal(
+    explicit.notices.some((n) => n.code === "main_close_ignored"),
+    false,
+  );
+
+  const explicitTurn = actTurnFromOutcome(approachBase, explicit, approachDirection);
+  assert.equal(explicitTurn.push.threadId, "thread:1");
+  for (const opts of [{ parentSnapshot: approachBase }, {}]) {
+    const validated = validateTurnDocument(explicitTurn, opts);
+    assert.equal(validated.ok, true, JSON.stringify(validated.errors));
+  }
+
+  const nextDirAfterExplicit = beta13Select(explicit.snapshot);
+  assert.deepEqual(nextDirAfterExplicit, { kind: "aftermath" });
+  const afterExplicit = runApproach(explicit.snapshot, { recap: "Aftermath recap." }, nextDirAfterExplicit);
+  assert.equal(afterExplicit.chapterEnd, 1);
+  assert.equal(afterExplicit.snapshot.plan.chapter, 2);
+  assert.equal(afterExplicit.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(afterExplicit.snapshot.plan.closeHow, null);
+  const afterExplicitTurn = actTurnFromOutcome(explicit.snapshot, afterExplicit, nextDirAfterExplicit);
+  assert.equal(afterExplicitTurn.chapterCard.choice, explicitHow, "card carries stored closeHow");
+  assert.equal(validateTurnDocument(afterExplicitTurn, { parentSnapshot: explicit.snapshot }).ok, true);
+
+  // Explicit close without finaleHow uses recap fallback under existing mainCloseHow rules.
+  const recapClose = runApproach(approachBase, {
+    recap: "You settle it in your own words.",
+    closedThreads: ["thread:1"],
+  });
+  assert.equal(recapClose.snapshot.plan.closeHow, "You settle it in your own words.");
+  assert.equal(recapClose.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(recapClose.snapshot.plan.mainConclusionDue, false);
+
+  // 2. Same-turn terminal linked-quest close on the approach turn.
+  const terminalHow = "You close the ferry gate yourself.";
+  const terminalWithHow = runApproach(beta13ApproachParent({ withQuests: true }), {
+    recap: "Terminal recap not used.",
+    finaleHow: terminalHow,
+    quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+  });
+  assert.equal(terminalWithHow.chapterEnd, null);
+  assert.equal(terminalWithHow.snapshot.plan.mainVacant, true);
+  assert.equal(terminalWithHow.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(terminalWithHow.snapshot.plan.closeHow, terminalHow);
+  assert.equal(terminalWithHow.snapshot.plan.mainConclusionDue, false);
+  assert.deepEqual(terminalWithHow.operations.threads.closed, ["thread:1"]);
+  assert.equal(
+    validateTurnDocument(
+      actTurnFromOutcome(beta13ApproachParent({ withQuests: true }), terminalWithHow, approachDirection),
+      { parentSnapshot: beta13ApproachParent({ withQuests: true }) },
+    ).ok,
+    true,
+  );
+
+  const terminalNoHow = runApproach(beta13ApproachParent({ withQuests: true }), {
+    recap: "A recap never used for an automatic terminal close.",
+    quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+  });
+  assert.equal(terminalNoHow.snapshot.plan.mainVacant, true);
+  assert.equal(terminalNoHow.snapshot.plan.pendingChapterEnd, "thread:1");
+  assert.equal(terminalNoHow.snapshot.plan.closeHow, null, "terminal-only close never stores recap");
+  assert.equal(terminalNoHow.snapshot.plan.mainConclusionDue, false);
+  assert.equal(beta13Select(terminalNoHow.snapshot)?.kind, "aftermath");
+
+  // A quest closed in an earlier turn does not close main on the approach turn.
+  const earlierQuestParent = arcSnapshot(
+    arcPlan({
+      actCount: 21,
+      idleActs: 2,
+      threads: [fullThread({ stage: "turned", stageAct: 10 })],
+    }),
+    {
+      storyPoint: 22,
+      counters: { quest: 1, thread: 1 },
+      quests: [linkedQuestFor("quest:1", "resolved")],
+    },
+  );
+  assert.deepEqual(beta13Select(earlierQuestParent), approachDirection);
+  const noSameTurnQuestClose = reduceArc(earlierQuestParent, arcResponse(), {
+    direction: approachDirection,
+  });
+  assert.equal(noSameTurnQuestClose.ok, true, JSON.stringify(noSameTurnQuestClose));
+  assert.equal(noSameTurnQuestClose.snapshot.plan.mainVacant, false);
+  assert.equal(noSameTurnQuestClose.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(noSameTurnQuestClose.snapshot.plan.threads[0].stage, "finale");
+  assert.equal(noSameTurnQuestClose.snapshot.plan.threads[0].conclusionDeliveredAct, 22);
+
+  // 3. Early closes at open, or at turned without the approach direction, keep beta.12.
+  for (const stage of ["open", "turned"]) {
+    const parent = beta13ApproachParent({ stage });
+    // No direction (ordinary act without approach) and non-conclusion directions.
+    const nonApproachDirections =
+      stage === "open"
+        ? [null, { kind: "push", threadId: "thread:1" }, approachDirection]
+        : [
+            null,
+            { kind: "push", threadId: "thread:1" },
+            { kind: "main_beat", threadId: "thread:1", beat: "turn" },
+          ];
+    for (const dir of nonApproachDirections) {
+      const closed = runApproach(
+        parent,
+        {
+          recap: "Early close attempt.",
+          closedThreads: ["thread:1"],
+          finaleHow: "Early finaleHow.",
+        },
+        dir,
+      );
+      assert.equal(closed.snapshot.plan.mainVacant, false, `${stage} ${JSON.stringify(dir)}`);
+      assert.equal(closed.snapshot.plan.pendingChapterEnd, null);
+      assert.equal(closed.snapshot.plan.closeHow, null);
+      assert.equal(closed.snapshot.plan.threads.length, 1);
+      assert.equal(closed.chapterEnd, null);
+      if (stage === "open") {
+        assert.equal(closed.snapshot.plan.mainConclusionDue, false);
+        assert.ok(closed.notices.some((n) => n.code === "main_close_ignored"));
+      } else {
+        assert.equal(closed.snapshot.plan.mainConclusionDue, true);
+        assert.ok(closed.notices.some((n) => n.code === "main_conclusion_due"));
+      }
+    }
+    // Same-turn terminal quest close without approach never closes main at open/turned.
+    const terminalEarly = runApproach(
+      beta13ApproachParent({ stage, withQuests: true }),
+      {
+        recap: "Quest ends early.",
+        quests: [{ op: "update", id: "quest:1", changes: { status: "resolved" } }],
+      },
+      null,
+    );
+    assert.equal(terminalEarly.snapshot.plan.mainVacant, false, `${stage} terminal-only early close`);
+    assert.equal(terminalEarly.snapshot.plan.mainConclusionDue, false);
+  }
+
+  // Beta.12 mainConclusionDue path still works when turned closes earlier without the beat:
+  const earlyTurnedClose = runApproach(
+    beta13ApproachParent({ stage: "turned" }),
+    {
+      recap: "Early close.",
+      closedThreads: ["thread:1"],
+    },
+    null,
+  );
+  assert.equal(earlyTurnedClose.snapshot.plan.mainConclusionDue, true);
+  // Later conclusion beat without a new close starts finale and clears mainConclusionDue.
+  const approachAfterDue = reduceArc(earlyTurnedClose.snapshot, arcResponse(), {
+    direction: approachDirection,
+  });
+  assert.equal(approachAfterDue.ok, true, JSON.stringify(approachAfterDue));
+  assert.equal(approachAfterDue.snapshot.plan.mainConclusionDue, false);
+  assert.equal(approachAfterDue.snapshot.plan.threads[0].stage, "finale");
+
+  // 4. Back off and paused check still block a startsFinale close.
+  const risky = checkTierFields("risky", { stake: "Cross the gate", onMiss: "The guard sees you" });
+  const pausedApproach = runApproach(
+    approachBase,
+    {
+      recap: "Paused on approach.",
+      closedThreads: ["thread:1"],
+      finaleHow: "Should be blocked.",
+    },
+    approachDirection,
+    { decidedCheck: risky },
+  );
+  assert.equal(pausedApproach.snapshot.plan.mainVacant, false, "paused check blocks startsFinale close");
+  assert.equal(pausedApproach.snapshot.plan.pendingChapterEnd, null);
+  assert.equal(pausedApproach.snapshot.plan.closeHow, null);
+  assert.equal(pausedApproach.chapterEnd, null);
+  assert.equal(pausedApproach.snapshot.plan.mainConclusionDue, false);
+  assert.ok(pausedApproach.notices.some((n) => n.code === "main_close_ignored"));
+  assert.equal(
+    pausedApproach.notices.some((n) => n.code === "main_conclusion_due"),
+    false,
+  );
+
+  const offerOnTurned = reduceArc(approachBase, arcResponse({ check: { ...ARC_OFFER } }));
+  assert.equal(offerOnTurned.ok, true, JSON.stringify(offerOnTurned));
+  const backoffDirection = beta13Select(offerOnTurned.snapshot, { kind: "back_off" });
+  assert.equal(backoffDirection, null, "Back off turns select no approach direction");
+  for (const dir of [backoffDirection, approachDirection]) {
+    const backoff = reduceArc(
+      offerOnTurned.snapshot,
+      arcResponse({
+        recap: "Back off close attempt.",
+        finaleHow: "Blocked finaleHow.",
+        changes: { threads: { advanced: [], closed: ["thread:1"] } },
+      }),
+      { kind: "back_off", checkId: offerOnTurned.snapshot.pendingCheck.id, direction: dir },
+    );
+    assert.equal(backoff.ok, true, JSON.stringify(backoff));
+    assert.equal(backoff.snapshot.plan.mainVacant, false);
+    assert.equal(backoff.snapshot.plan.pendingChapterEnd, null);
+    assert.equal(backoff.snapshot.plan.closeHow, null);
+    assert.equal(backoff.chapterEnd, null);
+  }
+});
+
+test("beta.13 test 5: selectPushThread skips finale main and side threads still push", () => {
+  const finaleMain = fullThread({
+    id: "thread:1",
+    stage: "finale",
+    stageAct: 20,
+    conclusionDeliveredAct: 0,
+    pushes: 0,
+    lastPushAct: 0,
+  });
+  const finaleOnlyPlan = arcPlan({ threads: [finaleMain], actCount: 20, idleActs: 3 });
+  assert.equal(selectPushThread(finaleOnlyPlan), null);
+  assert.equal(
+    isPushTurnEligible({
+      kind: "act",
+      parentIdleActs: 2,
+      plan: finaleOnlyPlan,
+      hasCheckOffer: false,
+      moveDelivered: false,
+      ancestorMoveDelivered: false,
+      pendingMoveOffer: false,
+    }),
+    null,
+  );
+  assert.equal(beta13Select(arcSnapshot(finaleOnlyPlan, { storyPoint: 20 }), { parentIdleActs: 2 }), null);
+
+  // Finale main never selected even when every side thread is cold.
+  const coldSide = fullThread({
+    id: "thread:2",
+    title: "Cold side",
+    stage: "open",
+    inPlay: true,
+    pushes: 2,
+    lastPushAct: 2,
+  });
+  const coldSidePlan = arcPlan({ threads: [finaleMain, coldSide], actCount: 20, idleActs: 3 });
+  assert.equal(selectPushThread(coldSidePlan), null);
+  assert.equal(beta13Select(arcSnapshot(coldSidePlan, { storyPoint: 20 }), { parentIdleActs: 2 }), null);
+
+  // With a non-cold side thread, the side thread is pushed, even after arrival.
+  const liveSide = fullThread({
+    id: "thread:2",
+    title: "Live side",
+    stage: "open",
+    inPlay: true,
+    pushes: 1,
+    lastPushAct: 5,
+  });
+  const afterArrivalPlan = arcPlan({
+    threads: [{ ...finaleMain, conclusionDeliveredAct: 20 }, liveSide],
+    actCount: 22,
+    closingDirectionAct: 22,
+    finaleIdleActs: 1,
+    idleActs: 2,
+  });
+  assert.equal(selectPushThread(afterArrivalPlan)?.id, "thread:2");
+  assert.deepEqual(beta13Select(arcSnapshot(afterArrivalPlan, { storyPoint: 22 }), { parentIdleActs: 2 }), {
+    kind: "push",
+    threadId: "thread:2",
+  });
+
+  // mainVacant means there is no main thread, so a stage-finale side thread is not a main.
+  const vacantSidePlan = arcPlan({
+    mainVacant: true,
+    pendingChapterEnd: null,
+    threads: [fullThread({ id: "thread:2", stage: "finale", pushes: 0, lastPushAct: 0 })],
+    actCount: 10,
+  });
+  assert.equal(selectPushThread(vacantSidePlan)?.id, "thread:2");
+});
+
+test("beta.13 test 6: scripted chapter schedules: turn, approach, +2 arrival, idle and +12 limit", () => {
+  const runSchedule = ({ advanceAfterApproach }) => {
+    let parent = arcSnapshot(
+      arcPlan({
+        actCount: 0,
+        idleActs: 0,
+        threads: [fullThread({ stage: "open", stageAct: 0, pushes: 0, lastPushAct: 0 })],
+      }),
+      { storyPoint: 1 },
+    );
+    const trace = [];
+    let prevHoldAfterWin = false;
+    for (let step = 0; step < 70; step += 1) {
+      const main = parent.plan.mainVacant ? null : parent.plan.threads[0];
+      const markAdvanced = advanceAfterApproach && main !== null && main.stage === "finale";
+      const direction = selectTurnDirection({
+        kind: "act",
+        plan: parent.plan,
+        pressures: parent.pressures,
+        actCount: parent.plan.actCount + 1,
+        parentIdleActs: parent.plan.idleActs,
+        hasCheckOffer: false,
+        moveDelivered: false,
+        ancestorMoveDelivered: false,
+        pendingMoveOffer: false,
+        holdAfterWin: prevHoldAfterWin,
+        arrivalHold: false,
+      });
+      const response = markAdvanced
+        ? arcResponse({ changes: { threads: { advanced: ["thread:1"], closed: [] } } })
+        : arcResponse();
+      const reduced = reduceArc(parent, response, { direction: direction ?? undefined });
+      assert.equal(reduced.ok, true, JSON.stringify(reduced));
+      trace.push({
+        act: reduced.snapshot.plan.actCount,
+        direction,
+        chapterEnd: reduced.chapterEnd,
+        finaleIdleActs: reduced.snapshot.plan.finaleIdleActs,
+        closingDirectionAct: reduced.snapshot.plan.closingDirectionAct,
+        holdAfterWin: prevHoldAfterWin,
+      });
+      prevHoldAfterWin = reduced.operations.threads.advanced.length > 0;
+      parent = reduced.snapshot;
+      if (reduced.chapterEnd !== null) break;
+    }
+    return trace;
+  };
+
+  // Idle schedule: turn, approach, +2 arrival, 4 idle acts, world_resolves on the next act.
+  const idleTrace = runSchedule({ advanceAfterApproach: false });
+  const turnBeat = idleTrace.find((t) => t.direction?.kind === "main_beat" && t.direction.beat === "turn");
+  assert.ok(turnBeat, "turn beat ran");
+  assert.ok(turnBeat.act >= 12);
+  const approach = idleTrace.find(
+    (t) => t.direction?.kind === "main_beat" && t.direction.beat === "conclusion",
+  );
+  assert.ok(approach, "approach ran");
+  assert.ok(approach.act - turnBeat.act >= 10, "approach is at least 10 acts after turn");
+  const arrival = idleTrace.find((t) => t.direction?.kind === "closing");
+  assert.ok(arrival, "arrival ran");
+  const N = approach.act;
+  const A = arrival.act;
+  assert.equal(A, N + 2, "arrival comes at exactly N+2");
+  assert.equal(arrival.closingDirectionAct, A);
+  const freeAct = idleTrace.find((t) => t.act === N + 1);
+  assert.equal(freeAct.direction, null, "free turn at N+1 has no direction");
+  for (let offset = 1; offset <= 4; offset += 1) {
+    const idleEntry = idleTrace.find((t) => t.act === A + offset);
+    assert.equal(idleEntry.finaleIdleActs, offset, `idle act ${offset} count`);
+    assert.equal(idleEntry.direction, null, `idle act ${offset} has no main step`);
+  }
+  const worldTurn = idleTrace.at(-1);
+  assert.equal(worldTurn.act, A + 5, "world_resolves on the act after 4 idle acts (A+5)");
+  assert.deepEqual(worldTurn.direction, { kind: "world_resolves", threadId: "thread:1" });
+  assert.equal(worldTurn.chapterEnd, 1, "world_resolves ends chapter on its own turn");
+  assert.equal(idleTrace.filter((t) => t.direction?.kind === "world_resolves").length, 1);
+
+  // Consecutive advanced every act from N+1: arrival still at N+2, world_resolves at A+12.
+  const progressTrace = runSchedule({ advanceAfterApproach: true });
+  const pApproach = progressTrace.find(
+    (t) => t.direction?.kind === "main_beat" && t.direction.beat === "conclusion",
+  );
+  assert.ok(pApproach);
+  const pArrival = progressTrace.find((t) => t.direction?.kind === "closing");
+  assert.ok(pArrival, "arrival is not held by consecutive advanced");
+  assert.equal(pArrival.act, pApproach.act + 2, "arrival at N+2 despite progress on N+1");
+  assert.equal(pArrival.holdAfterWin, true, "progress set combined holdAfterWin on the arrival turn");
+  assert.equal(pArrival.closingDirectionAct, pArrival.act);
+  const pA = pArrival.act;
+  for (let act = pA + 1; act <= pA + 11; act += 1) {
+    const entry = progressTrace.find((t) => t.act === act);
+    assert.ok(entry, `act ${act} ran`);
+    assert.notEqual(entry.direction?.kind, "world_resolves", `no world_resolves before A+12 at ${act}`);
+    assert.equal(entry.finaleIdleActs, 0, `advanced on act ${act} keeps idle count at 0`);
+  }
+  const pWorld = progressTrace.at(-1);
+  assert.equal(pWorld.act, pA + 12, "world_resolves selected at arrival + 12");
+  assert.equal(pWorld.act - pA, 12);
+  assert.deepEqual(pWorld.direction, { kind: "world_resolves", threadId: "thread:1" });
+  assert.equal(pWorld.chapterEnd, 1);
+});
+
+test("beta.13 test 7: regeneration and corrections keep schedule; copies reset markers", () => {
+  const approachParent = beta13ApproachParent({ stage: "turned" });
+  const approachDir = beta13Select(approachParent);
+
+  // Regenerating the approach (with and without a startsFinale close) matches.
+  for (const raw of [
+    arcResponse(),
+    arcResponse({
+      recap: "Close on approach.",
+      finaleHow: "You decide on the approach.",
+      changes: { threads: { advanced: [], closed: ["thread:1"] } },
+    }),
+  ]) {
+    const dir = beta13Select(approachParent);
+    assert.deepEqual(dir, approachDir);
+    const first = reduceArc(approachParent, raw, { direction: dir });
+    const regenerated = reduceArc(approachParent, raw, {
+      direction: beta13Select(approachParent),
+      regeneration: { copiedCheck: null, storedMove: null },
+    });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(regenerated.ok, true, JSON.stringify(regenerated));
+    assert.deepEqual(regenerated.snapshot, first.snapshot);
+    assert.deepEqual(regenerated.operations, first.operations);
+    assert.equal(regenerated.chapterEnd, first.chapterEnd);
+  }
+
+  // Regenerating arrival and free act keeps schedule.
+  const arrivalParent = arcSnapshot(
+    arcPlan({
+      actCount: 21,
+      threads: [fullThread({ stage: "finale", stageAct: 20, conclusionDeliveredAct: 20 })],
+    }),
+    { storyPoint: 21 },
+  );
+  const arrivalDir = beta13Select(arrivalParent);
+  assert.deepEqual(arrivalDir, { kind: "closing", threadId: "thread:1" });
+  const arrivalFirst = reduceArc(arrivalParent, arcResponse(), { direction: arrivalDir });
+  const arrivalRegen = reduceArc(arrivalParent, arcResponse(), {
+    direction: beta13Select(arrivalParent),
+    regeneration: { copiedCheck: null, storedMove: null },
+  });
+  assert.deepEqual(arrivalRegen.snapshot, arrivalFirst.snapshot);
+
+  const freeParent = arcSnapshot(
+    arcPlan({
+      actCount: 20,
+      threads: [fullThread({ stage: "finale", stageAct: 20, conclusionDeliveredAct: 20 })],
+    }),
+    { storyPoint: 20 },
+  );
+  assert.equal(beta13Select(freeParent), null);
+  const freeRegen = reduceArc(freeParent, arcResponse(), {
+    direction: beta13Select(freeParent),
+    regeneration: { copiedCheck: null, storedMove: null },
+  });
+  assert.equal(freeRegen.snapshot.plan.closingDirectionAct, 0);
+  assert.equal(freeRegen.snapshot.plan.threads[0].conclusionDeliveredAct, 20);
+
+  // Regenerating a world_resolves player-choice turn reproduces choice and immediate end.
+  const wrParent = beta13WorldResolvesParent("limit");
+  const wrDir = beta13Select(wrParent);
+  const wrRaw = arcResponse({
+    recap: "Recap.",
+    finaleHow: "You close it on the last turn.",
+    changes: { threads: { advanced: [], closed: ["thread:1"] } },
+  });
+  const wrFirst = reduceArc(wrParent, wrRaw, { direction: wrDir });
+  const wrRegen = reduceArc(wrParent, wrRaw, {
+    direction: beta13Select(wrParent),
+    regeneration: { copiedCheck: null, storedMove: null },
+  });
+  assert.equal(wrFirst.chapterEnd, 1);
+  assert.equal(wrFirst.chapterChoice, "You close it on the last turn.");
+  assert.deepEqual(wrRegen.snapshot, wrFirst.snapshot);
+  assert.equal(wrRegen.chapterChoice, wrFirst.chapterChoice);
+  assert.equal(wrRegen.chapterEnd, wrFirst.chapterEnd);
+
+  // Corrections carry no direction, cannot edit stage or markers, and keep schedule.
+  for (const parent of [approachParent, arrivalParent, arcSnapshot(wrParent.plan)]) {
+    assert.equal(beta13Select(parent, { kind: "correction" }), null);
+  }
+  for (const key of [
+    "actCount",
+    "stage",
+    "stageAct",
+    "conclusionDeliveredAct",
+    "closingDirectionAct",
+    "finaleIdleActs",
+    "mainConclusionDue",
+    "pendingChapterEnd",
+    "closeHow",
+  ]) {
+    assert.equal(CORRECTION_PROTECTED_FIELDS.has(key), true, `${key} protected from corrections`);
+  }
+  const protectedEdit = validateCorrectionEdits(
+    [
+      {
+        kind: "scene",
+        changes: { location: "Parade square", stage: "finale", closingDirectionAct: 3 },
+      },
+    ],
+    arrivalParent,
+  );
+  assert.equal(protectedEdit.ok, false);
+  if (!protectedEdit.ok) {
+    assert.ok(
+      protectedEdit.errors.filter((entry) => entry.code === "protected_field").length >= 2,
+      JSON.stringify(protectedEdit.errors),
+    );
+  }
+
+  const correctedArrival = applyCorrection(arrivalParent, [
+    { kind: "scene", changes: { location: "Parade square", day: 2, part: "evening" } },
+  ]);
+  assert.equal(correctedArrival.ok, true, JSON.stringify(correctedArrival));
+  assert.equal(correctedArrival.snapshot.scene.location, "Parade square");
+  assert.equal(correctedArrival.snapshot.plan.actCount, arrivalParent.plan.actCount);
+  assert.equal(correctedArrival.snapshot.plan.closingDirectionAct, 0);
+  assert.equal(
+    correctedArrival.snapshot.plan.threads[0].conclusionDeliveredAct,
+    arrivalParent.plan.threads[0].conclusionDeliveredAct,
+  );
+  assert.deepEqual(beta13Select(correctedArrival.snapshot), arrivalDir, "next step still arrival");
+
+  // Chapter Replan copy resets markers and starts the new main at open.
+  const stalePlan = arcPlan({
+    mainVacant: true,
+    closingDirectionAct: 10,
+    finaleIdleActs: 4,
+    mainConclusionDue: true,
+    actCount: 10,
+    threads: [fullThread({ id: "thread:2", title: "In-play side", inPlay: true })],
+  });
+  const chapterReset = parseChapterReplanResponse(
+    {
+      threads: [
+        {
+          title: "Next main",
+          objective: "Next objective",
+          lead: "Next lead",
+          secret: "Next secret",
+          turn: "Next turn",
+          conclusion: "Next conclusion",
+        },
+      ],
+    },
+    {
+      plan: stalePlan,
+      counters: { npc: 0, quest: 0, pressure: 0, fact: 0, thread: 2 },
+      actCount: 11,
+      rules: RULES,
+    },
+  );
+  assert.equal(chapterReset.ok, true, JSON.stringify(chapterReset));
+  const chapterApp = chapterReset.application;
+  const chapterCopy = {
+    mode: "replan",
+    plan: chapterApp.plan,
+    nextThreadCounter: chapterApp.nextThreadCounter,
+    closedIds: chapterApp.closedIds,
+    pressureCreate: null,
+    pressureNotice: "missing",
+    dropped: chapterApp.dropped ?? [],
+  };
+  const chapterParent = arcSnapshot(stalePlan, { storyPoint: 10 });
+  const chapterReduced = reduceArc(chapterParent, arcResponse(), {
+    plan: { mode: "chapter_replan", copy: chapterCopy },
+  });
+  assert.equal(chapterReduced.ok, true, JSON.stringify(chapterReduced));
+  assert.equal(chapterReduced.snapshot.plan.closingDirectionAct, 0);
+  assert.equal(chapterReduced.snapshot.plan.finaleIdleActs, 0);
+  assert.equal(chapterReduced.snapshot.plan.mainConclusionDue, false);
+  assert.equal(chapterReduced.snapshot.plan.mainVacant, false);
+  const freshMain = chapterReduced.snapshot.plan.threads[0];
+  assert.equal(freshMain.stage, "open");
+  assert.equal(freshMain.conclusionDeliveredAct, 0);
+  assert.equal(freshMain.stageAct, chapterReduced.snapshot.plan.actCount);
+  assert.equal(
+    closingDirectionDue(chapterReduced.snapshot.plan, chapterReduced.snapshot.plan.actCount + 2),
+    null,
+  );
+  assert.equal(
+    worldResolvesDue(chapterReduced.snapshot.plan, chapterReduced.snapshot.plan.actCount + 12),
+    null,
+  );
+
+  // Story Plan copy also resets markers and starts the new main at open.
+  const endedPlan = storyEndedParent({
+    actCount: 40,
+    closingDirectionAct: 35,
+    finaleIdleActs: 4,
+    mainConclusionDue: true,
+  });
+  const storyParent = arcSnapshot(endedPlan, { storyPoint: 40, counters: { thread: 4 } });
+  const storyParsed = parseStoryPlanResponse(
+    storyPlanReply(),
+    storyParseContext(endedPlan, { counters: storyParent.counters }),
+  );
+  assert.equal(storyParsed.ok, true, JSON.stringify(storyParsed));
+  const storyApp = storyParsed.application;
+  const storyCopy = {
+    mode: "story",
+    plan: storyApp.plan,
+    nextThreadCounter: storyApp.nextThreadCounter,
+    closedIds: storyApp.closedIds,
+    pressureCreate: null,
+    pressureNotice: "missing",
+    dropped: storyApp.dropped,
+  };
+  const storyReduced = reduceArc(storyParent, arcResponse(), {
+    plan: { mode: "chapter_replan", copy: storyCopy },
+    direction: { kind: "new_story" },
+  });
+  assert.equal(storyReduced.ok, true, JSON.stringify(storyReduced));
+  assert.equal(storyReduced.snapshot.plan.closingDirectionAct, 0);
+  assert.equal(storyReduced.snapshot.plan.finaleIdleActs, 0);
+  assert.equal(storyReduced.snapshot.plan.mainConclusionDue, false);
+  assert.equal(storyReduced.snapshot.plan.mainVacant, false);
+  assert.equal(storyReduced.snapshot.plan.story, endedPlan.story + 1);
+  const storyMain = storyReduced.snapshot.plan.threads[0];
+  assert.equal(storyMain.stage, "open");
+  assert.equal(storyMain.conclusionDeliveredAct, 0);
+  assert.equal(storyMain.stageAct, storyReduced.snapshot.plan.actCount);
 });
