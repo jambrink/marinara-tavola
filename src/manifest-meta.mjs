@@ -36,5 +36,8 @@ export const manifestMeta = Object.freeze({
   },
   permissions: ["ui", "routes", "storage", "network"],
   restartRequired: true,
+  // Fixed on purpose: the catalog embeds this as generatedAt, and repeated builds must
+  // stay byte-identical (tests/build.test.mjs compares them). Never derive it from
+  // wall-clock time.
   catalogGeneratedAt: "2026-12-14T00:00:00.000Z",
 });
