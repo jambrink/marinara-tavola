@@ -5238,18 +5238,18 @@
         "schemaVersion": 2,
         "capabilityApi": {
           "major": 1,
-          "minor": 341
+          "minor": 869
         },
         "builtAgainst": {
-          "engineVersion": "2.5.3",
-          "engineCommit": "c5a55b0e430a8a80b68fce284edc54a90cfdc7ac"
+          "engineVersion": "2.5.4",
+          "engineCommit": "1d64edd2b2a1d78143671fb9532148bdf0076de1"
         },
         "id": "tavola",
         "name": "Tavola",
-        "version": "0.3.0-beta.12",
+        "version": "0.4.0",
         "description": "A model-led tabletop campaign workspace in its own Home tab. Install the package, restart Marinara Engine when prompted, then open Home and Tavola.",
         "engine": {
-          "min": "2.5.3",
+          "min": "2.5.4",
           "maxExclusive": "4.0.0"
         },
         "kind": [
@@ -5281,6 +5281,11 @@
         "restartRequired": true,
         "files": [
           {
+            "path": "THIRD_PARTY_NOTICES.md",
+            "sha256": "aad192da17b5c93cd0082f00425ed3d38dcb491e80c19e09b51e645bf6c9a429",
+            "bytes": 1424
+          },
+          {
             "path": "agents.json",
             "sha256": "da2728cadbd275cad2173b6f419553fdce7fee837407ad179f049ecfd1825859",
             "bytes": 486
@@ -5292,21 +5297,21 @@
           },
           {
             "path": "client.js",
-            "sha256": "1287605142f885902bc8017950e9d3f0cc146316c90ff12ae681cd9803d954e2",
-            "bytes": 632832
+            "sha256": "275bf4eba3c88bfe458ebeaad7ee498b9eda24e60f436ba743b2973149ff7649",
+            "bytes": 1189066
           },
           {
             "path": "server.mjs",
-            "sha256": "2ee80bbc270700673cfa1a4dea9b9dfb5dd54ac7a6c178ce6c0d6839dab1bc61",
-            "bytes": 1097465
+            "sha256": "51eebf92e230bdf13c11205f0fd8e67cdb56d8fdf632ab0ccdbced89860a4dd2",
+            "bytes": 1320805
           }
         ]
       },
       "category": "misc",
       "artifact": {
-        "url": "https://github.com/jambrink/marinara-tavola/releases/download/v0.3.0-beta.12/tavola-0.3.0-beta.12.zip",
-        "sha256": "71f60c7447c6328ef3d51e9866a1ba72231f8a88bc23c78f45bf222727d4e9a7",
-        "bytes": 324703
+        "url": "https://github.com/jambrink/marinara-tavola/releases/download/v0.4.0/tavola-0.4.0.zip",
+        "sha256": "2bdfcdb21c2ba2a76dc6a8d72763675a11387190edc4d87a3e05667d3cdc6b15",
+        "bytes": 488990
       }
     }
   ],
