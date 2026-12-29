@@ -74,11 +74,49 @@ export async function dismissAppBanners(page) {
   return dismissed;
 }
 
+// The Engine's seasonal greeting modal carries this stable, locale-independent
+// marker inside its dialog (SeasonalGreetingModal.tsx in the Engine client).
+const SEASONAL_GREETING_MODAL_SELECTOR = 'div[data-component="SeasonalGreetingModal"]';
+
+// Dismiss the Engine's seasonal greeting modal when a seasonal theme is active.
+// App.tsx sets document.documentElement.dataset.seasonalTheme only while a
+// theme is on, so outside the holiday windows this returns at once. The modal
+// opens after onboarding completes and settings sync, so it can appear shortly
+// after dismissOnboarding finishes; wait a bounded time for it. Presentation
+// records the greeting as shown for the year, so a profile that already saw it
+// never shows it again and a missing modal is not a failure. The keep button
+// uses its English accessible name, matching the proof's other exact-name
+// locators.
+export async function dismissSeasonalGreeting(page) {
+  const themeActive = await page
+    .evaluate(() => Boolean(document.documentElement.dataset.seasonalTheme))
+    .catch(() => false);
+  if (!themeActive) return false;
+  const modal = page.locator(SEASONAL_GREETING_MODAL_SELECTOR).first();
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) {
+      const dialog = page.locator(`div[role="dialog"]:has(${SEASONAL_GREETING_MODAL_SELECTOR})`).first();
+      const keep = dialog.getByRole("button", { name: "Keep it", exact: true }).first();
+      if ((await keep.count()) === 0 || !(await keep.isVisible().catch(() => false))) {
+        throw new Error("The Engine seasonal greeting modal shows no Keep it control.");
+      }
+      await keep.click();
+      await dialog.waitFor({ state: "detached", timeout: 5000 }).catch(() => undefined);
+      return true;
+    }
+    if ((await modal.count()) === 0 && Date.now() > deadline - 2500) return false;
+    await delay(100);
+  }
+  return false;
+}
+
 export async function ensureTavolaOpen(page) {
   await page.waitForLoadState("domcontentloaded");
   const tab = page.locator('button[data-home-package-id="tavola"]').first();
   await tab.waitFor({ state: "attached", timeout: 60_000 });
   await dismissAppBanners(page);
+  await dismissSeasonalGreeting(page);
   const element = tavolaElement(page);
   if ((await element.count()) === 0) {
     await tab.click();
@@ -134,6 +172,7 @@ export async function openHomeAndTavola(page, baseUrl) {
   await tab.waitFor({ state: "attached", timeout: 60_000 });
   await dismissAppBanners(page);
   await dismissOnboarding(page);
+  await dismissSeasonalGreeting(page);
   return ensureTavolaOpen(page);
 }
 
