@@ -1700,6 +1700,22 @@ export class TurnPipeline {
     return null;
   }
 
+  // The one Replan gate for a fresh act, shared by admission and execution.
+  // Returns the trigger when the Replan runs, null when a gate condition skips
+  // it. An unknown rules version never runs a Replan.
+  private replanTriggerFor(
+    plan: WorldPlan,
+    storyPoint: number,
+    rules: RulesTable | null,
+  ): ReplanTrigger | null {
+    if (!rules) return null;
+    const eligibility = deriveReplanEligibility(plan);
+    if (!eligibility.eligible) return null;
+    if (eligibility.trigger === "cold" && isColdReplanPaused(plan)) return null;
+    if (isReplanGapSkip(plan.lastReplanAttemptStoryPoint, storyPoint, rules)) return null;
+    return eligibility.trigger;
+  }
+
   private initialPhaseFor(
     kind: TurnJobKind,
     parentSnapshot: WorldSnapshot,
@@ -1708,19 +1724,8 @@ export class TurnPipeline {
   ): TurnJobPhase {
     if (kind === "opening") return "planning";
     if (kind === "act") {
-      const rules = rulesForVersion(rulesVersion);
-      const plan = parentSnapshot.plan;
-      const eligibility = deriveReplanEligibility(plan);
-      const coldPaused = eligibility.trigger === "cold" && isColdReplanPaused(plan);
-      if (
-        rules &&
-        eligibility.eligible &&
-        !coldPaused &&
-        !isReplanGapSkip(plan.lastReplanAttemptStoryPoint, storyPoint, rules)
-      ) {
-        return "planning";
-      }
-      return "deciding";
+      const trigger = this.replanTriggerFor(parentSnapshot.plan, storyPoint, rulesForVersion(rulesVersion));
+      return trigger !== null ? "planning" : "deciding";
     }
     return "writing";
   }
@@ -2891,18 +2896,8 @@ export class TurnPipeline {
     timing: TimingState,
   ): Promise<ReplanStepResult> {
     const parentPlan = ctx.parentSnapshot.plan;
-    const eligibility = deriveReplanEligibility(parentPlan);
-    const coldPaused = eligibility.trigger === "cold" && isColdReplanPaused(parentPlan);
-    if (!eligibility.eligible || coldPaused) {
-      return {
-        planCall: null,
-        planOption: null,
-        effectivePlan: parentPlan,
-        notices: [],
-        chapterReplanCopy: null,
-      };
-    }
-    if (isReplanGapSkip(parentPlan.lastReplanAttemptStoryPoint, ctx.storyPoint, rules)) {
+    const trigger = this.replanTriggerFor(parentPlan, ctx.storyPoint, rules);
+    if (trigger === null) {
       return {
         planCall: null,
         planOption: null,
@@ -2912,7 +2907,6 @@ export class TurnPipeline {
       };
     }
     if (!ctx.action) throw new Error("A Replan needs a current action.");
-    const trigger = eligibility.trigger as ReplanTrigger;
     if (trigger === "chapter") {
       return this.runChapterReplanStep(ctx, signal, history, rules, timing);
     }
