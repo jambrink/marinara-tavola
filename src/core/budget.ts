@@ -234,7 +234,6 @@ export function removeUnreferencedClosedFacts(snapshot: WorldSnapshot): WorldSna
 export function removeUnreferencedResolvedPressures(snapshot: WorldSnapshot): WorldSnapshot {
   const candidates = snapshot.pressures.filter((pressure) => pressure.status === "resolved");
   if (candidates.length === 0) return snapshot;
-  const candidateIds = new Set(candidates.map((pressure) => pressure.id));
   const nonPressureRecords: Record<string, unknown> = { ...snapshot };
   delete nonPressureRecords.pressures;
   delete nonPressureRecords.causeLog;

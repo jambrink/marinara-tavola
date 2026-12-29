@@ -78,7 +78,6 @@ export interface ReaderPage {
 
 const READER_TURN_KINDS: readonly string[] = ["opening", "act", "roll", "back_off"];
 const CHECK_BACK_OFF_VALUES: readonly string[] = ["allowed", "none"];
-const CHECK_EDGE_KINDS: readonly string[] = ["strength", "weakness"];
 const TIME_PARTS: readonly string[] = ["morning", "afternoon", "evening", "night"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

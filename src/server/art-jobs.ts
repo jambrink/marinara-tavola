@@ -140,7 +140,6 @@ export class ArtReservationBook {
 
   reservedPaths(campaignId: string): Set<string> {
     const paths = new Set<string>();
-    const row = this.rows.get(campaignId);
     const now = this.now();
     for (const candidate of this.rows.values()) {
       if (candidate.campaignId !== campaignId || candidate.phase === "committed") continue;

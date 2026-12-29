@@ -28,7 +28,6 @@ import {
   type PressureStatus,
   type QuestKind,
   type QuestStatus,
-  type QuestTextField,
   type TurnSuggestion,
 } from "./limits.ts";
 import { boundNotices, makeNotice, type Notice } from "./notices.ts";
@@ -565,13 +564,6 @@ function resolvePlayerTarget(
   const resolved = resolveOptionalRef("npc", rawRef, stores, norm, path);
   if (resolved.value !== undefined) return { value: resolved.value, dropped: false };
   return { dropped: true };
-}
-
-interface IndexedRaw {
-  raw: unknown;
-  index: number;
-  currentIndex: number;
-  path: string;
 }
 
 function normalizeOp(raw: unknown): string | null {

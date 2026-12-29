@@ -131,10 +131,6 @@ function clearOpening(campaignId: string): void {
   writeSessionValue(openingStorageKey(campaignId), null);
 }
 
-function errorMessageText(error: unknown): string {
-  return clipText(error instanceof Error ? error.message : "The request failed.");
-}
-
 export function SetupView({
   initialCampaignId,
   capabilityProps,

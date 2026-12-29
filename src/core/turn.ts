@@ -14,7 +14,6 @@ import { NOTICE_CODES } from "./codes.ts";
 import {
   FACT_KINDS,
   FACT_ID_PATTERN,
-  LOCAL_REF_PATTERN,
   MOVE_ACK_OUTCOMES,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
@@ -85,10 +84,9 @@ import {
   type ChapterReplanCopy,
   type ChapterReplanCopyMode,
   type TurnDirection,
-  type TurnDirectionKind,
 } from "./arcs.ts";
 import type { ValidatedPressureCreate } from "./response.ts";
-import { PLAN_THREAD_STAGES, type PlanThread, type WorldPlan } from "./world.ts";
+import { type WorldPlan } from "./world.ts";
 
 export const TURN_SCHEMA_VERSION = SAVE_VERSION;
 export const TURN_DOCUMENT_KIND = "turn";
@@ -1882,12 +1880,7 @@ function checkDirection(
   return { kind: "push", threadId: input.threadId as string };
 }
 
-function checkChapterEnd(
-  input: unknown,
-  errors: ValidationIssue[],
-  kind: TurnKind | null,
-  options: TurnValidationOptions = {},
-): number | null {
+function checkChapterEnd(input: unknown, errors: ValidationIssue[], kind: TurnKind | null): number | null {
   if (input === undefined) {
     errors.push(issue("chapterEnd", "chapterEnd.type", "Chapter end must be a number or null."));
     return null;
@@ -2841,7 +2834,7 @@ export function validateTurnDocument(
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
   const direction = checkDirection(input.direction, errors, kind, options);
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };
-  const chapterEnd = checkChapterEnd(input.chapterEnd, errors, kind, options);
+  const chapterEnd = checkChapterEnd(input.chapterEnd, errors, kind);
   const chapterCard = checkChapterCard(input.chapterCard, errors, chapterEnd, options);
   const chapterReplanCopy = checkChapterReplanCopy(input.chapterReplanCopy, errors, options);
   if (bounded && errors.length >= errorLimit) return { ok: false, errors: errors.slice(0, errorLimit) };

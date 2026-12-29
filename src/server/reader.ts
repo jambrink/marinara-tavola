@@ -2,7 +2,7 @@ import type { PublicCheckView } from "../core/check.ts";
 import { isValidCampaignId, type Campaign } from "../core/campaign.ts";
 import { ROUTE_ERROR_CODES } from "../core/codes.ts";
 import { isValidTurnId } from "../core/ids.ts";
-import type { Progress, ProgressNode } from "../core/progress.ts";
+import type { ProgressNode } from "../core/progress.ts";
 import {
   READER_PAGE_BYTE_CAP,
   READER_PAGE_TURN_LIMIT,

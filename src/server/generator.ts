@@ -2,7 +2,6 @@ import { FAILURE_CODES } from "../core/codes.ts";
 import type { ValidationIssue } from "../core/issues.ts";
 import {
   MAX_OUTPUT_TOKENS,
-  PLAN_MAX_OUTPUT_TOKENS,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
   computeMaxTokens,
   summarizePromptCuts,

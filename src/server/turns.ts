@@ -8,13 +8,7 @@ import {
 } from "../core/campaign.ts";
 import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 import { TURN_ID_PREFIX, isValidTurnId } from "../core/ids.ts";
-import {
-  TIME_DAY_MIN,
-  createEmptyWorldSnapshot,
-  type PendingMove,
-  type WorldPlan,
-  type WorldSnapshot,
-} from "../core/world.ts";
+import { TIME_DAY_MIN, createEmptyWorldSnapshot, type WorldPlan, type WorldSnapshot } from "../core/world.ts";
 import { boundNotices, makeNotice, type Notice } from "../core/notices.ts";
 import {
   CHECK_ID_PATTERN,
@@ -26,7 +20,6 @@ import {
   rollActCheck,
   type CheckOffer,
   type CheckResult,
-  type PendingCheck,
 } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
 import { applyCorrection, canonicalizeCorrectionEdits, type CorrectionEdit } from "../core/correction.ts";
@@ -45,7 +38,6 @@ import {
 import { rulesForVersion, RULES_VERSION, type RulesTable } from "../core/rules.ts";
 import {
   existingFromSnapshot,
-  isStateCapacityFailure,
   reduceSnapshotResponse,
   type ReducePlanInput,
   type ReduceSnapshotOptions,
@@ -215,7 +207,6 @@ import {
   type TurnRequestTuple,
   type TurnRoll,
   type TurnRollRequestTuple,
-  type TurnSuggestion,
   type TurnTiming,
 } from "../core/turn.ts";
 

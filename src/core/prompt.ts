@@ -24,7 +24,6 @@ import { isClosedQuestStatus, isLivePressureStatus, isOpenQuestStatus } from "./
 export { carryingLine, recordsCarryingLine } from "./world.ts";
 import {
   CHILD_SAFETY_RULE,
-  PROMPT_SYSTEM_CAPS,
   UNKNOWN_PROMPT_TOKEN_BUDGET,
   estimatePromptTokens,
   fitPromptBySteps,
@@ -33,7 +32,7 @@ import {
   type PromptMessage,
 } from "./prompt-base.ts";
 import { FAILURE_CODES } from "./codes.ts";
-import { campaignSection, repairTurn, type RepairKind, type SetupView } from "./prompt-shared.ts";
+import { campaignSection, repairTurn, type SetupView } from "./prompt-shared.ts";
 import {
   cutModelText,
   escapePatternText,
@@ -408,10 +407,6 @@ function sideSetupView(state: SideCutState): SetupView {
     omitWritingDirections: state.omitStyleText,
     omitTone: state.omitStyleText,
   };
-}
-
-function npcDisplayName(npc: WorldNpc): string {
-  return npc.knownToPlayer ? npc.name : `${npc.name} (name not known to the player)`;
 }
 
 function npcNameById(snapshot: WorldSnapshot, id: string | undefined): string | null {

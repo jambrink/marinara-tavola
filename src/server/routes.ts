@@ -14,7 +14,7 @@ function toResponse(result: RouteResult): Response {
 export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
   const wrap =
     (handler: RouteHandler) =>
-    async (request: Request, context: CapabilityWebRouteContext): Promise<Response> => {
+    async (_request: Request, context: CapabilityWebRouteContext): Promise<Response> => {
       try {
         const result = await handler(context);
         return toResponse(result);
@@ -92,7 +92,7 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     {
       method: "GET",
       path: "/campaigns/:id/backup",
-      handler: wrapRaw(async (request, context) => {
+      handler: wrapRaw(async (_request, context) => {
         if (context.query.format === "zip") {
           return service.handleExportCampaignZip(context.params.id);
         }

@@ -1785,7 +1785,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     lastReadTurn: lastReadContextTurn,
   });
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
-  const railPlaces = currentPage ? placeRunsForTurns(currentPage.turns) : [];
 
   // Hints evaluate over obvious React state only (no getClientRects, no DOM
   // queries). slotTurnId is only set on the live Play tab so an earlier page

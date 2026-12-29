@@ -1,5 +1,4 @@
 import {
-  reduceSpeakerCorrectionResponse,
   speakerCorrectionFailed,
   speakerCorrectionSucceeded,
   type SpeakerCorrectionState,

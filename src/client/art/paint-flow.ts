@@ -141,7 +141,7 @@ export async function settleGeneratedPainting<T>(
 // started commit and this recovery path must be allowed to settle.
 export async function commitReservedPaintingWithRecovery<T>(
   reserved: ArtJobStart,
-  image: string,
+  _image: string,
   options: {
     isCurrent: () => boolean;
     commit: (revision: number) => Promise<T>;

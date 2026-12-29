@@ -1,12 +1,7 @@
 import { truncateCodePoints } from "./canonical.ts";
 import type { Campaign } from "./campaign.ts";
 import type { ValidationIssue } from "./issues.ts";
-import {
-  CHILD_SAFETY_RULE,
-  buildRepairMessage,
-  promptCharactersOf,
-  type PromptMessage,
-} from "./prompt-base.ts";
+import { buildRepairMessage, promptCharactersOf, type PromptMessage } from "./prompt-base.ts";
 
 export {
   CHILD_SAFETY_RULE,

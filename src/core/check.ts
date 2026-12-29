@@ -18,7 +18,7 @@ import {
   SHA256_HEX_PATTERN,
 } from "./limits.ts";
 import { SAVE_VERSION } from "./save-version.ts";
-import { normalizeTraitLabel, type TraitEdge, type TraitEdgeKind } from "./traits.ts";
+import { normalizeTraitLabel } from "./traits.ts";
 
 // Narrative checks are pure game rules. This module has no I/O and no Node
 // imports. Hashing is injected so tests and the server can share the same code.

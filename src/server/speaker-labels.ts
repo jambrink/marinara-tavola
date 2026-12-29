@@ -281,7 +281,7 @@ export class SpeakerLabelsModule {
     if (!scan.ok || scan.spans.length === 0) return;
     const prospective: SpeakerAnnotationData = {
       status: "ready",
-      quotes: scan.spans.map((span, index) => ({
+      quotes: scan.spans.map((_span, index) => ({
         q: index + 1,
         speaker: "npc:999999",
         origin: "model",

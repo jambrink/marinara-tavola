@@ -230,7 +230,6 @@ export function validateNpcLinks(
     );
     if (bounded) return false;
   }
-  const remaining = () => Math.max(0, errorLimit - errors.length);
   for (const npcId of keys) {
     if (errors.length >= errorLimit) break;
     if (!NPC_ID_PATTERN.test(npcId)) {

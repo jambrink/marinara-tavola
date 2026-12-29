@@ -308,7 +308,6 @@ function validateFields(
   const built: Record<string, unknown> = {};
   const recordPath = `${path}.changes`;
   const targetRecord = recordId;
-  const npc = snapshot && targetRecord ? snapshot.npcs.find((entry) => entry.id === targetRecord) : null;
   const quest = snapshot && targetRecord ? snapshot.quests.find((entry) => entry.id === targetRecord) : null;
   const pressure =
     snapshot && targetRecord ? snapshot.pressures.find((entry) => entry.id === targetRecord) : null;
