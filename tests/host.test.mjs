@@ -13,6 +13,7 @@ import {
   createFakeLogger,
   createFakeWebHost,
   turnListCalls,
+  waitForCondition,
   waitForJob,
 } from "./fake-host.mjs";
 import { createHost } from "./host-kit.mjs";
@@ -495,6 +496,55 @@ test("unknown jobs return bounded errors", async (t) => {
   assert.equal(missingJobCancel.status, 404);
   const badJob = await host.invoke("GET", "/jobs/bad job id!");
   assert.equal(badJob.status, 400);
+});
+
+test("waitForCondition awaits an async predicate before returning", async () => {
+  let calls = 0;
+  await waitForCondition(
+    async () => {
+      calls += 1;
+      return calls >= 3;
+    },
+    "third predicate call",
+    1000,
+  );
+  assert.equal(calls, 3);
+});
+
+test("waitForCondition keeps waiting while an async predicate is pending", async () => {
+  let calls = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let returned = false;
+  const waiting = waitForCondition(
+    async () => {
+      calls += 1;
+      if (calls > 1) await gate;
+      return calls > 1;
+    },
+    "gated predicate",
+    1000,
+  ).then(() => {
+    returned = true;
+  });
+  for (let i = 0; i < 100 && calls < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  assert.equal(calls, 2, "the helper polls again after a false async result");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(returned, false, "the helper waits while the predicate promise is pending");
+  release();
+  await waiting;
+  assert.equal(returned, true);
+});
+
+test("waitForCondition throws after the timeout when an async predicate never passes", async () => {
+  await assert.rejects(
+    waitForCondition(async () => false, "never-true predicate", 30),
+    /Timeout waiting for never-true predicate/,
+  );
 });
 
 test("host routes never list turn documents", () => {

@@ -840,7 +840,7 @@ export function finishHost(t, host) {
 export async function waitForCondition(predicate, label, timeoutMs = 1500) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
   throw new Error(`Timeout waiting for ${label}`);
