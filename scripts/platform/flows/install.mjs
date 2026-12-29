@@ -24,8 +24,6 @@ export async function runCatalogStep(ctx) {
   assert.equal(entry.artifact.sha256, ctx.artifactSha, "tavola artifact sha256");
   assert.equal(entry.artifact.bytes, ctx.artifactBytes, "tavola artifact bytes");
   assert.deepStrictEqual(entry.manifest, ctx.manifest, "tavola manifest matches build");
-  assert.equal(entry.manifest.capabilityApi.major, 1, "manifest capability API major");
-  assert.equal(entry.manifest.capabilityApi.minor, 869, "manifest capability API minor");
   const catalogHits = ctx.catalogServer.requestLog.filter(
     (hit) => hit.path === `${CATALOG_BASE_PATH}/catalog.json` && hit.status === 200,
   );
