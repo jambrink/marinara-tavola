@@ -3,7 +3,7 @@
 Tavola bundles the following third-party software. Each license below is a
 permissive license (MIT), which allows bundling with this notice.
 
-## fflate 0.8.2
+## fflate 0.8.4
 
 - Source: https://github.com/101arrowz/fflate
 - License: MIT
@@ -13,7 +13,7 @@ permissive license (MIT), which allows bundling with this notice.
 ```
 MIT License
 
-Copyright (c) 2023 Arjun Barrett
+Copyright (c) 2026 Arjun Barrett
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

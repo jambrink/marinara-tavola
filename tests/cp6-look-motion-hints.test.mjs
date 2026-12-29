@@ -1005,7 +1005,7 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.equal(manifestMeta.capabilityApi.minor, 869);
   assert.equal(manifestMeta.engine.min, "2.5.4");
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(pkg.dependencies, { fflate: "0.8.2" }, "only the approved fflate runtime dependency");
+  assert.deepEqual(pkg.dependencies, { fflate: "0.8.4" }, "only the approved fflate runtime dependency");
   assert.deepEqual(Object.keys(pkg.devDependencies).sort(), [
     "@types/node",
     "@types/react",

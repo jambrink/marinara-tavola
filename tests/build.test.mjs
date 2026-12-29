@@ -646,7 +646,7 @@ test("build writes a hash-complete package, deterministic zip and valid catalog"
     const notices = await readFile(path.join(packageDir, "THIRD_PARTY_NOTICES.md"), "utf8");
     assert.ok(notices.includes("fflate"), "notices name fflate");
     assert.ok(notices.includes("MIT License"), "notices carry the MIT license text");
-    assert.ok(notices.includes("Copyright (c) 2023 Arjun Barrett"), "notices carry the copyright");
+    assert.ok(notices.includes("Copyright (c) 2026 Arjun Barrett"), "notices carry the copyright");
     assert.ok(
       builtServer.includes("fflate") || builtServer.includes("invalid block type"),
       "server bundle includes the fflate ZIP runtime",
