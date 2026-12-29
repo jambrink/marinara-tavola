@@ -867,6 +867,72 @@ test("Check decision edge matching shifts the tier and gates routine Say offers"
   assert.equal("onCost" in strayOnCost.offer, false);
 });
 
+test("Check decision top-level edge alias applies only when nested check.edge is absent", () => {
+  const traits = { strengths: ["charm", "stealth"], weakness: "brawling" };
+  const baseCheck = {
+    tier: "risky",
+    stake: "Talk the guard around",
+    onMiss: "The guard turns you away",
+  };
+
+  // Alias alone: top-level edge is read when check.edge is missing.
+  const aliasAlone = validateCheckDecision({ check: { ...baseCheck }, edge: "charm" }, { traits });
+  assert.equal(aliasAlone.status, "check");
+  assert.equal(aliasAlone.edgeDropped, false);
+  assert.deepEqual(aliasAlone.offer.edge, { label: "charm", kind: "strength" });
+  assert.equal(aliasAlone.offer.baseTier, "risky");
+  assert.equal(aliasAlone.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+  assert.equal(shiftedTier(aliasAlone.offer.baseTier, aliasAlone.offer.edge.kind), "easy");
+
+  // Alias with a weakness shifts the tier the other way.
+  const aliasWeakness = validateCheckDecision(
+    { check: { ...baseCheck, tier: "easy" }, edge: "brawling" },
+    { traits },
+  );
+  assert.equal(aliasWeakness.status, "check");
+  assert.deepEqual(aliasWeakness.offer.edge, { label: "brawling", kind: "weakness" });
+  assert.equal(aliasWeakness.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
+
+  // Nested key wins: check.edge present, top-level edge ignored (never merged).
+  const nestedWins = validateCheckDecision(
+    { check: { ...baseCheck, edge: "stealth" }, edge: "charm" },
+    { traits },
+  );
+  assert.equal(nestedWins.status, "check");
+  assert.deepEqual(nestedWins.offer.edge, { label: "stealth", kind: "strength" });
+  assert.equal(nestedWins.offer.successAt, CHECK_TIER_TABLE.easy.successAt);
+
+  // Nested explicit null wins over the alias: no edge, no shift.
+  const nestedNullWins = validateCheckDecision(
+    { check: { ...baseCheck, edge: null }, edge: "charm" },
+    { traits },
+  );
+  assert.equal(nestedNullWins.status, "check");
+  assert.equal(nestedNullWins.offer.edge, null);
+  assert.equal(nestedNullWins.edgeDropped, false);
+  assert.equal(nestedNullWins.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
+
+  // No check: the alias has no effect.
+  const noCheck = validateCheckDecision({ check: null, edge: "charm" }, { traits });
+  assert.deepEqual(noCheck, { ok: true, status: "none", checkDropped: false });
+
+  // Unknown alias label drops with the existing check_edge_dropped behavior.
+  const unknownAlias = validateCheckDecision({ check: { ...baseCheck }, edge: "archery" }, { traits });
+  assert.equal(unknownAlias.status, "check");
+  assert.equal(unknownAlias.edgeDropped, true);
+  assert.equal(unknownAlias.offer.edge, null);
+  assert.equal(unknownAlias.offer.successAt, CHECK_TIER_TABLE.risky.successAt);
+
+  // Unknown nested label still drops even when a valid alias is present.
+  const unknownNestedValidAlias = validateCheckDecision(
+    { check: { ...baseCheck, edge: "archery" }, edge: "charm" },
+    { traits },
+  );
+  assert.equal(unknownNestedValidAlias.status, "check");
+  assert.equal(unknownNestedValidAlias.edgeDropped, true);
+  assert.equal(unknownNestedValidAlias.offer.edge, null);
+});
+
 test("Check decision validation defaults and drops back off values without losing the check", () => {
   const base = { stake: "Cross", onCost: "Cost", onMiss: "Miss" };
   const missing = validateCheckDecision({ check: { tier: "risky", ...base } });

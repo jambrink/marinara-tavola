@@ -1253,6 +1253,8 @@ const CLOSING_DIRECTION_TAIL =
   "The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.";
 const WORLD_RESOLVES_BODY =
   "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.";
+export const WORLD_RESOLVES_ENDING =
+  " End with the player character where they are. Do not move them, pass time for them, or decide what they do next.";
 const TURN_BEAT_TAIL =
   "Show this change of meaning now, where the player character is, through events they perceive. Do not move them or cut forward in time. Do not decide the player character's actions.";
 const CONCLUSION_APPROACH_TAIL =
@@ -1308,9 +1310,9 @@ function directionBlock(input: NarratorPromptInput): string {
   }
   if (direction.kind === "world_resolves") {
     if (!thread) {
-      return `DIRECTION (world resolves): ${WORLD_RESOLVES_BODY}${NARRATOR_AFTERMATH_SUFFIX}`;
+      return `DIRECTION (world resolves): ${WORLD_RESOLVES_BODY}${WORLD_RESOLVES_ENDING}`;
     }
-    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. ${WORLD_RESOLVES_BODY}${NARRATOR_AFTERMATH_SUFFIX}`;
+    return `DIRECTION (thread ${thread.id} — world resolves): ${thread.conclusion}. ${WORLD_RESOLVES_BODY}${WORLD_RESOLVES_ENDING}`;
   }
   if (direction.kind === "main_beat") {
     if (!thread) {

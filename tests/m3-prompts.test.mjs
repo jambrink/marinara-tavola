@@ -34,6 +34,7 @@ import {
   NARRATOR_AFTERMATH_SUFFIX,
   NARRATOR_SECOND_PERSON_RULE,
   NARRATOR_SYSTEM_TEMPLATE,
+  WORLD_RESOLVES_ENDING,
   OPENING_LOCATION_HEADING,
   OPENING_SCENERY_HEADER,
   OPENING_SCENERY_RULE,
@@ -2316,7 +2317,8 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
       "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.",
     ),
   );
-  assert.ok(worldResolvesDirection.includes(NARRATOR_AFTERMATH_SUFFIX));
+  assert.ok(worldResolvesDirection.includes(WORLD_RESOLVES_ENDING));
+  assert.ok(!worldResolvesDirection.includes(NARRATOR_AFTERMATH_SUFFIX));
 
   const beatDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -5803,10 +5805,19 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
     buildNarratorMessages({ ...base, direction: { kind: "world_resolves", threadId } })
       .map((message) => message.content)
       .join("\n");
-  for (const text of [worldDirectionText("thread:1"), worldDirectionText("thread:missing")]) {
-    assert.ok(text.includes(NARRATOR_AFTERMATH_SUFFIX), text.slice(-600));
-    assert.ok(text.includes("how much time passes"));
-    assert.ok(text.includes("how they leave this place"));
+  const worldDirectionLine = (threadId) =>
+    worldDirectionText(threadId)
+      .split("\n")
+      .find((line) => line.startsWith("DIRECTION"));
+  for (const threadId of ["thread:1", "thread:missing"]) {
+    const text = worldDirectionText(threadId);
+    const line = worldDirectionLine(threadId);
+    assert.ok(text.includes(WORLD_RESOLVES_ENDING), text.slice(-600));
+    assert.ok(line.includes(WORLD_RESOLVES_ENDING), line);
+    assert.ok(!line.includes(NARRATOR_AFTERMATH_SUFFIX), line);
+    assert.ok(!line.includes("how much time passes"), line);
+    assert.ok(!line.includes("how they leave this place"), line);
+    assert.ok(!line.includes("cut: say how they leave"), line);
   }
 });
 
@@ -5869,11 +5880,11 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
   assert.equal(directionLine({ kind: "closing", threadId: "thread:missing" }), `DIRECTION: ${arrivalTail}`);
   assert.equal(
     directionLine({ kind: "world_resolves", threadId: "thread:1" }),
-    `DIRECTION (thread thread:1 — world resolves): ${conclusion}. ${worldResolvesBody}${NARRATOR_AFTERMATH_SUFFIX}`,
+    `DIRECTION (thread thread:1 — world resolves): ${conclusion}. ${worldResolvesBody}${WORLD_RESOLVES_ENDING}`,
   );
   assert.equal(
     directionLine({ kind: "world_resolves", threadId: "thread:missing" }),
-    `DIRECTION (world resolves): ${worldResolvesBody}${NARRATOR_AFTERMATH_SUFFIX}`,
+    `DIRECTION (world resolves): ${worldResolvesBody}${WORLD_RESOLVES_ENDING}`,
   );
   assert.equal(
     directionLine({ kind: "main_beat", threadId: "thread:1", beat: "turn" }),
@@ -6032,4 +6043,87 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
   assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5600);
   assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
   assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
+});
+
+test("world_resolves directions end with the player in place and carry no cut/leave wording; ordinary aftermath keeps its suffix", () => {
+  const cutLeavePhrases = [
+    "cut: say how they leave",
+    "how they leave this place",
+    "how much time passes",
+    "end where they are free to act",
+  ];
+  const directionLineOf = (input) =>
+    buildNarratorMessages(input)
+      .map((message) => message.content)
+      .join("\n")
+      .split("\n")
+      .find((line) => line.startsWith("DIRECTION"));
+
+  const finalePlan = plan({
+    chapter: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
+    threads: [
+      planThread("thread:1", {
+        stage: "finale",
+        stageAct: 8,
+        conclusionDeliveredAct: 8,
+        conclusion: "The stranger offers wealth for the seal.",
+      }),
+    ],
+    closingDirectionAct: 8,
+    finaleIdleActs: 4,
+  });
+  const base = {
+    campaign: campaign(),
+    snapshot: snapshot({ plan: finalePlan }),
+    plan: finalePlan,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Watch the door." },
+  };
+
+  // Both world_resolves forms: new ending present, no cut/leave wording.
+  for (const threadId of ["thread:1", "thread:missing"]) {
+    const line = directionLineOf({ ...base, direction: { kind: "world_resolves", threadId } });
+    assert.ok(line.includes(WORLD_RESOLVES_ENDING), line);
+    assert.ok(
+      line.includes(
+        "End with the player character where they are. Do not move them, pass time for them, or decide what they do next.",
+      ),
+      line,
+    );
+    for (const phrase of cutLeavePhrases) {
+      assert.ok(!line.includes(phrase), `${threadId}: ${phrase} in: ${line}`);
+    }
+    assert.ok(!line.includes(NARRATOR_AFTERMATH_SUFFIX), line);
+    // The no-invent body text is preserved exactly before the new ending.
+    assert.ok(
+      line.includes(
+        "do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.",
+      ),
+      line,
+    );
+  }
+
+  // Ordinary player-close aftermath keeps its existing suffix unchanged.
+  const aftermathPlan = plan({
+    chapter: 1,
+    storyStartChapter: 1,
+    storyChapters: 3,
+    mainVacant: true,
+    pendingChapterEnd: "thread:1",
+    closeHow: "You spared the heir.",
+  });
+  const aftermathLine = directionLineOf({
+    campaign: campaign(),
+    snapshot: snapshot({ plan: aftermathPlan }),
+    plan: aftermathPlan,
+    opening: false,
+    recentTurns: [],
+    action: { kind: "do", text: "Wait." },
+    direction: { kind: "aftermath" },
+  });
+  assert.ok(aftermathLine.includes(NARRATOR_AFTERMATH_SUFFIX), aftermathLine);
+  assert.ok(aftermathLine.includes("how they leave this place"), aftermathLine);
 });

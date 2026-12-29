@@ -130,7 +130,12 @@ export function validateCheckDecision(
   if (context.actionKind === "say" && baseTier === "routine") {
     return { ok: true, status: "none", checkDropped: true };
   }
-  const match = matchTraitEdge(context.traits ?? null, rawCheck.edge);
+  // A top-level `edge` is accepted as an alias only when the nested
+  // `check.edge` key is absent; a present nested key always wins and the two
+  // are never merged. With no check (`check: null`) the alias has no effect
+  // (early return above).
+  const rawEdge = Object.prototype.hasOwnProperty.call(rawCheck, "edge") ? rawCheck.edge : input.edge;
+  const match = matchTraitEdge(context.traits ?? null, rawEdge);
   const edge = match.edge;
   // The target and odds use the edge-shifted tier; pause versus instant and
   // Back off availability follow the GM's base tier.

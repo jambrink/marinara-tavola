@@ -7,6 +7,7 @@ import {
   OPENING_SCENERY_HEADER,
   outcomeDirection,
   RECORDS_FINALE_HOW_SENTENCE,
+  WORLD_RESOLVES_ENDING,
 } from "../src/core/prompt.ts";
 import { carryingLine, storyEnded } from "../src/core/world.ts";
 import { planOutputExhaustedNotice } from "../src/client/pure.ts";
@@ -5943,7 +5944,8 @@ test("beta.13 test 3a host: world_resolves player choice and world close at 4-id
       const firstNarratorPrompts = narratorPromptTexts(host).slice(narratorBefore);
       assert.equal(firstNarratorPrompts.length, 1, label);
       assert.ok(firstNarratorPrompts[0].includes("DIRECTION (thread thread:1 — world resolves)"), label);
-      assert.ok(firstNarratorPrompts[0].includes(NARRATOR_AFTERMATH_SUFFIX), label);
+      assert.ok(firstNarratorPrompts[0].includes(WORLD_RESOLVES_ENDING), label);
+      assert.ok(!firstNarratorPrompts[0].includes(NARRATOR_AFTERMATH_SUFFIX), label);
 
       // Next act: no aftermath and no second chapter end (chapter Replan opens chapter 2 instead).
       const narratorBeforeNext = narratorPromptTexts(host).length;
