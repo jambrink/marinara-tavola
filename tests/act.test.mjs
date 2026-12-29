@@ -290,6 +290,43 @@ test("empty reduction succeeds for every Turn kind and advances code-owned effec
   void pendingCheck;
 });
 
+test("roll and back_off with a null or undefined parent return invalid_input with parent.invalid instead of throwing", () => {
+  for (const kind of ["roll", "back_off"]) {
+    for (const parent of [null, undefined]) {
+      const label = `${kind} with a ${String(parent)} parent`;
+      const result = reduceSnapshotResponse(records(), {
+        kind,
+        rngKey: RNG,
+        parent,
+        rulesVersion: SAVE_VERSION,
+      });
+      assert.equal(result.ok, false, label);
+      assert.equal(result.code, "invalid_input", label);
+      assert.equal(
+        result.issues.some((entry) => entry.path === "parent" && entry.code === "parent.invalid"),
+        true,
+        `${label} includes parent.invalid`,
+      );
+    }
+  }
+});
+
+test("reduceSnapshotResponse prologue keeps issue order for a bad rngKey and story point", () => {
+  const result = reduceSnapshotResponse(records(), {
+    kind: "roll",
+    rngKey: "not-a-valid-key",
+    parent: null,
+    storyPoint: 0,
+    rulesVersion: SAVE_VERSION,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "invalid_input");
+  assert.deepEqual(
+    result.issues.map((entry) => entry.code),
+    ["rngKey.invalid", "storyPoint.invalid", "parent.invalid"],
+  );
+});
+
 test("roll and backoff response checks are code-owned and copied", () => {
   const open = opening();
   const offer = checkTierFields("risky", { stake: "Force", onMiss: "Miss" });

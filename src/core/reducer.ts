@@ -404,7 +404,7 @@ export function reduceSnapshotResponse(
       issue("plan", "plan.unexpected", "A regenerated act copies only a chapter Replan application."),
     );
   }
-  if (options.kind === "roll" || options.kind === "back_off") {
+  if ((options.kind === "roll" || options.kind === "back_off") && isPlainObject(parent)) {
     if (!parent.pendingCheck) {
       inputIssues.push(issue("checkId", "check.not_pending", "A resolving turn needs a pending check."));
     } else if (options.checkId !== undefined && options.checkId !== parent.pendingCheck.id) {
