@@ -17,7 +17,7 @@
     "test:host": "node --test tests/host.test.mjs tests/opening-host.test.mjs tests/turns-host.test.mjs tests/history-host.test.mjs tests/backup-host.test.mjs tests/backup-zip-host.test.mjs tests/redaction-host.test.mjs tests/reader-host.test.mjs tests/m3-flow-host.test.mjs tests/m3-setup-host.test.mjs tests/turn-feedback-host.test.mjs tests/speaker-labels-host.test.mjs tests/story-lines-host.test.mjs tests/art-host.test.mjs tests/art-generation-host.test.mjs",
     "build": "node scripts/build.mjs",
     "catalog": "node scripts/build.mjs --catalog-only",
-    "release:prepare": "node scripts/release-prepare.mjs",
+    "release:prepare": "npm audit --audit-level=moderate && node scripts/release-prepare.mjs",
     "test:platform": "node scripts/platform/run-platform.mjs"
   },
   "devDependencies": {
