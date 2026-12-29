@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { activate } from "../src/server/index.ts";
+import { CampaignQueue } from "../src/server/queue.ts";
 import { recoverCampaignProgress } from "../src/server/recovery.ts";
 import { CAMPAIGN_BODY_MAX_BYTES, createTavolaService } from "../src/server/service.ts";
 import { tavolaWebRoutes } from "../src/server/routes.ts";
@@ -1084,4 +1085,64 @@ test("Turn and campaign removal invalidate same-revision classifications", async
     { ok: true },
     "campaign removal clears classifications for every Turn revision",
   );
+});
+
+test("campaign queue isolates a rejected task so later tasks still run", async () => {
+  const queue = new CampaignQueue();
+  const order = [];
+  const first = queue.run("camp-a", () => {
+    order.push("first");
+    throw new Error("boom");
+  });
+  const second = queue.run("camp-a", () => {
+    order.push("second");
+  });
+  await assert.rejects(first, /boom/);
+  await second;
+  assert.deepEqual(order, ["first", "second"]);
+  // The rejection did not poison the chain: a later task runs immediately.
+  await queue.run("camp-a", () => {
+    order.push("third");
+  });
+  assert.deepEqual(order, ["first", "second", "third"]);
+});
+
+test("campaign queue drops settled chains by tail identity without growing", async () => {
+  const queue = new CampaignQueue();
+  // The chains map is private state, read here only to assert cleanup.
+  const chains = queue.chains;
+  // One macrotask drains every pending microtask, so a settled tail's cleanup
+  // has run by the time this resolves.
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+  // A settled chain is removed once its tail settles.
+  await queue.run("camp-a", () => {});
+  await flush();
+  assert.equal(chains.has("camp-a"), false, "the settled chain is removed");
+
+  // A superseded tail's settlement does not remove the newer chain.
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = queue.run("camp-b", () => {});
+  const staleTail = chains.get("camp-b");
+  const second = queue.run("camp-b", () => gate);
+  const liveTail = chains.get("camp-b");
+  assert.notEqual(staleTail, liveTail);
+  await first;
+  // The stale tail's cleanup was registered before this await, so it has run.
+  await staleTail;
+  assert.equal(chains.get("camp-b"), liveTail, "the newer chain survives the stale cleanup");
+  release();
+  await second;
+  await flush();
+  assert.equal(chains.has("camp-b"), false, "the newer chain is removed once it settles");
+
+  // Sequential runs across many campaigns leave no growth behind.
+  for (let index = 0; index < 24; index += 1) {
+    await queue.run(`camp-${index}`, () => {});
+  }
+  await flush();
+  assert.equal(chains.size, 0, "no chain survives its settlement");
 });

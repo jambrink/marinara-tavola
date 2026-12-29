@@ -230,7 +230,8 @@ export class SpeakerLabelsModule {
   // One in-flight slot per campaign. Claimed synchronously inside the campaign
   // queue task so concurrent ensures dedupe deterministically to one call.
   private readonly slots = new Map<string, SlotEntry>();
-  // Bounded in-memory per-Turn view state for outcomes that never persist.
+  // Bounded in-memory per-Turn view state for outcomes that never persist,
+  // capped per campaign and across campaigns.
   private readonly transient = new Map<string, Map<string, TransientEntry>>();
 
   constructor(host: SpeakerLabelsHost) {
@@ -239,9 +240,21 @@ export class SpeakerLabelsModule {
 
   private transientFor(campaignId: string): Map<string, TransientEntry> {
     let map = this.transient.get(campaignId);
-    if (map === undefined) {
-      map = new Map();
+    if (map !== undefined) {
+      // Refresh insertion order so the bound evicts the least recently used campaign.
+      this.transient.delete(campaignId);
       this.transient.set(campaignId, map);
+      return map;
+    }
+    map = new Map();
+    this.transient.set(campaignId, map);
+    // Evict the oldest campaign's whole inner map above the bound. Transient
+    // entries never persist, so an evicted campaign reads exactly as it would
+    // after a process restart.
+    while (this.transient.size > SPEAKER_LABEL_LIMITS.transientCampaignsMax) {
+      const oldest = this.transient.keys().next().value;
+      if (oldest === undefined) break;
+      this.transient.delete(oldest);
     }
     return map;
   }

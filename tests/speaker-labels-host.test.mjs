@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { canonicalJsonLength } from "../src/core/canonical.ts";
 import { ROUTE_ERROR_CODES } from "../src/core/codes.ts";
-import { TURN_ANNOTATION_LIMITS } from "../src/core/limits.ts";
+import { SPEAKER_LABEL_LIMITS, TURN_ANNOTATION_LIMITS } from "../src/core/limits.ts";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { SPEAKER_SYSTEM_TEXT } from "../src/core/speaker-labels.ts";
 import { callKindOf, scriptedChat } from "./fake-host.mjs";
@@ -129,6 +129,12 @@ function storedAnnotations(host, campaignId) {
 
 function storedSpeaker(host, campaignId, turnId) {
   return storedAnnotations(host, campaignId).find((entry) => entry.turnId === turnId)?.speaker;
+}
+
+// The speaker module is created lazily by the first speaker route call. Its
+// transient map is private state, read here only to assert the campaign bound.
+function transientCampaigns(host) {
+  return host.service.speakerLabelsModule?.transient;
 }
 
 // Seeds synthetic nodes and filler annotation records so the shared canonical
@@ -1980,4 +1986,96 @@ test("freeing note space lets an ordinary ensure start work when nothing is stor
     { q: 2, speaker: "you" },
   ]);
   assert.equal(speakerCalls(host).length, 2);
+});
+
+test("transient view state is capped across campaigns and evicts the least recently used", async (t) => {
+  const host = await createHost(
+    t,
+    {
+      "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
+      "conn-spk": {
+        chat: () => {
+          throw new Error("provider down");
+        },
+      },
+    },
+    // The bound wave opens more campaigns than the default job cap allows.
+    { jobManagerOptions: { maxJobs: 256 } },
+  );
+  const bound = SPEAKER_LABEL_LIMITS.transientCampaignsMax;
+
+  // Opens a campaign with a quoted opening and speaker labels enabled.
+  const openQuoted = async (requestId) => {
+    const created = await createCampaign(host);
+    const campaignId = created.campaign.id;
+    const opened = await openCampaign(host, campaignId, requestId);
+    await enableSpeaker(host, campaignId);
+    return { campaignId, turnId: opened.turnId };
+  };
+
+  // Two campaigns hold a real transient outcome each.
+  const first = await openQuoted("req-bound-a");
+  await ensureLabels(host, first.campaignId, first.turnId);
+  const firstFailed = await waitForLabels(
+    host,
+    first.campaignId,
+    first.turnId,
+    (l) => l.status === "failed",
+    "failed",
+  );
+  assert.equal(firstFailed.labels.reason, "transient");
+  const second = await openQuoted("req-bound-b");
+  await ensureLabels(host, second.campaignId, second.turnId);
+  await waitForLabels(host, second.campaignId, second.turnId, (l) => l.status === "failed", "failed");
+
+  // Touching the first campaign refreshes it ahead of the second.
+  const refreshed = await getLabels(host, first.campaignId, first.turnId);
+  assert.equal(refreshed.labels.status, "failed");
+  assert.equal(refreshed.labels.reason, "transient");
+
+  // Newer campaigns fill the bound; the untouched second campaign is oldest.
+  const fillers = [];
+  for (let index = 0; index < bound - 1; index += 1) {
+    const filler = await openQuoted(`req-bound-fill-${index}`);
+    fillers.push(filler);
+    const status = await getLabels(host, filler.campaignId, filler.turnId);
+    assert.equal(status.labels.status, "idle");
+  }
+  const map = transientCampaigns(host);
+  assert.equal(map.size, bound);
+  assert.equal(map.has(first.campaignId), true);
+  assert.equal(map.has(second.campaignId), false, "the least recently used campaign is evicted");
+  assert.equal(map.has(fillers[fillers.length - 1].campaignId), true);
+
+  // The live campaign keeps its transient view; the evicted campaign reads
+  // exactly as it would after a process restart, and the bound still holds.
+  const liveStatus = await getLabels(host, first.campaignId, first.turnId);
+  assert.equal(liveStatus.labels.status, "failed");
+  assert.equal(liveStatus.labels.reason, "transient");
+  assert.equal(liveStatus.labels.retryAvailable, true);
+  const evictedStatus = await getLabels(host, second.campaignId, second.turnId);
+  assert.equal(evictedStatus.labels.status, "idle");
+  assert.equal(evictedStatus.labels.retryAvailable, true);
+  assert.equal(transientCampaigns(host).size, bound, "the bound holds after re-creation");
+});
+
+test("dispose clears transient view state for every campaign", async (t) => {
+  const host = await createHost(t, {
+    "conn-1": { chat: storyChat({ opening: QUOTED_OPENING, act: QUOTED_ACT }) },
+    "conn-spk": {
+      chat: () => {
+        throw new Error("provider down");
+      },
+    },
+  });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(host, campaignId);
+  await enableSpeaker(host, campaignId);
+  await ensureLabels(host, campaignId, opened.turnId);
+  await waitForLabels(host, campaignId, opened.turnId, (l) => l.status === "failed", "failed");
+  const map = transientCampaigns(host);
+  assert.equal(map.has(campaignId), true);
+  host.cleanup();
+  assert.equal(map.size, 0, "dispose clears the whole transient map");
 });

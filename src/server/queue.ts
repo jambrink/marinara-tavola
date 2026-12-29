@@ -9,13 +9,16 @@ export class CampaignQueue {
       () => task(),
       () => task(),
     );
-    this.chains.set(
-      campaignId,
-      run.then(
-        () => undefined,
-        () => undefined,
-      ),
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
     );
+    this.chains.set(campaignId, tail);
+    // Drop the settled chain only when the map still holds this exact tail, so
+    // an older task's cleanup never deletes a newer chain for the campaign.
+    void tail.then(() => {
+      if (this.chains.get(campaignId) === tail) this.chains.delete(campaignId);
+    });
     return run;
   }
 

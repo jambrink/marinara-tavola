@@ -96,7 +96,8 @@ export const TURN_ANNOTATION_LIMITS = Object.freeze({
 // system text is pinned against it in tests and is deliberately not part of
 // PROMPT_SYSTEM_CAPS. The named-near radius is the proximity window, in UTF-16
 // units, that tags a named candidate as near a quote span. The transient map
-// bound keeps in-memory per-Turn view state bounded on long campaigns.
+// bounds keep in-memory per-Turn view state bounded on long campaigns and cap
+// how many campaigns hold that state at once.
 export const SPEAKER_LABEL_LIMITS = Object.freeze({
   outputTokenCap: 1024,
   candidateNameCodePointsMax: 80,
@@ -104,6 +105,7 @@ export const SPEAKER_LABEL_LIMITS = Object.freeze({
   modelTimeoutMs: 25000,
   namedNearRadiusUtf16: 400,
   transientEntriesMaxPerCampaign: 64,
+  transientCampaignsMax: 64,
 });
 
 export const PROBE_LIMITS = Object.freeze({
