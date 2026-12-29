@@ -160,7 +160,10 @@ async function loadMirror(source) {
   }
   let raw;
   if (/^https:\/\//iu.test(source)) {
-    const response = await fetch(source, { headers: { Accept: "application/json" } });
+    const response = await fetch(source, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!response.ok) throw new Error(`Mirror catalog request failed with HTTP ${response.status}`);
     raw = await response.text();
   } else {
