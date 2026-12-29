@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CHILD_SAFETY_RULE,
+  DECISION_MISSED_PREFIX as MISSED_DECISION_PREFIX,
+  DECISION_SECURED_PREFIX as SECURED_DECISION_PREFIX,
   NARRATOR_AFTERMATH_SUFFIX,
+  NARRATOR_CORNERED_SUFFIX as CORNERED_SUFFIX,
+  NARRATOR_MISSED_PREFIX as MISSED_NARRATOR_PREFIX,
+  NARRATOR_SECURED_PREFIX as SECURED_NARRATOR_PREFIX,
   NARRATOR_STORY_END_PREFIX,
   OPENING_SCENERY_HEADER,
   outcomeDirection,
@@ -41,17 +46,6 @@ function lastUser(messages) {
   }
   return "";
 }
-
-const SECURED_NARRATOR_PREFIX =
-  "Secured this chapter (keep; do not take back, devalue, or threaten again unless the player character puts it at risk): ";
-const SECURED_DECISION_PREFIX =
-  "Secured this chapter (stay won unless the player character puts them at risk again): ";
-const MISSED_NARRATOR_PREFIX =
-  "Missed in this scene (approach closed; if the player repeats it, show it still closed, not success): ";
-const MISSED_DECISION_PREFIX =
-  "Missed in this scene (no check on a listed approach unless the action tries a new approach or says what changed): ";
-const CORNERED_SUFFIX =
-  " This is another miss in this scene. End the scene with this miss's stated result: the player character is driven off, taken, or slips away, and the story moves to a later moment. Say briefly how the player character gets there. No ally moves the player character or chooses the way out for them; only the stated miss does. The player character keeps everything already held.";
 
 const seedFor = (tail) => tail.padStart(32, "0");
 
