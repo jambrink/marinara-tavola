@@ -5,6 +5,9 @@ import { BACKUP_FORMAT, BACKUP_FORMAT_VERSION, validateBackupEnvelope } from "..
 import { sha256 } from "./hash.mjs";
 import { checkTierFor } from "../src/core/check.ts";
 import { campaignStateLabel } from "../src/client/pure.ts";
+import { BackupManager } from "../src/server/backup.ts";
+import { CampaignQueue } from "../src/server/queue.ts";
+import { TavolaDocumentStore } from "../src/server/store.ts";
 import { responseOk, turnListCalls } from "./fake-host.mjs";
 import {
   commitAct,
@@ -2119,4 +2122,74 @@ test("backup routes round-trip startsFinale closes and world_resolves player-cho
     }
     assert.deepEqual(writeCounts(rejectHost.documents), { create: 0, update: 0, remove: 0 }, entry.name);
   }
+});
+
+test("backup import invalidates same-revision Turn classifications", async (t) => {
+  const source = await createHost(t, { "conn-1": {} });
+  const created = await createCampaign(source);
+  await openCampaign(source, created.campaign.id);
+  const exported = await source.invoke("GET", `/campaigns/${created.campaign.id}/backup`);
+  assert.equal(exported.status, 200, JSON.stringify(exported.body));
+  const envelope = exported.body;
+  const sourceTurn = envelope.turns[0];
+  const target = await createHost(t, { "conn-1": {} });
+  const store = new TavolaDocumentStore(target.documents.store);
+  const otherId = "tavola:turn:00000000-0000-4000-8000-000000000103";
+  const writeRaw = async (data) => {
+    const current = target.documents.peek(otherId);
+    if (current) {
+      assert.equal(current.revision, 1, "the replacement keeps the cached revision key");
+      assert.equal(await target.documents.store.remove("tavola", otherId, current.revision), true);
+    }
+    await target.documents.store.create({
+      id: otherId,
+      packageId: "tavola",
+      kind: "turn",
+      name: otherId,
+      description: "",
+      data,
+      createdAt: data.createdAt,
+      updatedAt: data.createdAt,
+    });
+  };
+
+  // This entry is not one of the Turns created by the import. Only the
+  // import-wide invalidation can clear it before the same-revision replacement.
+  await writeRaw({ ...sourceTurn, id: otherId, schemaVersion: SAVE_VERSION - 1 });
+  assert.deepEqual(await store.readTurn(otherId, { classificationOnly: true }), {
+    ok: false,
+    reason: "older",
+    schemaVersion: SAVE_VERSION - 1,
+    errors: [],
+  });
+
+  const queue = new CampaignQueue();
+  t.after(() => queue.dispose());
+  const uuids = ["00000000-0000-4000-8000-000000000101", "00000000-0000-4000-8000-000000000102"];
+  let uuidIndex = 0;
+  const manager = new BackupManager({
+    store,
+    queue,
+    now: () => "2026-12-29T00:00:00.000Z",
+    uuid: () => {
+      const value = uuids[uuidIndex];
+      uuidIndex += 1;
+      if (value === undefined) throw new Error("Unexpected import UUID request");
+      return value;
+    },
+    nextSeed: () => "0000000000000000000000000000000a",
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    sha256,
+    recoverFirstTouch: async () => ({ ok: true }),
+  });
+  const imported = await manager.importCampaign(structuredClone(envelope));
+  assert.equal(imported.status, 201, JSON.stringify(imported.body));
+  const importedId = imported.body.campaign.id;
+
+  await writeRaw({ ...sourceTurn, id: otherId, campaignId: importedId });
+  assert.deepEqual(
+    await store.readTurn(otherId, { classificationOnly: true }),
+    { ok: true },
+    "the imported walk cannot hit the pre-import classification",
+  );
 });

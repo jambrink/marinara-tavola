@@ -607,7 +607,9 @@ export class TavolaService {
       }
       let unsupportedHead: "older" | "newer" | "invalid" | null = null;
       if (progressRead.progress?.headTurnId !== null && progressRead.progress?.headTurnId !== undefined) {
-        const headRead = await this.store.readTurn(progressRead.progress.headTurnId);
+        const headRead = await this.store.readTurn(progressRead.progress.headTurnId, {
+          classificationOnly: true,
+        });
         if (!headRead.ok && headRead.reason !== "not_found") unsupportedHead = headRead.reason;
       }
       if (unsupportedHead !== null) {
@@ -1060,7 +1062,7 @@ export class TavolaService {
       visited.add(cursor);
       const node = progressRead.progress.nodes.find((entry) => entry.turnId === cursor);
       if (!node) break;
-      const turnRead = await this.store.readTurn(cursor);
+      const turnRead = await this.store.readTurn(cursor, { classificationOnly: true });
       if (!turnRead.ok && turnRead.reason !== "not_found") return turnRead.reason;
       cursor = node.parentId;
     }
@@ -2382,6 +2384,7 @@ export class TavolaService {
     this.speakerLabelsModule?.dispose();
     this.queue.dispose();
     this.recovered.clear();
+    this.store.clearTurnClassificationCache();
   }
 }
 

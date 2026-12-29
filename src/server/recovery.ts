@@ -244,7 +244,7 @@ export async function recoverCampaignProgress(
       visited.add(cursor);
       const node = read.progress.nodes.find((entry) => entry.turnId === cursor);
       if (!node) break;
-      const turnRead = await store.readTurn(cursor);
+      const turnRead = await store.readTurn(cursor, { classificationOnly: true });
       if (!turnRead.ok && turnRead.reason !== "not_found") {
         return {
           ok: false,
@@ -265,7 +265,7 @@ export async function recoverCampaignProgress(
         visited.add(tipCursor);
         const node = read.progress.nodes.find((entry) => entry.turnId === tipCursor);
         if (!node) break;
-        const turnRead = await store.readTurn(tipCursor);
+        const turnRead = await store.readTurn(tipCursor, { classificationOnly: true });
         if (!turnRead.ok && turnRead.reason !== "not_found") {
           return {
             ok: false,

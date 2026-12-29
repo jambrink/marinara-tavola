@@ -482,6 +482,7 @@ export class BackupManager {
   }
 
   private async importCampaignInner(body: unknown): Promise<RouteResult> {
+    this.store.clearTurnClassificationCache();
     if (jsonByteLength(body) > this.maxBytes) return bodyTooLarge();
     const versionRefusal = backupVersionRefusal(body);
     if (versionRefusal) return versionRefusal;
@@ -519,6 +520,7 @@ export class BackupManager {
   // caps, envelope validation, manifest cross-check) runs before the first
   // write, so a corrupt, oversize, or incomplete archive imports nothing.
   private async importCampaignZipInner(bytes: Uint8Array): Promise<RouteResult> {
+    this.store.clearTurnClassificationCache();
     if (bytes.byteLength > BACKUP_ZIP_BODY_MAX_BYTES) {
       return {
         status: 413,
@@ -590,6 +592,7 @@ export class BackupManager {
       });
     } finally {
       this.importsInProgress.delete(newCampaignId);
+      this.store.clearTurnClassificationCache();
     }
   }
 
@@ -738,6 +741,15 @@ export class BackupManager {
   // runs only while the stored lifecycle is "importing"; a ready campaign is
   // never deleted.
   async cleanupImport(campaignId: string): Promise<CleanupResult> {
+    this.store.clearTurnClassificationCache();
+    try {
+      return await this.cleanupImportInner(campaignId);
+    } finally {
+      this.store.clearTurnClassificationCache();
+    }
+  }
+
+  private async cleanupImportInner(campaignId: string): Promise<CleanupResult> {
     let campaignRead;
     try {
       campaignRead = await this.store.readCampaignRecord(campaignId);
@@ -814,7 +826,14 @@ export class BackupManager {
   // unindexed Turns), delete Progress, then delete the Campaign last. Only this
   // path lists the turn document kind.
   removeUnsupportedCampaign(campaignId: string): Promise<RouteResult> {
-    return this.queue.run(campaignId, () => this.removeUnsupportedCampaignInQueue(campaignId));
+    return this.queue.run(campaignId, async () => {
+      this.store.clearTurnClassificationCache();
+      try {
+        return await this.removeUnsupportedCampaignInQueue(campaignId);
+      } finally {
+        this.store.clearTurnClassificationCache();
+      }
+    });
   }
 
   private async removeUnsupportedCampaignInQueue(campaignId: string): Promise<RouteResult> {

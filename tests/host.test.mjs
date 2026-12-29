@@ -5,6 +5,8 @@ import { activate } from "../src/server/index.ts";
 import { recoverCampaignProgress } from "../src/server/recovery.ts";
 import { CAMPAIGN_BODY_MAX_BYTES, createTavolaService } from "../src/server/service.ts";
 import { tavolaWebRoutes } from "../src/server/routes.ts";
+import { TavolaDocumentStore } from "../src/server/store.ts";
+import { TurnClassificationCache } from "../src/server/turn-classification-cache.ts";
 import {
   campaignBody,
   createFakeActivation,
@@ -16,7 +18,7 @@ import {
   waitForCondition,
   waitForJob,
 } from "./fake-host.mjs";
-import { createHost } from "./host-kit.mjs";
+import { createHost, openCampaign } from "./host-kit.mjs";
 
 async function setup(connectionDefinitions = { "conn-1": {} }) {
   const documents = createFakeDocuments();
@@ -923,4 +925,163 @@ test("activate refuses an Engine without api.files", async () => {
     },
   };
   await assert.rejects(() => activate(context), /package files/u);
+});
+
+test("Turn classification cache uses a bounded LRU and invalidates every revision", () => {
+  const cache = new TurnClassificationCache(2);
+  const valid = { ok: true };
+  const older = { ok: false, reason: "older", schemaVersion: SAVE_VERSION - 1, errors: [] };
+  cache.set("turn-a", 1, valid);
+  cache.set("turn-b", 1, older);
+  assert.equal(cache.size, 2);
+  assert.deepEqual(cache.get("turn-a", 1), valid);
+  cache.set("turn-c", 1, valid);
+  assert.equal(cache.has("turn-b", 1), false, "the least recently used entry is evicted");
+  assert.equal(cache.has("turn-a", 1), true);
+  assert.equal(cache.has("turn-c", 1), true);
+  assert.equal(cache.size, 2);
+
+  cache.set("turn-a", 2, older);
+  cache.invalidate("turn-a");
+  assert.equal(cache.has("turn-a", 1), false);
+  assert.equal(cache.has("turn-a", 2), false);
+  assert.equal(cache.has("turn-c", 1), true, "invalidation is scoped to one Turn id");
+
+  const errorCache = new TurnClassificationCache(1);
+  errorCache.set("turn-error", 1, {
+    ok: false,
+    reason: "invalid",
+    schemaVersion: null,
+    errors: [{ path: "response", code: "invalid", message: "original" }],
+  });
+  const first = errorCache.get("turn-error", 1);
+  first.errors[0].message = "changed by a caller";
+  assert.equal(errorCache.get("turn-error", 1).errors[0].message, "original");
+  errorCache.clear();
+  assert.equal(errorCache.size, 0);
+});
+
+test("classification-only Turn reads match full reads across outcomes and revisions", async (t) => {
+  const host = await createHost(t, { "conn-1": {} });
+  const created = await createCampaign(host.invoke);
+  const opened = await openCampaign(host, created.campaign.id);
+  const store = new TavolaDocumentStore(host.documents.store);
+  const turnId = opened.turnId;
+  const valid = host.documents.peek(turnId).data;
+  const projection = (read) => {
+    if (read.ok) return { ok: true };
+    if (read.reason === "not_found") return { ok: false, reason: "not_found" };
+    return {
+      ok: false,
+      reason: read.reason,
+      schemaVersion: read.schemaVersion,
+      errors: read.errors,
+    };
+  };
+  const assertSame = async () => {
+    const full = await store.readTurn(turnId);
+    const cold = await store.readTurn(turnId, { classificationOnly: true });
+    const warm = await store.readTurn(turnId, { classificationOnly: true });
+    assert.deepEqual(cold, projection(full));
+    assert.deepEqual(warm, cold);
+    return { full, cold, warm };
+  };
+  const update = async (data) => {
+    const record = host.documents.peek(turnId);
+    const saved = await host.documents.store.update({
+      id: turnId,
+      packageId: "tavola",
+      expectedRevision: record.revision,
+      name: record.name,
+      description: record.description,
+      data,
+      updatedAt: new Date().toISOString(),
+    });
+    assert.ok(saved, "the fake Turn revision advances");
+  };
+
+  const validRead = await assertSame();
+  assert.equal(validRead.cold.ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(validRead.cold, "turn"), false);
+
+  await update({ ...valid, schemaVersion: SAVE_VERSION - 1 });
+  const older = await assertSame();
+  assert.equal(older.cold.reason, "older");
+  assert.equal(older.cold.schemaVersion, SAVE_VERSION - 1);
+
+  await update({ ...valid, schemaVersion: SAVE_VERSION + 1 });
+  const newer = await assertSame();
+  assert.equal(newer.cold.reason, "newer");
+  assert.equal(newer.cold.schemaVersion, SAVE_VERSION + 1);
+
+  await update({ ...valid, response: { ...valid.response, prose: "" } });
+  const invalid = await assertSame();
+  assert.equal(invalid.cold.reason, "invalid");
+  assert.ok(invalid.cold.errors.length > 0);
+  const expectedMessage = invalid.warm.errors[0].message;
+  invalid.cold.errors[0].message = "changed by a caller";
+  const afterMutation = await store.readTurn(turnId, { classificationOnly: true });
+  assert.equal(afterMutation.errors[0].message, expectedMessage, "cached errors are copies");
+
+  assert.equal(await store.removeTurnById(turnId), true);
+  const missingFull = await store.readTurn(turnId);
+  const missing = await store.readTurn(turnId, { classificationOnly: true });
+  assert.deepEqual(missing, projection(missingFull));
+  assert.equal(missing.reason, "not_found");
+
+  const recovered = await recoverCampaignProgress(
+    store,
+    host.service.jobs,
+    host.documents.peek(created.campaign.id).data,
+    () => "2026-12-29T00:00:00.000Z",
+  );
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.equal(recovered.changed, true);
+  assert.ok(recovered.progress);
+  assert.equal(
+    recovered.progress.nodes.find((node) => node.turnId === turnId)?.lost,
+    true,
+    "a missing body takes the existing lost-node recovery path",
+  );
+});
+
+test("Turn and campaign removal invalidate same-revision classifications", async (t) => {
+  const host = await createHost(t, { "conn-1": {} });
+  const created = await createCampaign(host.invoke);
+  const opened = await openCampaign(host, created.campaign.id);
+  const store = new TavolaDocumentStore(host.documents.store);
+  const turnId = opened.turnId;
+  const valid = host.documents.peek(turnId).data;
+  const original = host.documents.peek(turnId);
+  assert.equal(original.revision, 1, "the fixture starts at the revision used by the cache key");
+  const writeRaw = async (data) => {
+    const current = host.documents.peek(turnId);
+    if (current) {
+      assert.equal(await host.documents.store.remove("tavola", turnId, current.revision), true);
+    }
+    await host.documents.store.create({
+      id: turnId,
+      packageId: "tavola",
+      kind: "turn",
+      name: turnId,
+      description: "",
+      data,
+      createdAt: data.createdAt,
+      updatedAt: data.createdAt,
+    });
+  };
+
+  assert.deepEqual(await store.readTurn(turnId, { classificationOnly: true }), { ok: true });
+  assert.equal(await store.removeTurnById(turnId), true);
+  await writeRaw({ ...valid, schemaVersion: SAVE_VERSION - 1 });
+  const older = await store.readTurn(turnId, { classificationOnly: true });
+  assert.equal(older.reason, "older", "Turn removal prevents a same-revision stale hit");
+
+  assert.equal(await store.removeCampaign(created.campaign.id), true);
+  await writeRaw(valid);
+  assert.deepEqual(
+    await store.readTurn(turnId, { classificationOnly: true }),
+    { ok: true },
+    "campaign removal clears classifications for every Turn revision",
+  );
 });

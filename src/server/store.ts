@@ -22,10 +22,15 @@ import {
   type TurnDocument,
 } from "../core/turn.ts";
 import type { CapabilityDocumentRecord, CapabilityDocumentStore } from "./host-types.ts";
+import {
+  TurnClassificationCache,
+  type TurnClassificationRead,
+  type UnsupportedDocumentReason,
+} from "./turn-classification-cache.ts";
+
+export type { TurnClassificationRead, UnsupportedDocumentReason } from "./turn-classification-cache.ts";
 
 export const PACKAGE_ID = "tavola";
-
-export type UnsupportedDocumentReason = "older" | "newer" | "invalid";
 
 export type CampaignRecordRead =
   | {
@@ -68,6 +73,17 @@ export type TurnRecordRead =
       errors: ValidationIssue[];
     };
 
+function classificationFromRecordRead(read: TurnRecordRead): TurnClassificationRead {
+  if (read.ok) return { ok: true };
+  if (read.reason === "not_found") return { ok: false, reason: "not_found" };
+  return {
+    ok: false,
+    reason: read.reason,
+    schemaVersion: read.schemaVersion,
+    errors: read.errors,
+  };
+}
+
 export class StoreValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -93,7 +109,7 @@ export async function worstUnsupportedCampaignReason(
     if (!progress.ok) {
       if (progress.reason === "newer") return "newer";
     } else if (progress.progress?.headTurnId) {
-      const head = await store.readTurn(progress.progress.headTurnId);
+      const head = await store.readTurn(progress.progress.headTurnId, { classificationOnly: true });
       if (!head.ok && head.reason === "newer") return "newer";
     }
   } catch {
@@ -104,9 +120,21 @@ export async function worstUnsupportedCampaignReason(
 
 export class TavolaDocumentStore {
   private readonly documents: CapabilityDocumentStore;
+  private readonly turnClassifications = new TurnClassificationCache();
+  private turnClassificationEpoch = 0;
 
   constructor(documents: CapabilityDocumentStore) {
     this.documents = documents;
+  }
+
+  invalidateTurnClassification(turnId: string): void {
+    this.turnClassificationEpoch += 1;
+    this.turnClassifications.invalidate(turnId);
+  }
+
+  clearTurnClassificationCache(): void {
+    this.turnClassificationEpoch += 1;
+    this.turnClassifications.clear();
   }
 
   // Campaign documents.
@@ -219,17 +247,27 @@ export class TavolaDocumentStore {
   }
 
   async removeCampaign(campaignId: string): Promise<boolean> {
-    const record = await this.documents.getById(PACKAGE_ID, campaignId);
-    if (!record) return false;
+    this.clearTurnClassificationCache();
     try {
-      return await this.documents.remove(PACKAGE_ID, campaignId, record.revision);
-    } catch {
-      return false;
+      const record = await this.documents.getById(PACKAGE_ID, campaignId);
+      if (!record) return false;
+      try {
+        return await this.documents.remove(PACKAGE_ID, campaignId, record.revision);
+      } catch {
+        return false;
+      }
+    } finally {
+      this.clearTurnClassificationCache();
     }
   }
 
   async removeCampaignIfPresent(campaignId: string): Promise<boolean> {
-    return this.removeIfPresent(campaignId);
+    this.clearTurnClassificationCache();
+    try {
+      return await this.removeIfPresent(campaignId);
+    } finally {
+      this.clearTurnClassificationCache();
+    }
   }
 
   private async removeIfPresent(id: string): Promise<boolean> {
@@ -335,9 +373,41 @@ export class TavolaDocumentStore {
     return this.documents.getById(PACKAGE_ID, turnId);
   }
 
-  async readTurn(turnId: string): Promise<TurnRecordRead> {
+  async readTurn(turnId: string): Promise<TurnRecordRead>;
+  async readTurn(turnId: string, options: { classificationOnly: true }): Promise<TurnClassificationRead>;
+  async readTurn(
+    turnId: string,
+    options?: { classificationOnly?: boolean },
+  ): Promise<TurnRecordRead | TurnClassificationRead> {
+    const epoch = this.turnClassificationEpoch;
+    // Keep the host read on every path. Besides preserving removal semantics,
+    // this lets the revision key detect every rewritten document before a
+    // cached classification can be returned.
     const record = await this.documents.getById(PACKAGE_ID, turnId);
     if (!record) return { ok: false, reason: "not_found" };
+    if (options?.classificationOnly === true) {
+      return this.readTurnClassificationRecord(record, turnId, epoch);
+    }
+    return this.parseTurnRecord(record, turnId);
+  }
+
+  private readTurnClassificationRecord(
+    record: CapabilityDocumentRecord,
+    turnId: string,
+    epoch: number,
+  ): TurnClassificationRead {
+    const cached = this.turnClassifications.get(turnId, record.revision);
+    if (cached !== null) return cached;
+    const result = classificationFromRecordRead(this.parseTurnRecord(record, turnId));
+    // An invalidation may have happened while the host read was awaiting.
+    // Do not let that older read repopulate the cache afterwards.
+    if (epoch === this.turnClassificationEpoch) {
+      this.turnClassifications.set(turnId, record.revision, result);
+    }
+    return result;
+  }
+
+  private parseTurnRecord(record: CapabilityDocumentRecord, turnId: string): TurnRecordRead {
     const read = classifyTurn(record.data);
     if (!read.ok) {
       if (read.kind === "invalid") {
@@ -366,38 +436,54 @@ export class TavolaDocumentStore {
   async createTurn(turn: TurnDocument): Promise<CapabilityDocumentRecord> {
     const validation = validateTurnDocument(turn);
     if (!validation.ok) throw new StoreValidationError("Turn document is invalid.");
-    return this.documents.create({
-      id: validation.value.id,
-      packageId: PACKAGE_ID,
-      kind: TURN_DOCUMENT_KIND,
-      name: validation.value.id,
-      description: "",
-      data: validation.value,
-      createdAt: validation.value.createdAt,
-      updatedAt: validation.value.createdAt,
-    });
+    const turnId = validation.value.id;
+    this.invalidateTurnClassification(turnId);
+    try {
+      return await this.documents.create({
+        id: turnId,
+        packageId: PACKAGE_ID,
+        kind: TURN_DOCUMENT_KIND,
+        name: turnId,
+        description: "",
+        data: validation.value,
+        createdAt: validation.value.createdAt,
+        updatedAt: validation.value.createdAt,
+      });
+    } finally {
+      this.invalidateTurnClassification(turnId);
+    }
   }
 
   async removeTurnById(turnId: string): Promise<boolean> {
-    const record = await this.documents.getById(PACKAGE_ID, turnId);
-    if (!record) return false;
+    this.invalidateTurnClassification(turnId);
     try {
-      return await this.documents.remove(PACKAGE_ID, turnId, record.revision);
-    } catch {
-      return false;
+      const record = await this.documents.getById(PACKAGE_ID, turnId);
+      if (!record) return false;
+      try {
+        return await this.documents.remove(PACKAGE_ID, turnId, record.revision);
+      } catch {
+        return false;
+      }
+    } finally {
+      this.invalidateTurnClassification(turnId);
     }
   }
 
   // Remove one Turn record found by the raw Remove listing. A record already
   // gone counts as removed.
   async removeListedTurn(record: CapabilityDocumentRecord): Promise<boolean> {
+    this.invalidateTurnClassification(record.id);
     try {
-      const removed = await this.documents.remove(PACKAGE_ID, record.id, record.revision);
-      if (removed) return true;
-    } catch {
-      return false;
+      try {
+        const removed = await this.documents.remove(PACKAGE_ID, record.id, record.revision);
+        if (removed) return true;
+      } catch {
+        return false;
+      }
+      const after = await this.documents.getById(PACKAGE_ID, record.id);
+      return after === null;
+    } finally {
+      this.invalidateTurnClassification(record.id);
     }
-    const after = await this.documents.getById(PACKAGE_ID, record.id);
-    return after === null;
   }
 }

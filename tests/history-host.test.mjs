@@ -336,3 +336,64 @@ test("branch restore keeps the stage clock state so the next act delivers the sa
   assert.equal(againTurn.stateAfter.plan.threads[0].stageAct, 12);
   assert.equal(branch.body.headTurn.id, eleven.turnId);
 });
+
+test("History and save-point routes keep results identical with a warm classification cache", async (t) => {
+  const source = await createHost(t, { "conn-1": {} });
+  const created = await createCampaign(source);
+  const campaignId = created.campaign.id;
+  const opened = await openCampaign(source, campaignId);
+  const act = await commitAct(source, campaignId, "req-cache-history-act", opened.requestId, {
+    kind: "do",
+    text: "Cache probe act.",
+  });
+  const records = [...source.documents.records.values()].map((record) => structuredClone(record));
+
+  // Seed a fresh service without exercising any route, so its process-local
+  // classification cache starts cold.
+  const host = await createHost(t, { "conn-1": {} });
+  for (const record of records) {
+    await host.documents.store.create({
+      id: record.id,
+      packageId: record.packageId,
+      kind: record.kind,
+      name: record.name,
+      description: record.description,
+      data: record.data,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    });
+  }
+  const originalGetById = host.documents.store.getById;
+  let turnDataReads = 0;
+  host.documents.store.getById = async (packageId, id) => {
+    const record = await originalGetById(packageId, id);
+    if (record === null || packageId !== "tavola" || !id.startsWith("tavola:turn:")) return record;
+    return {
+      ...record,
+      get data() {
+        turnDataReads += 1;
+        return record.data;
+      },
+    };
+  };
+
+  const cold = await host.invoke("GET", `/campaigns/${campaignId}/history`);
+  const coldDataReads = turnDataReads;
+  const warm = await host.invoke("GET", `/campaigns/${campaignId}/history`);
+  assert.equal(cold.status, 200, JSON.stringify(cold.body));
+  assert.equal(warm.status, 200, JSON.stringify(warm.body));
+  assert.deepEqual(warm.body, cold.body);
+  assert.ok(coldDataReads > 0, "the cold walk validates Turn data");
+  assert.equal(turnDataReads, coldDataReads, "the warm walk reuses every classification");
+
+  const beforeSave = turnDataReads;
+  const campaignRecord = host.documents.peek(campaignId);
+  const save = await host.invoke("POST", `/campaigns/${campaignId}/save-points`, {
+    expectedRevision: campaignRecord.revision,
+    name: "Cache probe save",
+    turnId: act.turnId,
+  });
+  assert.equal(save.status, 200, JSON.stringify(save.body));
+  assert.equal(save.body.campaign.savePoints[0].turnId, act.turnId);
+  assert.equal(turnDataReads - beforeSave, 1, "only the save-point head body read remains uncached");
+});
