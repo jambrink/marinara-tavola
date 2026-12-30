@@ -47,6 +47,7 @@ import {
   readClipboardText,
   readGmTurn,
   readRawCampaignSeed,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -162,6 +163,7 @@ export async function runStoryStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
+  await resetTavolaSettingsDefaults(ctx);
   await browserProof.newCampaignViaUi(page);
 
   const openingTitle = "The Lantern Tide";
@@ -3491,6 +3493,7 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
   // A fresh campaign keeps speaker call expectations isolated from the main
   // story campaign. Speaker labels stay Off by default.
   await browserProof.backToCampaigns(page);
+  await resetTavolaSettingsDefaults(ctx);
   await browserProof.newCampaignViaUi(page);
   const speakerTitle = "Speaker Proof";
   await browserProof.fillSetupFields(page, {

@@ -20,6 +20,7 @@ import {
   readCampaignDetail,
   readClipboardText,
   readRawCampaignSeed,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -72,6 +73,7 @@ export async function runInShellBandProof(ctx, page) {
   let midSearchRestarts = 0;
   await browserProof.reloadTavola(page);
   await browserProof.backToCampaigns(page);
+  await resetTavolaSettingsDefaults(ctx);
   await browserProof.newCampaignViaUi(page);
   const bandTitle = "CP3 Stored Roll Bands";
   await browserProof.fillSetupFields(page, {

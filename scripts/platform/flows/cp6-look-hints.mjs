@@ -10,6 +10,7 @@ import {
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -297,6 +298,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     originalEngineUiRaw = await readStorageRaw(page, "marinara-engine-ui");
 
     await browserProof.backToCampaigns(page);
+    await resetTavolaSettingsDefaults(ctx);
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: CAMPAIGN_TITLE,
@@ -1976,6 +1978,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await pPage.setViewportSize({ width: 1440, height: 900 });
       await delay(300);
       await browserProof.backToCampaigns(pPage);
+      await resetTavolaSettingsDefaults(ctx);
       await browserProof.newCampaignViaUi(pPage);
       await browserProof.fillSetupFields(pPage, {
         title: "CP6 Phone First Turn Harbor",

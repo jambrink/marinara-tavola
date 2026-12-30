@@ -575,6 +575,66 @@ export async function selectSetupRecordsConnectionViaUi(page, connectionName) {
   };
 }
 
+// Picks a connection for a Setup Planning or Speaker labels row through the
+// host picker and returns the row's notice and model text once they resolve.
+const SETUP_ROLE_PICKER_COPY = {
+  planning: {
+    picker: "setup-planning-picker",
+    notice: "setup-planning-notice",
+    noticeText: "Planning connection selected. Save or start the campaign to keep it.",
+    model: "setup-planning-selection-model",
+    label: "Planning",
+  },
+  speaker: {
+    picker: "setup-speaker-picker",
+    notice: "setup-speaker-notice",
+    noticeText: "Speaker labels connection selected. Save or start the campaign to keep it.",
+    model: "setup-speaker-selection-model",
+    label: "Speaker labels",
+  },
+};
+
+export async function selectSetupRoleConnectionViaUi(page, role, connectionName) {
+  const copy = SETUP_ROLE_PICKER_COPY[role];
+  if (!copy) throw new Error(`No Setup role picker helper for role: ${role}`);
+  const element = tavolaElement(page);
+  await element.locator(`[data-testid="${copy.picker}"]`).click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  await row.waitFor({ state: "visible", timeout: 20_000 });
+  const modelPromise = waitForConnectionModel(page);
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const notice = element.locator(`[data-testid="${copy.notice}"]`);
+  await notice.filter({ hasText: copy.noticeText }).waitFor({ timeout: 15_000 });
+  const model = await modelPromise;
+  const modelLine = element.locator(`[data-testid="${copy.model}"]`);
+  if (model) {
+    await modelLine.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  return {
+    notice: ((await notice.textContent()) ?? "").trim(),
+    modelText: ((await modelLine.textContent()) ?? "").trim(),
+  };
+}
+
+// Picks an image connection on the Setup art row through the host picker and
+// waits for the row to show the selection.
+export async function selectSetupImageConnectionViaUi(page, connectionName) {
+  const element = tavolaElement(page);
+  await element.locator('[data-testid="setup-art-connection-picker"]').click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  await row.waitFor({ state: "visible", timeout: 20_000 });
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const value = element.locator('[data-testid="setup-art-connection-value"]');
+  await value.filter({ hasText: "Image connection selected" }).waitFor({ state: "visible", timeout: 10_000 });
+  return { valueText: ((await value.textContent()) ?? "").trim() };
+}
+
 // Opens the Tavola settings screen from the Campaigns screen and waits for the
 // settings read to settle.
 export async function openTavolaSettingsFromCampaigns(page) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
+import { DEFAULT_TAVOLA_SETTINGS } from "../../../src/core/settings.ts";
 import * as browserProof from "../browser-proof.mjs";
 import { SCRIPTED_MODEL_ID, startScriptedProvider } from "../scripted-provider.mjs";
 import { PACKAGE_ID, delay } from "../support.mjs";
@@ -58,6 +59,31 @@ export async function readCampaignDetail(ctx, campaignId) {
   const response = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`);
   assert.equal(response.status, 200, `campaign detail status: ${response.status}`);
   return response.json;
+}
+
+// Restores the built-in Tavola settings baseline through one CAS write, so a
+// flow that assumes no model defaults does not inherit defaults an earlier
+// flow saved. Returns the settings read after the write.
+export async function resetTavolaSettingsDefaults(ctx) {
+  const read = await ctx.api("/api/tavola/settings");
+  assert.equal(read.status, 200, `settings read before reset: ${read.status}`);
+  const write = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: { ...DEFAULT_TAVOLA_SETTINGS, expectedRevision: read.json?.revision ?? null },
+  });
+  assert.equal(write.status, 200, `settings reset write: ${write.status} ${JSON.stringify(write.json)}`);
+  const after = await ctx.api("/api/tavola/settings");
+  assert.equal(after.status, 200, "settings read after reset");
+  for (const field of [
+    "narratorConnectionId",
+    "planConnectionId",
+    "recordsConnectionId",
+    "speakerConnectionId",
+    "imageConnectionId",
+  ]) {
+    assert.equal(after.json?.settings?.[field], null, `reset clears ${field}`);
+  }
+  return after.json;
 }
 
 export async function readCampaignPlans(ctx, campaignId) {

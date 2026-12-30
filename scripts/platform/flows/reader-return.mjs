@@ -11,6 +11,7 @@ import {
   openActiveCampaign,
   readCampaignDetail,
   readCampaignPlans,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -476,6 +477,7 @@ export async function runReaderReturnStep(ctx) {
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
     await browserProof.backToCampaigns(page);
+    await resetTavolaSettingsDefaults(ctx);
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: CAMPAIGN_TITLE,

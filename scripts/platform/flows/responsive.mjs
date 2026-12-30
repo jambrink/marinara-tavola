@@ -13,6 +13,7 @@ import {
   readCampaignDetail,
   readClipboardText,
   shellFitSnapshot,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -2286,6 +2287,7 @@ export async function runResponsiveStep(ctx) {
   const element = ui.element;
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider is available for the responsive step");
+  await resetTavolaSettingsDefaults(ctx);
   await grantClipboardPermissions(ctx);
   await page.mouse.move(2, 2);
   const screenshotChecks = [];

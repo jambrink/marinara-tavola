@@ -18,6 +18,7 @@ import {
   ensureScriptedProviderAndConnection,
   findKeysDeep,
   readCampaignDetail,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -86,6 +87,7 @@ export async function runBackupStep(ctx) {
         }
       : null);
   assert.ok(source?.campaignId && source?.campaignTitle, "a source campaign is available for backup");
+  await resetTavolaSettingsDefaults(ctx);
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);

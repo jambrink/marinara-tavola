@@ -7,6 +7,7 @@ import {
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  resetTavolaSettingsDefaults,
   waitForCondition,
 } from "./shared.mjs";
 
@@ -274,21 +275,35 @@ export async function runSetupStep(ctx) {
   );
 
   // Continue to pitch saves the draft, runs Pitch, and shows the exact rendered review.
-  // The Narrator row offers Save as Tavola default (checked) while no Narrator
-  // default exists, so the create also writes the global default through CAS.
+  // Every role without a default offers Save as Tavola default, checked, when the
+  // row holds a concrete connection: Narrator and Records here. Planning reads
+  // Same as Narrator, Speaker reads Off, and no image connection is chosen, so
+  // those rows offer nothing to save.
   const narratorDefaultCheckbox = element.locator('[data-testid="setup-narrator-save-default"]');
   assert.equal(await narratorDefaultCheckbox.count(), 1, "setup offers Save as Tavola default on Narrator");
-  assert.equal(await narratorDefaultCheckbox.isChecked(), true, "Save as Tavola default is checked");
+  assert.equal(await narratorDefaultCheckbox.isChecked(), true, "Narrator default choice is checked");
+  const recordsDefaultCheckbox = element.locator('[data-testid="setup-records-save-default"]');
+  assert.equal(await recordsDefaultCheckbox.count(), 1, "setup offers Save as Tavola default on Records");
+  assert.equal(await recordsDefaultCheckbox.isChecked(), true, "Records default choice is checked");
   assert.equal(
     await element.locator('[data-testid="setup-planning-save-default"]').count(),
     0,
-    "no save-as-default checkbox on Planning",
+    "no save-as-default checkbox on Planning (Same as Narrator)",
   );
   assert.equal(
     await element.locator('[data-testid="setup-speaker-save-default"]').count(),
     0,
-    "no save-as-default checkbox on Speaker labels",
+    "no save-as-default checkbox on Speaker labels (Off)",
   );
+  assert.equal(
+    await element.locator('[data-testid="setup-art-save-default"]').count(),
+    0,
+    "no save-as-default checkbox on Image (no connection chosen)",
+  );
+  // Unchecking Records keeps that role out of the default write while the
+  // campaign still saves its own Records connection.
+  await recordsDefaultCheckbox.uncheck();
+  assert.equal(await recordsDefaultCheckbox.isChecked(), false, "Records default choice unchecked");
   const createPromise = page.waitForResponse(
     (candidate) =>
       new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
@@ -314,7 +329,7 @@ export async function runSetupStep(ctx) {
   assert.equal(settingsPut.status(), 200, `settings default save status: ${settingsPut.status()}`);
   assert.equal(settingsPutBody?.narratorConnectionId, connection.id, "Narrator pick saved as default");
   assert.equal(settingsPutBody?.expectedRevision, null, "first default save creates the document");
-  assert.equal(settingsPutBody?.recordsConnectionId, null, "Records default stays Same as Narrator");
+  assert.equal(settingsPutBody?.recordsConnectionId, null, "unchecked Records choice saves no default");
   assert.equal(settingsPutBody?.planConnectionId, null, "Planning default stays Same as Narrator");
   assert.equal(settingsPutBody?.speakerConnectionId, null, "Speaker default stays Off");
   assert.equal(settingsPutBody?.imageConnectionId, null, "Image default stays unset");
@@ -381,6 +396,20 @@ export async function runSetupStep(ctx) {
     ((await element.locator('[data-testid="setup-records-selection-model"]').textContent()) ?? "").trim(),
     SCRIPTED_MODEL_ID,
     "setup Records selection survives Guided confirm into Edit setup",
+  );
+  // The create saved the Narrator default, so its checkbox hides; the Records
+  // default is still missing and the row keeps the player's unchecked choice.
+  assert.equal(
+    await element.locator('[data-testid="setup-narrator-save-default"]').count(),
+    0,
+    "Narrator checkbox hides once its default exists",
+  );
+  const recordsCheckboxAfterCreate = element.locator('[data-testid="setup-records-save-default"]');
+  assert.equal(await recordsCheckboxAfterCreate.count(), 1, "Records checkbox returns after the create");
+  assert.equal(
+    await recordsCheckboxAfterCreate.isChecked(),
+    false,
+    "unchecked Records choice survives the campaign save",
   );
   await element.locator('[data-testid="setup-tone"]').fill("tense and changed");
   const staleNotice = element.locator('[data-testid="setup-pitch-stale"]');
@@ -655,6 +684,11 @@ export async function runSetupStep(ctx) {
     await element.locator('[data-testid="setup-store-raw-output"]').isChecked(),
     true,
     "reload keeps the Debug checkbox on",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-records-save-default"]').count(),
+    1,
+    "reload still offers the Records default checkbox while its default is missing",
   );
   const afterReload = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
   assert.equal(afterReload.status, 200, "campaign detail after reload");
@@ -965,6 +999,177 @@ export async function runSetupStep(ctx) {
     },
   });
   assert.equal(restoreWrite.status, 200, "defaults restored to null for later flows");
+
+  // --- Every role offers Save as Tavola default on a fresh campaign ---
+  // The restore above cleared every default, so a new draft starts with no
+  // defaults and no concrete rows: no checkbox anywhere yet.
+  const multiBaseline = await ctx.api("/api/tavola/settings");
+  assert.equal(multiBaseline.status, 200, "settings baseline read for the multi-role save");
+  for (const field of [
+    "narratorConnectionId",
+    "planConnectionId",
+    "recordsConnectionId",
+    "speakerConnectionId",
+    "imageConnectionId",
+  ]) {
+    assert.equal(multiBaseline.json?.settings?.[field], null, `baseline ${field} is null`);
+  }
+  await browserProof.newCampaignViaUi(page);
+  const multiCheckboxIds = [
+    "setup-narrator-save-default",
+    "setup-planning-save-default",
+    "setup-records-save-default",
+    "setup-speaker-save-default",
+    "setup-art-save-default",
+  ];
+  for (const testId of multiCheckboxIds) {
+    assert.equal(
+      await element.locator(`[data-testid="${testId}"]`).count(),
+      0,
+      `no ${testId} before a concrete choice`,
+    );
+  }
+  // A concrete manual choice on every role offers the checkbox, checked.
+  await browserProof.selectConnectionViaUi(page, connection.displayName);
+  await browserProof.selectSetupRoleConnectionViaUi(page, "planning", connection.displayName);
+  await browserProof.selectSetupRecordsConnectionViaUi(page, connection.displayName);
+  await browserProof.selectSetupRoleConnectionViaUi(page, "speaker", connection.displayName);
+  await browserProof.selectSetupImageConnectionViaUi(page, connection.displayName);
+  for (const testId of multiCheckboxIds) {
+    const box = element.locator(`[data-testid="${testId}"]`);
+    assert.equal(await box.count(), 1, `${testId} appears with a concrete choice`);
+    assert.equal(await box.isChecked(), true, `${testId} is checked by default`);
+  }
+  // Same as Narrator carries no concrete value: clearing Planning hides its checkbox.
+  await element.locator('[data-testid="setup-planning-clear"]').click();
+  assert.equal(
+    await element.locator('[data-testid="setup-planning-save-default"]').count(),
+    0,
+    "Same as Narrator offers no default checkbox",
+  );
+  await browserProof.selectSetupRoleConnectionViaUi(page, "planning", connection.displayName);
+  assert.equal(
+    await element.locator('[data-testid="setup-planning-save-default"]').isChecked(),
+    true,
+    "re-picked Planning offers the checkbox checked again",
+  );
+  // Unchecking Speaker excludes that role from the default write.
+  await element.locator('[data-testid="setup-speaker-save-default"]').uncheck();
+  assert.equal(
+    await element.locator('[data-testid="setup-speaker-save-default"]').isChecked(),
+    false,
+    "Speaker default choice unchecked",
+  );
+  // Save the campaign: one CAS write carries every checked concrete role.
+  await browserProof.fillSetupFields(page, {
+    title: "Every Role Default",
+    premise: "A fogbound harbor waits for the last ferry of the evening.",
+    tone: "tense and hopeful",
+    playerName: "Mara",
+  });
+  const multiCreatePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
+      candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  const multiSettingsPutPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/settings" && candidate.request().method() === "PUT",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="setup-save"]').click();
+  const multiCreated = await multiCreatePromise;
+  const multiCreatedBody = await multiCreated.json();
+  assert.equal(multiCreated.status(), 201, `multi-role create status: ${JSON.stringify(multiCreatedBody)}`);
+  // The campaign keeps its own choice on every role, including the unchecked Speaker.
+  assert.equal(multiCreatedBody.campaign?.narratorConnectionId, connection.id, "campaign keeps Narrator");
+  assert.equal(multiCreatedBody.campaign?.planConnectionId, connection.id, "campaign keeps Planning");
+  assert.equal(multiCreatedBody.campaign?.recordsConnectionId, connection.id, "campaign keeps Records");
+  assert.equal(multiCreatedBody.campaign?.speakerConnectionId, connection.id, "campaign keeps Speaker");
+  assert.equal(multiCreatedBody.campaign?.imageConnectionId, connection.id, "campaign keeps Image");
+  const multiSettingsPut = await multiSettingsPutPromise;
+  const multiPutBody = multiSettingsPut.request().postDataJSON();
+  assert.equal(
+    multiSettingsPut.status(),
+    200,
+    `multi-role settings save status: ${multiSettingsPut.status()}`,
+  );
+  assert.equal(multiPutBody?.narratorConnectionId, connection.id, "Narrator default saved");
+  assert.equal(multiPutBody?.planConnectionId, connection.id, "Planning default saved");
+  assert.equal(multiPutBody?.recordsConnectionId, connection.id, "Records default saved");
+  assert.equal(multiPutBody?.speakerConnectionId, null, "unchecked Speaker saves no default");
+  assert.equal(multiPutBody?.imageConnectionId, connection.id, "Image default saved");
+  assert.equal(
+    multiPutBody?.expectedRevision,
+    multiBaseline.json?.revision,
+    "CAS revision matches the baseline read",
+  );
+  assert.equal(
+    multiPutBody?.paintAutomatically,
+    multiBaseline.json?.settings?.paintAutomatically,
+    "hidden painting field preserved",
+  );
+  assert.equal(
+    multiPutBody?.portraits,
+    multiBaseline.json?.settings?.portraits,
+    "hidden portraits field preserved",
+  );
+  assert.equal(
+    multiPutBody?.storeRawModelOutput,
+    multiBaseline.json?.settings?.storeRawModelOutput,
+    "Debug field preserved",
+  );
+  await element
+    .locator('[data-testid="setup-defaults-notice"]')
+    .filter({ hasText: "Saved as Tavola defaults for new campaigns." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  // After the save the four written roles hide their checkboxes; Speaker still
+  // offers it, still unchecked, because its default is still missing.
+  for (const testId of [
+    "setup-narrator-save-default",
+    "setup-planning-save-default",
+    "setup-records-save-default",
+    "setup-art-save-default",
+  ]) {
+    assert.equal(
+      await element.locator(`[data-testid="${testId}"]`).count(),
+      0,
+      `${testId} hides once its default exists`,
+    );
+  }
+  const speakerBoxAfterSave = element.locator('[data-testid="setup-speaker-save-default"]');
+  assert.equal(await speakerBoxAfterSave.count(), 1, "Speaker checkbox remains while its default is missing");
+  assert.equal(
+    await speakerBoxAfterSave.isChecked(),
+    false,
+    "unchecked Speaker choice preserved after the save",
+  );
+  // The settings document carries exactly the four checked roles.
+  const settingsAfterMulti = await ctx.api("/api/tavola/settings");
+  assert.equal(
+    settingsAfterMulti.json?.settings?.narratorConnectionId,
+    connection.id,
+    "settings Narrator default",
+  );
+  assert.equal(
+    settingsAfterMulti.json?.settings?.planConnectionId,
+    connection.id,
+    "settings Planning default",
+  );
+  assert.equal(
+    settingsAfterMulti.json?.settings?.recordsConnectionId,
+    connection.id,
+    "settings Records default",
+  );
+  assert.equal(
+    settingsAfterMulti.json?.settings?.speakerConnectionId,
+    null,
+    "settings Speaker default stays null",
+  );
+  assert.equal(settingsAfterMulti.json?.settings?.imageConnectionId, connection.id, "settings Image default");
+  // Restore the built-in baseline so later flows start from a known state.
+  await resetTavolaSettingsDefaults(ctx);
 
   return {
     summary: `Setup checked the Planning and Records model defaults, kept a separate Records selection through create, save, and reload, and checked that Debug is on by default and saved. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. The setup Pitch history block showed both pitch versions with the rewrite notes and raw output. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,

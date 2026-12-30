@@ -15,6 +15,7 @@ import {
   parseStoredData,
   readCampaignDetail,
   readStoredDocument,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -436,6 +437,7 @@ export async function runCp7ArtProof(ctx) {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
     await browserProof.backToCampaigns(page);
+    await resetTavolaSettingsDefaults(ctx);
     await browserProof.newCampaignViaUi(page);
 
     const costCopy = (
@@ -961,6 +963,7 @@ export async function runCp7ArtProof(ctx) {
     });
 
     await browserProof.backToCampaigns(page);
+    await resetTavolaSettingsDefaults(ctx);
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: "The Solo Quay Watch",

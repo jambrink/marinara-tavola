@@ -23,6 +23,7 @@ import {
   openActiveCampaign,
   readGmTurn,
   readRawCampaignSeed,
+  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -142,6 +143,7 @@ export async function runHistoryStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
+  await resetTavolaSettingsDefaults(ctx);
   await browserProof.newCampaignViaUi(page);
 
   const campaignTitle = "The Lantern Tower History";
