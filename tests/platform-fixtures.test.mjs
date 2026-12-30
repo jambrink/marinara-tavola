@@ -105,10 +105,10 @@ test("story-layout fixture carries distinct clock parts and locations", () => {
   assert.ok(head.response.suggestions.length > 0, "head turn carries Ideas suggestions");
 });
 
-test("finite-lines fixture ends chapter 1 on the aftermath turn with a chapter card", () => {
+test("finite-lines fixture ends chapters 1 and 2 on aftermath turns with chapter cards", () => {
   const { envelope } = buildFiniteLinesFixture();
   const turns = envelope.turns;
-  assert.equal(turns.length, 5);
+  assert.equal(turns.length, 8);
   // The Records close defers the chapter end...
   assert.equal(turns[2].chapterEnd, null);
   assert.equal(turns[2].stateAfter.plan.pendingChapterEnd, "thread:1");
@@ -122,19 +122,40 @@ test("finite-lines fixture ends chapter 1 on the aftermath turn with a chapter c
   assert.equal(card.storyChapter, 1);
   assert.equal(card.storyEnd, false);
   assert.ok(card.recaps.length > 0);
-  // Plan chapters advance across the chapter boundary.
+  // Chapter 2 opens through a production chapter Replan copy: a new main
+  // thread, mainVacant false, and the matching plan call on the Turn.
+  const replanTurn = turns[4];
+  assert.equal(replanTurn.chapterEnd, null);
+  assert.equal(replanTurn.planCall?.status, "replanned");
+  assert.equal(replanTurn.planCall?.trigger, "chapter");
+  assert.equal(replanTurn.chapterReplanCopy?.mode, "replan");
+  assert.equal(replanTurn.stateAfter.plan.mainVacant, false);
+  assert.equal(replanTurn.stateAfter.plan.chapter, 2);
+  const chapterTwoMainId = replanTurn.stateAfter.plan.threads[0].id;
+  assert.ok(chapterTwoMainId, "chapter 2 has a new main thread");
+  assert.notEqual(chapterTwoMainId, "thread:1", "chapter 2 main is a fresh thread");
+  // Chapter 2 closes the same way and ends on its own aftermath card.
+  assert.equal(turns[5].chapterEnd, null);
+  assert.equal(turns[5].stateAfter.plan.pendingChapterEnd, chapterTwoMainId);
+  assert.equal(turns[6].chapterEnd, 2);
+  const cardTwo = turns[6].chapterCard;
+  assert.ok(cardTwo, "chapter 2 card present");
+  assert.equal(cardTwo.chapter, 2);
+  assert.equal(cardTwo.storyChapter, 2);
+  assert.equal(cardTwo.storyEnd, false);
+  // Plan chapters advance across both chapter boundaries.
   assert.deepEqual(
     turns.map((turn) => turn.stateAfter.plan.chapter),
-    [1, 1, 1, 2, 2],
+    [1, 1, 1, 2, 2, 2, 3, 3],
   );
-  // Only the chapter-end turn carries a card.
+  // Only the chapter-end turns carry cards.
   assert.deepEqual(
     turns.map((turn) => turn.chapterCard !== null),
-    [false, false, false, true, false],
+    [false, false, false, true, false, false, true, false],
   );
   // The Main line forks at the opening turn and tips at the head.
   assert.equal(envelope.progress.lines.length, 1);
   assert.equal(envelope.progress.lines[0].forkTurnId, turns[0].id);
   assert.equal(envelope.progress.lines[0].tipTurnId, envelope.progress.headTurnId);
-  assert.equal(envelope.progress.headTurnId, turns[4].id);
+  assert.equal(envelope.progress.headTurnId, turns[7].id);
 });

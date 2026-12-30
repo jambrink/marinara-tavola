@@ -96,7 +96,7 @@ export function buildFixtureTurn(spec) {
     direction: spec.direction ?? null,
     chapterEnd: spec.chapterEnd ?? null,
     chapterCard: spec.chapterCard ?? null,
-    chapterReplanCopy: null,
+    chapterReplanCopy: spec.chapterReplanCopy ?? null,
     timing: { requestedAt: FIXTURE_NOW, startedAt: FIXTURE_NOW, proseReadyAt: FIXTURE_NOW },
     stateAfter: spec.stateAfter,
     createdAt: FIXTURE_NOW,
@@ -196,8 +196,10 @@ export function buildFixtureOpeningTurn(options) {
 
 // Builds an act Turn through the production act reducer. Options mirror the
 // actOutcome inputs: records raw, an optional decided check offer, an
-// optional direction (for example { kind: "aftermath" }), and an optional
-// snapshot mutation applied before validation.
+// optional direction (for example { kind: "aftermath" }), an optional plan
+// option (for example a chapter Replan copy), the matching planCall and
+// chapterReplanCopy Turn fields, and an optional snapshot mutation applied
+// before validation.
 export function buildFixtureActTurn(options) {
   const parentTurn = options.parentTurn;
   const storyPoint = options.storyPoint ?? parentTurn.storyPoint + 1;
@@ -212,6 +214,7 @@ export function buildFixtureActTurn(options) {
     sha256,
     ...(options.decidedCheck ? { decidedCheck: options.decidedCheck } : {}),
     ...(options.direction ? { direction: options.direction } : {}),
+    ...(options.plan ? { plan: options.plan } : {}),
   });
   if (!result.ok) {
     throw new Error(`fixture act failed: ${JSON.stringify(result)}`);
@@ -242,9 +245,11 @@ export function buildFixtureActTurn(options) {
     checkDecision: options.decidedCheck
       ? { status: "check", model: fixtureModel(), failureCode: null }
       : { status: "none", model: fixtureModel(), failureCode: null },
+    planCall: options.planCall ?? null,
     direction: options.direction ?? null,
     chapterEnd: result.chapterEnd ?? null,
     chapterCard: options.chapterCard ?? null,
+    chapterReplanCopy: options.chapterReplanCopy ?? null,
     stateAfter,
     model: options.model,
   });

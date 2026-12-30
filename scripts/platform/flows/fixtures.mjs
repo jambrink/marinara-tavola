@@ -9,6 +9,7 @@
 // building their campaigns through the real UI and API.
 
 import { SCRIPTED_MODEL_ID } from "../scripted-provider.mjs";
+import { parseChapterReplanResponse } from "../../../src/core/plan.ts";
 import {
   FIXTURE_NOW,
   buildFixtureActTurn,
@@ -316,12 +317,16 @@ export function buildStoryLayoutFixture() {
 // --- Finite lines fixture (responsive flow) ---
 //
 // Replaces the finite_story campaign for the CP4 story-lines proof, the touch
-// focus sites proof, and the earlier-chapter navigation proof. Two chapters:
+// focus sites proof, and the earlier-chapter navigation proof. Three chapters:
 // chapter 1 runs opening -> act -> a Records close of the main thread (which
 // waits for the aftermath turn) -> the aftermath act that ends chapter 1 and
-// carries its chapter card; chapter 2 holds one further act as the head. The
-// Main line forks at the opening turn and tips at the head, matching a
-// normally played campaign before any branch.
+// carries its chapter card; chapter 2 opens through a production chapter
+// Replan copy (new main thread), closes the same way, and ends with its own
+// card; chapter 3 holds one further act as the head. Three loaded chapter
+// pages matter: Turn the page from chapter 1 must land on the earlier
+// chapter 2 page, not jump straight to the live page. The Main line forks at
+// the opening turn and tips at the head, matching a normally played campaign
+// before any branch.
 //
 // The main thread starts at the finale stage so the Records close applies
 // (early closes at open or turned are ignored by the production reducer).
@@ -335,7 +340,10 @@ export function buildFiniteLinesFixture() {
   const actOneId = ids.turnId();
   const closeTurnId = ids.turnId();
   const aftermathTurnId = ids.turnId();
-  const chapterTwoTurnId = ids.turnId();
+  const replanTurnId = ids.turnId();
+  const closeTwoTurnId = ids.turnId();
+  const aftermathTwoTurnId = ids.turnId();
+  const chapterThreeTurnId = ids.turnId();
 
   const openingTurn = buildFixtureOpeningTurn({
     campaignId,
@@ -406,11 +414,53 @@ export function buildFiniteLinesFixture() {
       choice: null,
     },
   });
-  const chapterTwoTurn = buildFixtureActTurn({
+  // Chapter 2 opens through the production chapter Replan. The parser turns a
+  // synthetic replan reply into the copied plan (a new main thread, mainVacant
+  // false), and the act reducer applies that copy exactly like the host does
+  // on the first act after a chapter end.
+  const replanParent = aftermathTurn.stateAfter;
+  const replanParsed = parseChapterReplanResponse(
+    {
+      hook: "The ledger page names the drowned archive.",
+      threads: [
+        {
+          title: "The drowned archive",
+          objective: "Recover the warden's ledger page.",
+          lead: "A lock house cellar",
+          secret: "HIDDEN_FIXTURE_ARCHIVE_SECRET",
+          turn: "HIDDEN_FIXTURE_ARCHIVE_TURN",
+          conclusion: "HIDDEN_FIXTURE_ARCHIVE_CONCLUSION",
+        },
+      ],
+      pressures: [],
+      dropped: [],
+    },
+    {
+      plan: replanParent.plan,
+      counters: replanParent.counters,
+      actCount: replanParent.plan.actCount + 1,
+      npcs: replanParent.npcs,
+    },
+  );
+  if (!replanParsed.ok) {
+    throw new Error(`finite fixture chapter replan failed: ${JSON.stringify(replanParsed)}`);
+  }
+  const replanApplication = replanParsed.application;
+  const replanCopy = {
+    mode: "replan",
+    plan: replanApplication.plan,
+    nextThreadCounter: replanApplication.nextThreadCounter,
+    closedIds: replanApplication.closedIds,
+    pressureCreate: null,
+    pressureNotice: replanApplication.pressureMissing ? "missing" : null,
+    dropped: replanApplication.dropped,
+  };
+  const chapterTwoMainId = replanApplication.plan.threads[0].id;
+  const replanTurn = buildFixtureActTurn({
     campaignId,
-    turnId: chapterTwoTurnId,
+    turnId: replanTurnId,
     parentTurn: aftermathTurn,
-    requestId: "req-finite-lines-ch2",
+    requestId: "req-finite-lines-replan",
     prose: fixtureLongProse("Chapter two opens under the old lighthouse.", 4),
     records: fixtureRecordsRaw({
       recap: "Chapter two opens under the old lighthouse.",
@@ -418,9 +468,77 @@ export function buildFiniteLinesFixture() {
       suggestions: [{ kind: "do", text: "Climb the lighthouse stair." }],
     }),
     action: { kind: "do", text: "Begin chapter two." },
+    plan: { mode: "chapter_replan", copy: replanCopy },
+    planCall: { status: "replanned", trigger: "chapter", model: fixtureModel(), failureCode: null },
+    chapterReplanCopy: replanCopy,
+    // Same shortcut as the opening turn: the new main starts at the finale
+    // stage so the Records close applies (early closes at open are ignored
+    // by the production reducer).
+    mutateSnapshot: (snapshot) => ({
+      ...snapshot,
+      plan: {
+        ...snapshot.plan,
+        threads: snapshot.plan.threads.map((thread, index) =>
+          index === 0 ? { ...thread, stage: "finale" } : thread,
+        ),
+      },
+    }),
+  });
+  // Records closes the chapter 2 main thread. The reducer defers the chapter
+  // end again, and the aftermath act ends chapter 2 with its own card and
+  // increments the plan chapter to 3.
+  const closeTwoTurn = buildFixtureActTurn({
+    campaignId,
+    turnId: closeTwoTurnId,
+    parentTurn: replanTurn,
+    requestId: "req-finite-lines-close-2",
+    prose: fixtureLongProse("The archive gives up its page.", 4),
+    records: fixtureRecordsRaw({
+      recap: "The archive gives up its page.",
+      scene: { location: "The lock house cellar", present: [], time: { part: "afternoon" } },
+      closedThreads: [chapterTwoMainId],
+    }),
+    action: { kind: "do", text: "Recover the ledger page." },
+  });
+  const aftermathTwoTurn = buildFixtureActTurn({
+    campaignId,
+    turnId: aftermathTwoTurnId,
+    parentTurn: closeTwoTurn,
+    requestId: "req-finite-lines-aftermath-2",
+    prose: fixtureLongProse("The world answers the second close.", 4),
+    records: fixtureRecordsRaw({
+      recap: "The world answers the second close.",
+      scene: { location: "The old lighthouse", present: [], time: { part: "evening" } },
+    }),
+    action: { kind: "do", text: "Answer the second close." },
+    direction: { kind: "aftermath" },
+    chapterCard: {
+      chapter: 2,
+      story: 1,
+      storyChapter: 2,
+      storyEnd: false,
+      recaps: ["Chapter two opens under the old lighthouse.", "The archive gives up its page."],
+      choice: null,
+    },
+  });
+  // Chapter 3 holds one further act as the head, so the reader loads three
+  // chapter pages and Turn the page from chapter 1 lands on the earlier
+  // chapter 2 page instead of jumping straight to the live page.
+  const chapterThreeTurn = buildFixtureActTurn({
+    campaignId,
+    turnId: chapterThreeTurnId,
+    parentTurn: aftermathTwoTurn,
+    requestId: "req-finite-lines-ch3",
+    prose: fixtureLongProse("Chapter three opens beneath the lantern tower.", 4),
+    records: fixtureRecordsRaw({
+      recap: "Chapter three opens beneath the lantern tower.",
+      scene: { location: "The lantern tower stair", present: [], time: { part: "night" }, days: 1 },
+      suggestions: [{ kind: "do", text: "Climb the lantern tower." }],
+    }),
+    action: { kind: "do", text: "Begin chapter three." },
   });
 
-  const mainLine = fixtureMainLine(ids, openingTurn, chapterTwoTurn);
+  const mainLine = fixtureMainLine(ids, openingTurn, chapterThreeTurn);
   const campaign = fixtureCampaignDoc(campaignId, FINITE_LINES_TITLE, {
     openingPlan: "A finite harbor story that ends before dawn.",
   });
@@ -428,8 +546,17 @@ export function buildFiniteLinesFixture() {
   return {
     envelope: buildFixtureEnvelope({
       campaign,
-      turns: [openingTurn, actOne, closeTurn, aftermathTurn, chapterTwoTurn],
-      headTurn: chapterTwoTurn,
+      turns: [
+        openingTurn,
+        actOne,
+        closeTurn,
+        aftermathTurn,
+        replanTurn,
+        closeTwoTurn,
+        aftermathTwoTurn,
+        chapterThreeTurn,
+      ],
+      headTurn: chapterThreeTurn,
       lines: [mainLine],
       activeLineId: mainLine.id,
     }),
