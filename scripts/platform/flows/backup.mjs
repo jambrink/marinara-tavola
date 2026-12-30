@@ -10,13 +10,13 @@ import {
 } from "../scripted-provider.mjs";
 import { randomCredential, sha256Hex } from "../support.mjs";
 import { SAVE_VERSION } from "../../../src/core/save-version.ts";
+import { backupFileName } from "../../../src/client/pure.ts";
 import {
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   findKeysDeep,
-  openActiveCampaign,
   readCampaignDetail,
   waitForCampaignDetail,
   waitForCondition,
@@ -69,15 +69,47 @@ function betaTwoFormat4Backup(envelope) {
 }
 
 export async function runBackupStep(ctx) {
-  const source = ctx.flowResults.history;
-  assert.ok(source?.campaignId && source?.campaignTitle, "history campaign is available for backup");
+  // The full run backs up the history campaign. The focused settings run omits
+  // the history step, so it falls back to the story campaign and reads its
+  // live head instead of the opening turn.
+  const historySource = ctx.flowResults.history;
+  const storyResult = ctx.flowResults.story;
+  const source =
+    historySource ??
+    (storyResult
+      ? {
+          campaignId: storyResult.campaignId,
+          campaignTitle: storyResult.campaignTitle,
+          pitch: { typed: storyResult.opening?.pitch?.rendered },
+          opening: { turnId: null, requestId: null },
+          savePoint: null,
+        }
+      : null);
+  assert.ok(source?.campaignId && source?.campaignTitle, "a source campaign is available for backup");
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
   const provider = ctx.scriptedProvider;
 
-  await openActiveCampaign(page, source.campaignTitle);
+  // The head the backup must reproduce: the history campaign rests on its
+  // opening turn; the fallback story campaign rests on its live head.
+  let sourceHeadTurnId = source.opening?.turnId ?? null;
+  let sourceHeadRequestId = source.opening?.requestId ?? null;
+  if (!sourceHeadTurnId || !sourceHeadRequestId) {
+    const liveSource = await readCampaignDetail(ctx, source.campaignId);
+    sourceHeadTurnId = liveSource.progress?.headTurnId ?? null;
+    sourceHeadRequestId = liveSource.progress?.headRequestId ?? null;
+  }
+  assert.ok(typeof sourceHeadTurnId === "string", "source head turn id");
+  assert.ok(typeof sourceHeadRequestId === "string", "source head request id");
+
+  // Open the source campaign by its row id: titles can repeat across flows.
+  await browserProof.backToCampaigns(page);
+  const sourceRow = element.locator(`[data-testid="campaign-row"][data-campaign-id="${source.campaignId}"]`);
+  await sourceRow.waitFor({ state: "visible", timeout: 20_000 });
+  await sourceRow.locator('[data-testid="campaign-action"]').click();
+  await browserProof.waitForPlay(page);
   await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
 
@@ -90,9 +122,11 @@ export async function runBackupStep(ctx) {
   const suggestedFileName = download.suggestedFilename();
   const backupPath = path.join(backupDir, suggestedFileName);
   await download.saveAs(backupPath);
-  assert.match(
+  const stampMatch = suggestedFileName.match(/(\d{4}-\d{2}-\d{2})\.json$/u);
+  assert.ok(stampMatch, `export backup download filename has a date stamp: ${suggestedFileName}`);
+  assert.equal(
     suggestedFileName,
-    /^tavola-the-lantern-tower-history-\d{4}-\d{2}-\d{2}\.json$/u,
+    backupFileName(source.campaignTitle, stampMatch[1]),
     "export backup download filename",
   );
   await element
@@ -196,10 +230,12 @@ export async function runBackupStep(ctx) {
     "backup turn count matches the node count",
   );
   assert.ok(envelope.progress.nodes.length >= 4, "backup includes the history turns");
-  assert.ok(
-    (envelope.campaign?.savePoints ?? []).some((entry) => entry.id === source.savePoint.id),
-    "backup includes the source save point",
-  );
+  if (source.savePoint) {
+    assert.ok(
+      (envelope.campaign?.savePoints ?? []).some((entry) => entry.id === source.savePoint.id),
+      "backup includes the source save point",
+    );
+  }
   for (const promptSample of [
     "You are the narrator and game master of a solo tabletop role-playing game.",
     "You decide one thing only:",
@@ -355,6 +391,88 @@ export async function runBackupStep(ctx) {
       campaignCountUnchanged: true,
     };
   }
+  // Import counts as creation for models: with Tavola defaults set, the import
+  // fills all five empty connection fields from them and preserves the
+  // campaign's own Debug value. The import itself writes no settings document.
+  const settingsReadForFill = await ctx.api("/api/tavola/settings");
+  assert.equal(settingsReadForFill.status, 200, "settings read before the defaults import");
+  const fillWrite = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: {
+      ...settingsReadForFill.json.settings,
+      narratorConnectionId: connection.id,
+      planConnectionId: connection.id,
+      recordsConnectionId: connection.id,
+      speakerConnectionId: connection.id,
+      imageConnectionId: connection.id,
+      storeRawModelOutput: false,
+      expectedRevision: settingsReadForFill.json.revision,
+    },
+  });
+  assert.equal(fillWrite.status, 200, `defaults write for the fill import: ${fillWrite.status}`);
+  const settingsDocBeforeFillImport = await ctx.api("/api/tavola/settings");
+  await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
+  await element
+    .locator('[data-testid="import-file-name"]')
+    .filter({ hasText: suggestedFileName })
+    .waitFor({ state: "visible", timeout: 10_000 });
+  const fillImportResponsePromise = page.waitForResponse(
+    (candidate) =>
+      candidate.request().method() === "POST" &&
+      new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="import-submit"]').click();
+  const fillImportResponse = await fillImportResponsePromise;
+  const fillImportBody = await fillImportResponse.json();
+  assert.equal(
+    fillImportResponse.status(),
+    201,
+    `defaults fill import status: ${fillImportResponse.status()} ${JSON.stringify(fillImportBody)}`,
+  );
+  assert.equal(fillImportBody?.campaign?.narratorConnectionId, connection.id, "import fills Narrator");
+  assert.equal(fillImportBody?.campaign?.planConnectionId, connection.id, "import fills Planning");
+  assert.equal(fillImportBody?.campaign?.recordsConnectionId, connection.id, "import fills Records");
+  assert.equal(fillImportBody?.campaign?.speakerConnectionId, connection.id, "import fills Speaker");
+  assert.equal(fillImportBody?.campaign?.imageConnectionId, connection.id, "import fills Image");
+  assert.equal(
+    fillImportBody?.campaign?.storeRawModelOutput,
+    true,
+    "import preserves the campaign's own Debug value against the defaults",
+  );
+  const fillImportSuccess = element.locator('[data-testid="import-success"]');
+  await fillImportSuccess.waitFor({ state: "visible", timeout: 20_000 });
+  const fillImportSuccessText = ((await fillImportSuccess.textContent()) ?? "").trim();
+  assert.ok(
+    !fillImportSuccessText.includes("Choose a Narrator connection"),
+    "filled import does not ask for a Narrator connection",
+  );
+  const settingsDocAfterFillImport = await ctx.api("/api/tavola/settings");
+  assert.equal(
+    settingsDocAfterFillImport.json?.revision,
+    settingsDocBeforeFillImport.json?.revision,
+    "import wrote no settings document",
+  );
+  // Clear the defaults again so the next import starts with no connections.
+  const clearWrite = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: {
+      ...settingsDocAfterFillImport.json.settings,
+      narratorConnectionId: null,
+      planConnectionId: null,
+      recordsConnectionId: null,
+      speakerConnectionId: null,
+      imageConnectionId: null,
+      expectedRevision: settingsDocAfterFillImport.json.revision,
+    },
+  });
+  assert.equal(clearWrite.status, 200, "defaults cleared after the fill import");
+  await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 15_000 });
+  await browserProof.waitForList(page);
+  // Reopen the import form for the no-defaults import below.
+  await element.locator('[data-testid="import-campaign"]').click();
+  await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
+
   // Import the downloaded backup through the real Campaigns form.
   await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
   await element
@@ -432,25 +550,23 @@ export async function runBackupStep(ctx) {
     envelope.progress.nodes.length,
     "imported Progress node count matches the backup",
   );
-  assert.notEqual(
-    importedDetail.progress?.headTurnId,
-    source.opening.turnId,
-    "imported head turn id is remapped",
-  );
+  assert.notEqual(importedDetail.progress?.headTurnId, sourceHeadTurnId, "imported head turn id is remapped");
   assert.equal(
     importedDetail.headTurn?.requestId,
-    source.opening.requestId,
+    sourceHeadRequestId,
     "imported head keeps the source request id",
   );
   const importedHistory = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(importedCampaignId)}/history`,
   );
   assert.equal(importedHistory.status, 200, "imported history status");
-  const importedSavePoint = importedHistory.json?.savePoints?.find(
-    (entry) => entry.id === source.savePoint.id,
-  );
-  assert.ok(importedSavePoint, "imported history keeps the save point id");
-  assert.notEqual(importedSavePoint.turnId, source.opening.turnId, "imported save point turn id is remapped");
+  if (source.savePoint) {
+    const importedSavePoint = importedHistory.json?.savePoints?.find(
+      (entry) => entry.id === source.savePoint.id,
+    );
+    assert.ok(importedSavePoint, "imported history keeps the save point id");
+    assert.notEqual(importedSavePoint.turnId, sourceHeadTurnId, "imported save point turn id is remapped");
+  }
 
   // The imported campaign opens with the missing-Connection state.
   await importedRow.locator('[data-testid="campaign-action"]').click();
@@ -585,7 +701,11 @@ export async function runBackupStep(ctx) {
   );
   assert.equal(actDetail.headTurn?.kind, "act", "imported Act kind");
   assert.equal(actDetail.headTurn?.parentId, importedDetail.progress?.headTurnId, "imported Act parent");
-  assert.equal(actDetail.headTurn?.storyPoint, 2, "imported Act story point");
+  assert.equal(
+    actDetail.headTurn?.storyPoint,
+    (importedDetail.headTurn?.storyPoint ?? 0) + 1,
+    "imported Act story point",
+  );
   const historyFreshCalls = provider.callsSince(callsBeforeFreshAct);
   assertScriptedCallKinds(historyFreshCalls, ["decision", "narrator", "records"], "imported Act");
   assert.deepEqual(
@@ -628,6 +748,13 @@ export async function runBackupStep(ctx) {
       fileKept: true,
       campaignCountUnchanged: true,
     },
+    defaultsFillImport: {
+      status: fillImportResponse.status(),
+      allFiveRolesFilled: true,
+      debugPreservedFromBackup: true,
+      noConnectionHintWhenFilled: true,
+      settingsDocumentUntouched: true,
+    },
     validImport: {
       status: importResponse.status(),
       campaignIdRemapped: true,
@@ -638,7 +765,7 @@ export async function runBackupStep(ctx) {
       revision: importBody.revision,
       nodeCount: importedDetail.progress.nodeCount,
       headRequestIdKept: true,
-      savePointRemapped: true,
+      savePointRemapped: source.savePoint ? true : null,
     },
     missingConnection: {
       noticeShown: true,
@@ -657,7 +784,7 @@ export async function runBackupStep(ctx) {
     playback: {
       turnId: actTurnId,
       requestId: actRequestId,
-      storyPoint: 2,
+      storyPoint: actDetail.headTurn?.storyPoint ?? null,
       providerCalls: historyFreshCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,

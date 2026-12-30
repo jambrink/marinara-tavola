@@ -1418,6 +1418,31 @@ export async function runStoryStep(ctx) {
     "Records model line returned to Same as Narrator",
   );
 
+  // Menu > Tavola settings opens the Tavola-wide screen as a subview, makes no
+  // provider call, and Back to the story restores the reading position.
+  const callsBeforeTavolaSettings = provider.totalCalls();
+  await browserProof.openCampaignTab(page, "tavola-settings");
+  assert.equal(await ui.textOf("subview-title"), "Tavola settings", "Menu opens the Tavola settings subview");
+  for (const role of ["narrator", "planning", "records", "speaker", "image"]) {
+    assert.equal(
+      await element.locator(`[data-testid="tavola-settings-${role}-row"]`).count(),
+      1,
+      `Menu Tavola settings shows the ${role} row`,
+    );
+  }
+  assert.equal(await element.locator('[data-testid="tavola-settings-debug-row"]').count(), 1, "Debug row");
+  const menuSettingsText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
+  assert.ok(!menuSettingsText.includes("Automatic painting"), "no automatic painting row yet");
+  assert.ok(!menuSettingsText.includes("Portraits"), "no portraits row yet");
+  assert.equal(provider.totalCalls(), callsBeforeTavolaSettings, "Tavola settings made no provider call");
+  await browserProof.openCampaignTab(page, "play");
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeTavolaSettings,
+    "returning to the story made no provider call",
+  );
+
   // A Records failure commits the prose, shows the notice, and offers working links.
   await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });

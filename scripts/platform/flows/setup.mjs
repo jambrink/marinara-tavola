@@ -274,10 +274,30 @@ export async function runSetupStep(ctx) {
   );
 
   // Continue to pitch saves the draft, runs Pitch, and shows the exact rendered review.
+  // The Narrator row offers Save as Tavola default (checked) while no Narrator
+  // default exists, so the create also writes the global default through CAS.
+  const narratorDefaultCheckbox = element.locator('[data-testid="setup-narrator-save-default"]');
+  assert.equal(await narratorDefaultCheckbox.count(), 1, "setup offers Save as Tavola default on Narrator");
+  assert.equal(await narratorDefaultCheckbox.isChecked(), true, "Save as Tavola default is checked");
+  assert.equal(
+    await element.locator('[data-testid="setup-planning-save-default"]').count(),
+    0,
+    "no save-as-default checkbox on Planning",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-speaker-save-default"]').count(),
+    0,
+    "no save-as-default checkbox on Speaker labels",
+  );
   const createPromise = page.waitForResponse(
     (candidate) =>
       new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
       candidate.request().method() === "POST",
+    { timeout: 30_000 },
+  );
+  const settingsPutPromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/settings" && candidate.request().method() === "PUT",
     { timeout: 30_000 },
   );
   const pitchJobPromise = page.waitForResponse(
@@ -289,6 +309,17 @@ export async function runSetupStep(ctx) {
   await element.locator('[data-testid="setup-start"]').click();
   const created = await createPromise;
   const createdBody = await created.json();
+  const settingsPut = await settingsPutPromise;
+  const settingsPutBody = settingsPut.request().postDataJSON();
+  assert.equal(settingsPut.status(), 200, `settings default save status: ${settingsPut.status()}`);
+  assert.equal(settingsPutBody?.narratorConnectionId, connection.id, "Narrator pick saved as default");
+  assert.equal(settingsPutBody?.expectedRevision, null, "first default save creates the document");
+  assert.equal(settingsPutBody?.recordsConnectionId, null, "Records default stays Same as Narrator");
+  assert.equal(settingsPutBody?.planConnectionId, null, "Planning default stays Same as Narrator");
+  assert.equal(settingsPutBody?.speakerConnectionId, null, "Speaker default stays Off");
+  assert.equal(settingsPutBody?.imageConnectionId, null, "Image default stays unset");
+  assert.equal(settingsPutBody?.paintAutomatically, true, "hidden painting field keeps its read value");
+  assert.equal(settingsPutBody?.portraits, "one", "hidden portraits field keeps its read value");
   const pitchJobResponse = await pitchJobPromise;
   const pitchJobBody = await pitchJobResponse.json();
   assert.equal(created.status(), 201, `UI campaign create status: ${JSON.stringify(createdBody)}`);
@@ -629,6 +660,310 @@ export async function runSetupStep(ctx) {
   assert.equal(afterReload.status, 200, "campaign detail after reload");
   assert.equal(afterReload.json?.revision, campaign.revision, "reload revision unchanged");
   assert.equal(afterReload.json?.campaign?.storeRawModelOutput, true, "reload keeps the saved Debug setting");
+
+  // --- Tavola settings screen from Campaigns ---
+  const campaignRevisionBeforeSettings = afterReload.json.revision;
+  await browserProof.backToCampaigns(page);
+  await browserProof.openTavolaSettingsFromCampaigns(page);
+  // One row per role plus Debug only: no painting or portrait rows yet.
+  for (const role of ["narrator", "planning", "records", "speaker", "image"]) {
+    assert.equal(
+      await element.locator(`[data-testid="tavola-settings-${role}-row"]`).count(),
+      1,
+      `tavola settings shows the ${role} row`,
+    );
+  }
+  assert.equal(await element.locator('[data-testid="tavola-settings-debug-row"]').count(), 1, "Debug row");
+  const settingsScreenText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
+  assert.ok(!settingsScreenText.includes("Automatic painting"), "no automatic painting row yet");
+  assert.ok(!settingsScreenText.includes("Portraits"), "no portraits row yet");
+  assert.equal(
+    await ui.textOf("tavola-settings-narrator-value"),
+    SCRIPTED_MODEL_ID,
+    "Narrator default from the first campaign save",
+  );
+  assert.equal(await ui.textOf("tavola-settings-planning-value"), "Same as Narrator", "Planning default");
+  assert.equal(await ui.textOf("tavola-settings-records-value"), "Same as Narrator", "Records default");
+  assert.equal(await ui.textOf("tavola-settings-speaker-value"), "Off", "Speaker default is Off");
+  assert.equal(await ui.textOf("tavola-settings-image-value"), "No default set.", "Image default unset");
+  assert.equal(
+    await element.locator('[data-testid="tavola-settings-debug"]').isChecked(),
+    true,
+    "Debug default on",
+  );
+  assert.equal(
+    await element.locator('[data-testid="tavola-settings-save"]').isDisabled(),
+    true,
+    "Save disabled with no edits",
+  );
+  // No horizontal overflow on desktop or at 390px.
+  const overflowAt = async (label) => {
+    const overflow = await element.evaluate((node) => {
+      const root = node.shadowRoot;
+      if (!root) return null;
+      const screen = root.querySelector('[data-testid="tavola-settings-screen"]');
+      if (!screen) return null;
+      return {
+        scrollWidth: screen.scrollWidth,
+        clientWidth: screen.clientWidth,
+        docScrollWidth: root.host.getBoundingClientRect().width,
+        innerWidth: window.innerWidth,
+      };
+    });
+    assert.ok(overflow, `${label}: settings screen measured`);
+    assert.ok(
+      overflow.scrollWidth <= overflow.clientWidth + 1,
+      `${label}: no horizontal overflow (${overflow.scrollWidth} > ${overflow.clientWidth})`,
+    );
+  };
+  await overflowAt("desktop");
+  await ui.setNarrow();
+  await overflowAt("390px");
+  await ui.setWide();
+
+  // Pick a Speaker default and save; the hidden fields keep their read values.
+  const speakerPick = await browserProof.selectTavolaSettingsConnectionViaUi(
+    page,
+    "speaker",
+    connection.displayName,
+  );
+  assert.equal(speakerPick.modelText, SCRIPTED_MODEL_ID, "speaker row shows the picked model");
+  const speakerSavePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/settings" && candidate.request().method() === "PUT",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="tavola-settings-save"]').click();
+  const speakerSave = await speakerSavePromise;
+  const speakerSaveBody = speakerSave.request().postDataJSON();
+  assert.equal(speakerSave.status(), 200, "speaker default save status");
+  assert.equal(speakerSaveBody?.speakerConnectionId, connection.id, "speaker default saved");
+  assert.equal(speakerSaveBody?.narratorConnectionId, connection.id, "Narrator default preserved");
+  assert.equal(speakerSaveBody?.expectedRevision, 1, "CAS revision after the first create");
+  assert.equal(speakerSaveBody?.paintAutomatically, true, "painting field preserved on save");
+  assert.equal(speakerSaveBody?.portraits, "one", "portraits field preserved on save");
+  await element
+    .locator('[data-testid="tavola-settings-saved"]')
+    .filter({ hasText: "Tavola settings saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+
+  // Reload persistence: the route and the saved default survive a reload.
+  await browserProof.reloadTavola(page);
+  await element
+    .locator('[data-testid="tavola-settings-screen"]')
+    .waitFor({ state: "visible", timeout: 20_000 });
+  await waitForCondition(
+    async () => (await ui.textOf("tavola-settings-speaker-value")) === SCRIPTED_MODEL_ID,
+    15_000,
+    "speaker default persists across reload",
+  );
+
+  // Discard drops unsaved edits without writing.
+  await browserProof.selectTavolaSettingsConnectionViaUi(page, "planning", connection.displayName);
+  assert.equal(
+    await ui.textOf("tavola-settings-planning-value"),
+    SCRIPTED_MODEL_ID,
+    "planning row shows the unsaved pick",
+  );
+  await element.locator('[data-testid="tavola-settings-discard"]').click();
+  assert.equal(
+    await ui.textOf("tavola-settings-planning-value"),
+    "Same as Narrator",
+    "Discard restores the read value",
+  );
+  const settingsAfterDiscard = await ctx.api("/api/tavola/settings");
+  assert.equal(settingsAfterDiscard.json?.settings?.planConnectionId, null, "Discard wrote nothing");
+
+  // Conflict: an API write bumps the revision, the UI save conflicts, edits
+  // are kept, and Reload latest replaces them.
+  const settingsReadForConflict = await ctx.api("/api/tavola/settings");
+  const conflictWrite = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: {
+      ...settingsReadForConflict.json.settings,
+      imageConnectionId: connection.id,
+      expectedRevision: settingsReadForConflict.json.revision,
+    },
+  });
+  assert.equal(conflictWrite.status, 200, "API settings write for the conflict");
+  await browserProof.selectTavolaSettingsConnectionViaUi(page, "records", connection.displayName);
+  const conflictSavePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/settings" && candidate.request().method() === "PUT",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="tavola-settings-save"]').click();
+  const conflictSave = await conflictSavePromise;
+  assert.equal(conflictSave.status(), 409, "stale settings save conflicts");
+  await element
+    .locator('[data-testid="tavola-settings-conflict"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await ui.textOf("tavola-settings-records-value"),
+    SCRIPTED_MODEL_ID,
+    "conflict keeps the records edit",
+  );
+  assert.equal(
+    await element.locator('[data-testid="tavola-settings-save"]').isDisabled(),
+    true,
+    "Save disabled while the conflict shows",
+  );
+  await element.locator('[data-testid="tavola-settings-reload-latest"]').click();
+  await waitForCondition(
+    async () => (await ui.textOf("tavola-settings-records-value")) === "Same as Narrator",
+    15_000,
+    "Reload latest replaces the conflicting edit",
+  );
+  assert.equal(
+    await ui.textOf("tavola-settings-image-value"),
+    SCRIPTED_MODEL_ID,
+    "Reload latest shows the newer image default",
+  );
+
+  // Failure: an aborted PUT keeps every edit and Save recovers.
+  await page.route("**/api/tavola/settings", async (route) => {
+    if (route.request().method() === "PUT") await route.abort();
+    else await route.continue();
+  });
+  await browserProof.selectTavolaSettingsConnectionViaUi(page, "planning", connection.displayName);
+  await element.locator('[data-testid="tavola-settings-save"]').click();
+  await element
+    .locator('[data-testid="tavola-settings-error"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await ui.textOf("tavola-settings-planning-value"),
+    SCRIPTED_MODEL_ID,
+    "failed save keeps the planning edit",
+  );
+  await page.unroute("**/api/tavola/settings");
+  const recoverySavePromise = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === "/api/tavola/settings" && candidate.request().method() === "PUT",
+    { timeout: 30_000 },
+  );
+  await element.locator('[data-testid="tavola-settings-save"]').click();
+  const recoverySave = await recoverySavePromise;
+  assert.equal(recoverySave.status(), 200, "save recovers after the failure");
+  await element
+    .locator('[data-testid="tavola-settings-saved"]')
+    .filter({ hasText: "Tavola settings saved." })
+    .waitFor({ state: "visible", timeout: 15_000 });
+
+  // A genuinely new Setup draft copies the current defaults once, with
+  // From Tavola settings labels, and loading them makes no model call.
+  const callsBeforeNewDraft = provider.totalCalls();
+  await browserProof.backToCampaigns(page);
+  await browserProof.newCampaignViaUi(page);
+  assert.equal(
+    await ui.textOf("setup-connection-value"),
+    SCRIPTED_MODEL_ID,
+    "new draft copies the Narrator default",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-narrator-from-defaults"]').count(),
+    1,
+    "Narrator label",
+  );
+  assert.equal(
+    await ui.textOf("setup-speaker-selection-model"),
+    SCRIPTED_MODEL_ID,
+    "new draft copies the Speaker default",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-speaker-from-defaults"]').count(),
+    1,
+    "Speaker label",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-planning-from-defaults"]').count(),
+    1,
+    "Planning label",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-records-from-defaults"]').count(),
+    1,
+    "Records label",
+  );
+  assert.equal(await element.locator('[data-testid="setup-debug-from-defaults"]').count(), 1, "Debug label");
+  assert.equal(
+    await element.locator('[data-testid="setup-store-raw-output"]').isChecked(),
+    true,
+    "new draft copies the Debug default",
+  );
+  assert.equal(
+    await ui.textOf("setup-art-connection-value"),
+    "Image connection selected",
+    "new draft copies the Image default",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-art-connection-from-defaults"]').count(),
+    1,
+    "Image label",
+  );
+  assert.equal(provider.totalCalls(), callsBeforeNewDraft, "loading defaults made no model call");
+  // The narrator default now exists, so no save-as-default checkbox shows.
+  assert.equal(
+    await element.locator('[data-testid="setup-narrator-save-default"]').count(),
+    0,
+    "no save-as-default checkbox once a default exists",
+  );
+  await element.locator('[data-testid="setup-back"]').click();
+  await browserProof.waitForList(page);
+  // Drop the stored new draft so later flows derive fresh drafts.
+  await page.evaluate(() => sessionStorage.removeItem("tavola:v1:draft:new"));
+
+  // Changing defaults never alters the existing campaign, in the API or UI.
+  const campaignAfterDefaults = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaign.id)}`);
+  assert.equal(campaignAfterDefaults.status, 200);
+  assert.equal(
+    campaignAfterDefaults.json?.revision,
+    campaignRevisionBeforeSettings,
+    "default changes left the campaign revision unchanged",
+  );
+  assert.equal(
+    campaignAfterDefaults.json?.campaign?.narratorConnectionId,
+    connection.id,
+    "campaign keeps its own Narrator connection",
+  );
+  assert.equal(
+    campaignAfterDefaults.json?.campaign?.recordsConnectionId,
+    recordsConnectionId,
+    "campaign keeps its own Records connection",
+  );
+  assert.equal(
+    campaignAfterDefaults.json?.campaign?.speakerConnectionId,
+    null,
+    "campaign keeps its own Speaker Off",
+  );
+  const openedExisting = await browserProof.openCampaignViaUi(page, campaign.title);
+  assert.equal(openedExisting.screen, "setup", "existing campaign opens in Setup");
+  assert.equal(
+    await element.locator('[data-testid="setup-narrator-from-defaults"]').count(),
+    0,
+    "existing campaign rows do not say From Tavola settings",
+  );
+  assert.equal(
+    await element.locator('[data-testid="setup-speaker-from-defaults"]').count(),
+    0,
+    "existing campaign Speaker row has no default label",
+  );
+  await browserProof.backToCampaigns(page);
+
+  // Restore all connection defaults to null so later flows start clean.
+  const settingsBeforeRestore = await ctx.api("/api/tavola/settings");
+  const restoreWrite = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: {
+      ...settingsBeforeRestore.json.settings,
+      narratorConnectionId: null,
+      planConnectionId: null,
+      recordsConnectionId: null,
+      speakerConnectionId: null,
+      imageConnectionId: null,
+      expectedRevision: settingsBeforeRestore.json.revision,
+    },
+  });
+  assert.equal(restoreWrite.status, 200, "defaults restored to null for later flows");
 
   return {
     summary: `Setup checked the Planning and Records model defaults, kept a separate Records selection through create, save, and reload, and checked that Debug is on by default and saved. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. The setup Pitch history block showed both pitch versions with the rewrite notes and raw output. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,

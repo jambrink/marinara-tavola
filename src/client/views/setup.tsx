@@ -711,11 +711,14 @@ export function SetupView({
         });
         const current = response.campaign;
         const campaignId = current.id;
-        const nextDraft = { ...campaignToDraft(current), defaultSources: draft.defaultSources };
+        // A saved draft now owns its values: the From Tavola settings labels clear
+        // because the campaign, not the defaults, carries them from here on.
+        const nextDraft = campaignToDraft(current);
         activeCampaignIdRef.current = campaignId;
         setActiveCampaignId(campaignId);
         setCampaign(current);
         setArtDraft(artFoundationFromCampaign(current));
+        setImageFromDefaults(false);
         setRevision(response.revision);
         revisionRef.current = response.revision;
         setCampaignState("draft");
@@ -744,9 +747,12 @@ export function SetupView({
       }
       const response = await patchCampaign(activeCampaignId, { ...patch, ...artChange.fields });
       const current = response.campaign;
-      const nextDraft = { ...campaignToDraft(current), defaultSources: draft.defaultSources };
+      // A saved draft now owns its values: the From Tavola settings labels
+      // clear because the campaign, not the defaults, carries them from here on.
+      const nextDraft = campaignToDraft(current);
       setCampaign(current);
       setArtDraft(artFoundationFromCampaign(current));
+      setImageFromDefaults(false);
       setRevision(response.revision);
       revisionRef.current = response.revision;
       setDraft(nextDraft);
