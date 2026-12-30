@@ -79,9 +79,13 @@ import {
   searchFindPool,
   selectLookTurn,
   selectSceneContextTurn,
-  sendFollowCancelledByScroll,
-  shouldFollowSend,
+  cancelSendFollowForNavigation,
+  captureOrdinarySendFollow,
+  initialSendFollowState,
+  noteSendFollowScroll,
+  reconcileUnreadArrivedMarker,
   shouldFrameArrival,
+  shouldRecordArrivalMarker,
   shouldShowWelcomeBack,
   signModel,
   signTimerHome,
@@ -93,6 +97,7 @@ import {
   type PhoneBarState,
   type ReadLineMark,
   type ScrollIntentState,
+  type SendFollowState,
   type SignModel,
   type WelcomeBackModel,
 } from "../pure.ts";
@@ -264,6 +269,10 @@ export interface PlayReaderViewProps {
   speakerProseLabels: StoryProseSpeakerLabels | null;
   speakerConnectionId: string | null;
   liveActionReadyRef?: { current: boolean };
+  // PlayView calls this before an ordinary Say/Do Retry or Check again so the
+  // reader owns the follow-state geometry capture while PlayView owns request
+  // identity and replay. The reader assigns its capture callback here.
+  ordinarySendCaptureRef?: { current: (() => void) | null };
   speakerStatus: SpeakerStatusProps;
   pendingCheck: PublicCheckView | null;
   canResolve: boolean;
@@ -379,6 +388,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     speakerProseLabels,
     speakerConnectionId,
     liveActionReadyRef: liveActionReadyPropRef,
+    ordinarySendCaptureRef,
     speakerStatus,
     pendingCheck,
     canResolve,
@@ -615,6 +625,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     [chunks, speakerEnabled],
   );
   const allTurns = useMemo(() => flattenReaderChunks(visibleChunks), [visibleChunks]);
+  // Turn ids on the current loaded chain, for New-turn arrival marker
+  // validation (a marker is honoured only while its Turn is on this chain).
+  const chainTurnIdSet = useMemo(() => new Set(allTurns.map((turn) => turn.id)), [allTurns]);
   const pages = useMemo(() => buildChapterPages(visibleChunks), [visibleChunks]);
   const livePage: ReaderChapterPage | null = pages[pages.length - 1] ?? null;
   const foundPageIndex = selectedPageKey === null ? -1 : pages.findIndex((p) => p.key === selectedPageKey);
@@ -956,25 +969,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // paths read refs instead of re-querying the dock every pass.
   const composerRegionRef = useRef<HTMLElement | null>(null);
   const dockStripRef = useRef<HTMLDivElement | null>(null);
-  // Send following: set at send when the reader is at the real end or the
-  // story end is on screen; an intentional upward scroll cancels it, and the
-  // commit frames the new Turn only while it still holds.
-  const sendFollowingRef = useRef(false);
-  const sendFollowScrollTopRef = useRef<number | null>(null);
-  const pendingSendRevealRef = useRef(false);
-  // Set by every ordinary Say/Do composer send, followed or not, so its arrival
-  // is distinguished from other arrivals (regeneration, Roll, Back off, head
-  // moves) and never falls back to the near-bottom proximity rule.
-  const ordinarySendPendingRef = useRef(false);
-  // Clears the send-follow triple where a send's state is fully superseded.
-  // Deliberately not used at the partial-clear sites: page navigation keeps
-  // ordinarySendPendingRef so an in-flight send's arrival is still classified
-  // as an ordinary send, and the send else-branch also nulls
-  // sendFollowScrollTopRef.
+  // Send following: one ordinary Say/Do send (composer send, ordinary Retry,
+  // ordinary Check again) captures whether the reader was at the story end;
+  // the commit frames the new Turn only while that follow still holds. The
+  // pure transitions in pure.ts own every change to this state.
+  const sendFollowRef = useRef<SendFollowState>(initialSendFollowState());
+  // Clears the send-follow state where a send's state is fully superseded
+  // (arrival commit, failure outcome, resolution request, non-act job).
   const clearSendFollowState = useCallback(() => {
-    ordinarySendPendingRef.current = false;
-    sendFollowingRef.current = false;
-    pendingSendRevealRef.current = false;
+    sendFollowRef.current = initialSendFollowState();
   }, []);
   // Look-turn changes apply instantly during this window (initial load and
   // jumps); otherwise they settle for LOOK_TURN_SETTLE_MS.
@@ -1616,6 +1619,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // inputs (including the per-second elapsedMs tick) change its identity.
   measureSignRef.current = measureSign;
 
+  // The New-turn arrival marker belongs to one campaign and durable line and
+  // is honoured only while its Turn is on the current loaded chain. Campaign
+  // and line changes clear it, and a marker whose Turn left the chain (line
+  // switch, diverged head move) is ignored, so sign eligibility and
+  // activation fall back to the actual current latest Turn — no permanent
+  // dead sign after a line switch. Runs before the state-driven sign
+  // measurement below so a cleared marker never paints a stale sign.
+  const markerScopeRef = useRef({ campaignId, lineKey });
+  useEffect(() => {
+    const scope = markerScopeRef.current;
+    const scopeChanged = scope.campaignId !== campaignId || scope.lineKey !== lineKey;
+    markerScopeRef.current = { campaignId, lineKey };
+    const next = reconcileUnreadArrivedMarker({
+      markerTurnId: unreadArrivedTurnIdRef.current,
+      scopeChanged,
+      chainTurnIds: chainTurnIdSet,
+    });
+    if (next !== unreadArrivedTurnIdRef.current) {
+      unreadArrivedTurnIdRef.current = next;
+      measureSignRef.current();
+    }
+  }, [campaignId, lineKey, chainTurnIdSet]);
+
   // State-driven sign computation: measureSign is recreated whenever any sign
   // input changes — the per-second elapsedMs tick while writing, job and
   // pending-check state, drawer/lightbox/paint/Welcome back overlays, the
@@ -1691,23 +1717,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         const intent = reduceScrollIntent({ state: scrollIntentRef.current, nowMs: now });
         scrollIntentRef.current = intent.state;
         const current = scrollRef.current;
-        // Sync the send-follow position on EVERY scroll movement (deliberate
-        // or programmatic) so a later real downward scroll is measured from
-        // the actual current position, never from a stale pre-programmatic
-        // one. Programmatic movement itself never counts as cancel intent.
-        if (current && sendFollowingRef.current) {
-          if (intent.deliberate) {
-            // An intentional upward scroll cancels a followed send.
-            const previous = sendFollowScrollTopRef.current;
-            if (
-              previous !== null &&
-              sendFollowCancelledByScroll({ previousScrollTop: previous, scrollTop: current.scrollTop })
-            ) {
-              sendFollowingRef.current = false;
-              pendingSendRevealRef.current = false;
-            }
-          }
-          if (sendFollowingRef.current) sendFollowScrollTopRef.current = current.scrollTop;
+        // Feed every scroll movement (deliberate or programmatic) through the
+        // pure send-follow transition while a send is followed: deliberate
+        // upward deltas accumulate toward cancellation, downward movement
+        // resets the run, and programmatic movement only re-syncs the position
+        // baseline so a later real scroll is measured from the actual position.
+        if (current && sendFollowRef.current.following) {
+          sendFollowRef.current = noteSendFollowScroll({
+            state: sendFollowRef.current,
+            scrollTop: current.scrollTop,
+            deliberate: intent.deliberate,
+          }).state;
         }
         measureScrollState();
         measureReadMarks();
@@ -1835,9 +1855,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       // followed — an unfollowed send never uses the proximity rule, so a
       // rereading player is never moved. Any other arrival keeps the
       // near-bottom rule.
+      const previousLatestId = previousLatestIdRef.current;
       const frame = shouldFrameArrival({
-        ordinarySendArrival: ordinarySendPendingRef.current,
-        stillFollowing: sendFollowingRef.current,
+        ordinarySendArrival: sendFollowRef.current.ordinaryPending,
+        stillFollowing: sendFollowRef.current.following,
         distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
       });
       previousLatestIdRef.current = lastTurn.id;
@@ -1860,10 +1881,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       // Welcome back prevented it, the arrival is still recorded so the
       // correct sign appears when the overlay closes. The sign model hides
       // under overlays and the state-driven re-measure shows the correct sign
-      // when the overlay closes, so the arrival is never forgotten.
+      // when the overlay closes, so the arrival is never forgotten. Record
+      // only for a genuine append (the previous latest Turn still on the
+      // current chain): a chain replacement such as a line switch records no
+      // marker, so eligibility falls back to the actual current latest Turn.
       const framedActually = frame && !drawerOpen && !returnCardOpen;
       if (!framedActually) {
-        unreadArrivedTurnIdRef.current = lastTurn.id;
+        unreadArrivedTurnIdRef.current = shouldRecordArrivalMarker({
+          previousLatestTurnId: previousLatestId,
+          chainTurnIds: chainTurnIdSet,
+        })
+          ? lastTurn.id
+          : null;
       }
       measureSignRef.current();
     }
@@ -1875,6 +1904,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     reducedMotion,
     drawerOpen,
     returnCardOpen,
+    chainTurnIdSet,
     measureScrollState,
     measureReadMarks,
   ]);
@@ -1885,12 +1915,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // who scrolled up on purpose cancelled the follow and is never moved.
   useEffect(() => {
     if (!actJobActive || pendingCheck !== null) return;
-    if (!pendingSendRevealRef.current) return;
-    pendingSendRevealRef.current = false;
+    if (!sendFollowRef.current.revealPending) return;
+    sendFollowRef.current = { ...sendFollowRef.current, revealPending: false };
     const raf = requestAnimationFrame(() => {
       const scroller = scrollRef.current;
       const block = waitingBlockRef.current;
-      if (!scroller || !block || !sendFollowingRef.current) return;
+      if (!scroller || !block || !sendFollowRef.current.following) return;
       scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
         smooth: !reducedMotion,
       });
@@ -1917,7 +1947,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   useEffect(() => {
     if (actOutcomeEpoch === lastActOutcomeEpochRef.current) return;
     lastActOutcomeEpochRef.current = actOutcomeEpoch;
-    const wasFollowing = sendFollowingRef.current;
+    const wasFollowing = sendFollowRef.current.following;
     clearSendFollowState();
     // Re-measure the sign so a new failure state is reflected immediately.
     measureSignRef.current();
@@ -2029,10 +2059,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     setSelectedPageKey(toLive ? null : target.key);
     setActiveTurnId(toLive ? (latestReaderTurn?.id ?? null) : (target.turns[0]?.id ?? null));
-    // Explicit page navigation cancels a followed send and applies the look
-    // turn instantly, like a jump.
-    sendFollowingRef.current = false;
-    pendingSendRevealRef.current = false;
+    // Explicit page navigation partially cancels a followed send through the
+    // shared pure rule, exactly like a Find or rail jump: the follow and
+    // pending reveal clear, the ordinary-send marker stays.
+    sendFollowRef.current = cancelSendFollowForNavigation(sendFollowRef.current);
     lookInstantUntilRef.current = Date.now() + LOOK_INSTANT_WINDOW_MS;
     requestAnimationFrame(() => {
       if (scrollRef.current) {
@@ -2045,6 +2075,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   };
 
   const jumpToTurnOnScreen = (turnId: string, focusArticle = false) => {
+    // A deliberate Find or rail jump partially cancels a followed send through
+    // the same shared path as a page select: the follow and pending reveal
+    // clear, the ordinary-send marker stays, so an in-flight ordinary send's
+    // arrival cannot fall back to proximity framing and pull the reader away
+    // from the chosen target.
+    sendFollowRef.current = cancelSendFollowForNavigation(sendFollowRef.current);
     const targetId = turnId;
     let alreadyScrolled = false;
     const activeInRoot = (scroller: HTMLElement): Element | null => {
@@ -2823,32 +2859,52 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     });
   };
 
+  // Captures the send-follow state from current scroll geometry through the
+  // pure transition, exactly like a composer send: followed or not, the
+  // arrival is marked ordinary so it never falls back to proximity framing.
+  // Ordinary Say/Do Retry and Check again call this through
+  // ordinarySendCaptureRef before PlayView starts the request.
+  const captureOrdinarySend = useCallback(() => {
+    const scroller = scrollRef.current;
+    const canCapture = Boolean(scroller && isLiveView && campaignTab === "play");
+    let distFromBottom = 0;
+    let storyEndBottomPx: number | null = null;
+    let scrollerClientHeight = 0;
+    let scrollTop = 0;
+    if (scroller) {
+      const sr = scroller.getBoundingClientRect();
+      const articles = scroller.querySelectorAll<HTMLElement>("article[data-turn-id]");
+      const lastArticle = articles.length > 0 ? articles[articles.length - 1] : null;
+      distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      storyEndBottomPx = lastArticle ? lastArticle.getBoundingClientRect().bottom - sr.top : null;
+      scrollerClientHeight = scroller.clientHeight;
+      scrollTop = scroller.scrollTop;
+    }
+    sendFollowRef.current = captureOrdinarySendFollow({
+      state: sendFollowRef.current,
+      canCapture,
+      distFromBottom,
+      storyEndBottomPx,
+      scrollerClientHeight,
+      scrollTop,
+    });
+  }, [isLiveView, campaignTab]);
+
+  // Expose the capture to PlayView for ordinary Say/Do Retry and Check again.
+  useEffect(() => {
+    if (!ordinarySendCaptureRef) return;
+    ordinarySendCaptureRef.current = captureOrdinarySend;
+    return () => {
+      ordinarySendCaptureRef.current = null;
+    };
+  }, [ordinarySendCaptureRef, captureOrdinarySend]);
+
   const handleSendAction = () => {
     if (canSend && liveActionReady) {
       // Follow the send only at the real end or with the story end on screen,
       // so the waiting block appears in view; a player rereading above the end
       // is never moved.
-      const scroller = scrollRef.current;
-      if (scroller && isLiveView && campaignTab === "play") {
-        const sr = scroller.getBoundingClientRect();
-        const articles = scroller.querySelectorAll<HTMLElement>("article[data-turn-id]");
-        const lastArticle = articles.length > 0 ? articles[articles.length - 1] : null;
-        const follow = shouldFollowSend({
-          distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
-          storyEndBottomPx: lastArticle ? lastArticle.getBoundingClientRect().bottom - sr.top : null,
-          scrollerClientHeight: scroller.clientHeight,
-        });
-        sendFollowingRef.current = follow;
-        sendFollowScrollTopRef.current = scroller.scrollTop;
-        pendingSendRevealRef.current = follow;
-      } else {
-        sendFollowingRef.current = false;
-        sendFollowScrollTopRef.current = null;
-        pendingSendRevealRef.current = false;
-      }
-      // Mark this arrival as an ordinary Say/Do send, followed or not, so it
-      // never falls back to the near-bottom proximity rule.
-      ordinarySendPendingRef.current = true;
+      captureOrdinarySend();
       retireHint("turn");
       // Sending lowers the phone bar to compact (the timer lives in the story,
       // not on the strip) and animates the change.

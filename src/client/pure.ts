@@ -6510,12 +6510,120 @@ export function shouldFollowSend(input: {
 // send, so a player who starts rereading is never pulled back on commit.
 export const SEND_FOLLOW_CANCEL_PX = 8;
 
-export function sendFollowCancelledByScroll(input: {
-  previousScrollTop: number;
+// Send-follow state for ordinary Say/Do sends. A composer send, an ordinary
+// Retry, or an ordinary Check again captures whether the reader was at the
+// story end; the arrival frames the new Turn only while that follow still
+// holds. Deliberate navigation partially cancels the follow but keeps the
+// ordinary marker, so an in-flight ordinary send never falls back to the
+// near-bottom proximity rule. These pure transitions are the single source of
+// truth for the reader's send-follow ref.
+export interface SendFollowScrollRun {
+  // Last observed scrollTop, so each delta is measured from the actual
+  // current position, never from a stale pre-programmatic one.
+  lastScrollTop: number | null;
+  // Accumulated consecutive deliberate upward movement in px.
+  upwardPx: number;
+}
+
+export interface SendFollowState {
+  following: boolean;
+  scrollRun: SendFollowScrollRun;
+  revealPending: boolean;
+  ordinaryPending: boolean;
+}
+
+export function initialSendFollowState(): SendFollowState {
+  return {
+    following: false,
+    scrollRun: { lastScrollTop: null, upwardPx: 0 },
+    revealPending: false,
+    ordinaryPending: false,
+  };
+}
+
+// A composer send or an ordinary Say/Do Retry / Check again captures the
+// follow decision from current geometry and marks the arrival ordinary,
+// followed or not, so it never falls back to the proximity rule.
+export function captureOrdinarySendFollow(input: {
+  state: SendFollowState;
+  canCapture: boolean;
+  distFromBottom: number;
+  storyEndBottomPx: number | null;
+  scrollerClientHeight: number;
   scrollTop: number;
+}): SendFollowState {
+  const follow =
+    input.canCapture &&
+    shouldFollowSend({
+      distFromBottom: input.distFromBottom,
+      storyEndBottomPx: input.storyEndBottomPx,
+      scrollerClientHeight: input.scrollerClientHeight,
+    });
+  return {
+    following: follow,
+    scrollRun: { lastScrollTop: input.canCapture ? input.scrollTop : null, upwardPx: 0 },
+    revealPending: follow,
+    ordinaryPending: true,
+  };
+}
+
+// Deliberate reader navigation (page select, Find result, rail entry)
+// partially cancels send-following: the follow and the pending reveal clear,
+// but the ordinary-send marker stays, so an in-flight ordinary send's arrival
+// is still classified as ordinary and cannot use proximity framing.
+export function cancelSendFollowForNavigation(state: SendFollowState): SendFollowState {
+  return { ...state, following: false, revealPending: false };
+}
+
+// One scroll event while a send is followed. Consecutive deliberate upward
+// deltas accumulate toward the cancel threshold, so a slow reread of many
+// small upward movements cancels the follow just like one large flick; any
+// deliberate downward or stationary movement resets the run. Programmatic and
+// layout movement only re-syncs the position baseline: it never accumulates
+// and never cancels. Cancellation clears the follow and the pending reveal
+// but keeps the ordinary-send marker.
+export function noteSendFollowScroll(input: {
+  state: SendFollowState;
+  scrollTop: number;
+  deliberate: boolean;
   cancelPx?: number;
-}): boolean {
-  return input.scrollTop < input.previousScrollTop - (input.cancelPx ?? SEND_FOLLOW_CANCEL_PX);
+}): { state: SendFollowState; cancelled: boolean } {
+  const state = input.state;
+  const previous = state.scrollRun.lastScrollTop;
+  if (previous === null) {
+    return {
+      state: { ...state, scrollRun: { lastScrollTop: input.scrollTop, upwardPx: 0 } },
+      cancelled: false,
+    };
+  }
+  if (!input.deliberate) {
+    return {
+      state: {
+        ...state,
+        scrollRun: { lastScrollTop: input.scrollTop, upwardPx: state.scrollRun.upwardPx },
+      },
+      cancelled: false,
+    };
+  }
+  const upwardDelta = previous - input.scrollTop;
+  if (upwardDelta <= 0) {
+    // Deliberate downward or stationary movement resets the run.
+    return {
+      state: { ...state, scrollRun: { lastScrollTop: input.scrollTop, upwardPx: 0 } },
+      cancelled: false,
+    };
+  }
+  const upwardPx = state.scrollRun.upwardPx + upwardDelta;
+  const cancelled = upwardPx > (input.cancelPx ?? SEND_FOLLOW_CANCEL_PX);
+  return {
+    state: {
+      ...state,
+      following: cancelled ? false : state.following,
+      revealPending: cancelled ? false : state.revealPending,
+      scrollRun: { lastScrollTop: input.scrollTop, upwardPx: cancelled ? 0 : upwardPx },
+    },
+    cancelled,
+  };
 }
 
 // Near-bottom threshold for framing a newly arrived live Turn when the arrival
@@ -6872,6 +6980,34 @@ export function unreadArrivalSignEligible(input: {
   if (input.hasArrivalMarker) return true;
   if (!input.hasLatestTurn || input.latestTurnRead) return false;
   return !input.latestFirstLineVisible;
+}
+
+// The in-memory New-turn arrival marker belongs to one campaign and durable
+// line and is honoured only while its Turn is on the current loaded chain. A
+// campaign or line change clears it, and a marker whose Turn left the chain
+// (line switch, diverged head move) is ignored, so sign eligibility and
+// activation fall back to the actual current latest Turn.
+export function reconcileUnreadArrivedMarker(input: {
+  markerTurnId: string | null;
+  scopeChanged: boolean;
+  chainTurnIds: ReadonlySet<string>;
+}): string | null {
+  if (input.markerTurnId === null) return null;
+  if (input.scopeChanged) return null;
+  return input.chainTurnIds.has(input.markerTurnId) ? input.markerTurnId : null;
+}
+
+// An arrival marker records a Turn that arrived while the reader was away. It
+// is recorded only for a genuine append — the previous latest Turn still on
+// the current loaded chain. A chain replacement (line switch, diverged head
+// move) records no marker, so the sign falls back to the actual current
+// latest Turn instead of a stale arrival.
+export function shouldRecordArrivalMarker(input: {
+  previousLatestTurnId: string | null;
+  chainTurnIds: ReadonlySet<string>;
+}): boolean {
+  if (input.previousLatestTurnId === null) return true;
+  return input.chainTurnIds.has(input.previousLatestTurnId);
 }
 
 // Build the sign model from the current state. Priority: writing (when the

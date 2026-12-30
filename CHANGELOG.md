@@ -10,7 +10,7 @@ This release fixes how the play screen follows your reading and writing. It incl
 
 - A send moves the story only when you are at the story end. The **Writing the story** status then scrolls fully into view above the bottom fade.
 
-- A deliberate upward scroll cancels the follow. Your own send never moves you while you reread. A new turn never scrolls you away from the turn you read.
+- A deliberate upward scroll cancels the follow. Your own send never moves you while you reread. When you send a Say or Do action while you reread older turns, the reply never scrolls you away from the turn you read. Other arrivals keep their near-end framing. A regeneration, a Roll, a Back off, or a head move scrolls the new turn into view when you are close to the story end.
 
 - Unread turns stay hidden until you read them. The masthead, Here & Now, and Story so far show your last read turn. A staged instant roll stays concealed until you tap Roll.
 

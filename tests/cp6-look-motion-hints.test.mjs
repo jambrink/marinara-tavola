@@ -9,8 +9,12 @@ import { placeArtForSafeSceneTurn } from "../src/client/art/turn-art-source.ts";
 import {
   LOOK_TURN_SETTLE_MS,
   STAGE_READING_LINE_RATIO,
+  captureOrdinarySendFollow,
+  initialSendFollowState,
   lookTurnChangeAppliesInstantly,
+  noteSendFollowScroll,
   selectLookTurn,
+  shouldFrameArrival,
 } from "../src/client/pure.ts";
 import { readHostUiStore } from "../src/client/props.ts";
 import {
@@ -1388,58 +1392,91 @@ test("look turn changes settle, but load, jumps, and reduced motion apply instan
   );
 });
 
-test("send reveal wiring: follow thresholds, nearest block above the fade, focus to story, commit gate", () => {
-  const readerSource = readSource("../src/client/views/play-reader.tsx");
-  const playSource = readSource("../src/client/views/play.tsx");
-  const stylesSource = readSource("../src/client/play-styles.ts");
+test("send-follow behavior: capture, reveal, cancellation, and arrival classification compose as pure rules", () => {
+  // A composer send at the story end captures the follow, the pending reveal,
+  // and the ordinary marker through the pure transition the reader calls.
+  const sent = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 40,
+    storyEndBottomPx: 660,
+    scrollerClientHeight: 700,
+    scrollTop: 900,
+  });
+  assert.equal(sent.following, true, "a send at the story end follows");
+  assert.equal(sent.revealPending, true, "a followed send reveals the waiting block");
+  assert.equal(sent.ordinaryPending, true, "every ordinary send marks its arrival, followed or not");
 
-  // The follow decision is captured at send from real scroll measurements.
-  assert.ok(readerSource.includes("shouldFollowSend({"), "send captures the follow decision");
-  assert.ok(readerSource.includes("sendFollowCancelledByScroll({"), "upward scroll cancels following");
+  // The waiting-block reveal consumes the pending flag but keeps following.
+  const revealed = { ...sent, revealPending: false };
+  assert.equal(revealed.following, true);
 
-  // The waiting block reveal uses block nearest and moves focus to the story.
-  const revealStart = readerSource.indexOf("// Send reveal:");
-  const revealEnd = readerSource.indexOf("// A failed send is brought into view", revealStart);
-  assert.ok(revealStart >= 0 && revealEnd > revealStart);
-  const revealBlock = readerSource.slice(revealStart, revealEnd);
-  assert.ok(revealBlock.includes('block: "nearest"'), "waiting block scrolls in with block nearest");
-  assert.ok(revealBlock.includes("waitingBlockRef.current"), "reveal targets the waiting block");
-  assert.ok(revealBlock.includes("scroller.focus({ preventScroll: true })"), "focus moves to the story");
+  // A deliberate upward scroll beyond the threshold cancels the follow, and
+  // the commit gate then refuses to frame the arrival even at distance zero.
+  const cancelled = noteSendFollowScroll({ state: revealed, scrollTop: 880, deliberate: true });
+  assert.equal(cancelled.cancelled, true, "an intentional upward scroll cancels the follow");
+  assert.equal(cancelled.state.revealPending, false);
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: cancelled.state.ordinaryPending,
+      stillFollowing: cancelled.state.following,
+      distFromBottom: 0,
+    }),
+    false,
+    "a cancelled send never frames its arrival",
+  );
 
-  // The scroller keeps at least 48px of bottom scroll padding above the fade.
-  const scrollRule = stylesSource.match(/\.play-ui \.scroll \{[^}]*\}/u);
-  assert.ok(scrollRule, "scroll rule exists");
-  const padding = scrollRule[0].match(/scroll-padding-bottom:\s*(\d+)px/u);
-  assert.ok(padding, "scroll rule sets scroll-padding-bottom");
-  assert.ok(Number(padding[1]) >= 48, "bottom scroll padding keeps the block above the fade");
+  // A send captured while rereading is unfollowed from the start: no reveal,
+  // and the arrival never falls back to the proximity rule.
+  const rereading = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 400,
+    storyEndBottomPx: 1800,
+    scrollerClientHeight: 700,
+    scrollTop: 200,
+  });
+  assert.equal(rereading.following, false);
+  assert.equal(rereading.revealPending, false, "an unfollowed send shows no waiting-block reveal");
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: rereading.ordinaryPending,
+      stillFollowing: rereading.following,
+      distFromBottom: 400,
+    }),
+    false,
+    "an unfollowed send never moves the reader, even near the end",
+  );
 
-  // Arrival framing distinguishes ordinary Say/Do sends from other arrivals:
-  // the commit gate uses the pure rule, the composer send marks its arrival
-  // (followed or not), and drawer/Welcome back guards still apply.
-  const arrivalStart = readerSource.indexOf(
-    "if (previousLatestIdRef.current !== lastTurn.id && isLiveView) {",
+  // When the reader cannot capture geometry (not on the live play view), the
+  // send is still marked ordinary and never follows.
+  const noCapture = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: false,
+    distFromBottom: 0,
+    storyEndBottomPx: 100,
+    scrollerClientHeight: 700,
+    scrollTop: 0,
+  });
+  assert.equal(noCapture.following, false);
+  assert.equal(noCapture.revealPending, false);
+  assert.equal(noCapture.ordinaryPending, true);
+});
+
+test("changelog qualifies the arrival protection as unfollowed ordinary Say/Do sends", () => {
+  const changelog = readSource("../CHANGELOG.md");
+  const zeroFourOne = changelog.slice(0, changelog.indexOf("## 0.4.0"));
+  assert.equal(
+    zeroFourOne.includes("A new turn never scrolls you away"),
+    false,
+    "the overbroad never-scrolls claim is gone from the 0.4.1 notes",
   );
-  const arrivalEnd = readerSource.indexOf("// Send reveal:", arrivalStart);
-  assert.ok(arrivalStart >= 0 && arrivalEnd > arrivalStart);
-  const arrivalBlock = readerSource.slice(arrivalStart, arrivalEnd);
-  assert.ok(arrivalBlock.includes("shouldFrameArrival({"), "commit gate uses the pure arrival rule");
   assert.ok(
-    arrivalBlock.includes("ordinarySendArrival: ordinarySendPendingRef.current"),
-    "ordinary-send arrivals are distinguished explicitly",
+    /Say or Do action while you reread/u.test(zeroFourOne),
+    "the protection is qualified as ordinary Say/Do sends sent while rereading",
   );
   assert.ok(
-    arrivalBlock.includes("stillFollowing: sendFollowingRef.current"),
-    "ordinary sends frame only while still following",
+    /regeneration, a Roll, a Back off, or a head move/u.test(zeroFourOne),
+    "the notes state that regeneration, Roll, Back off, and head-move arrivals keep near-end framing",
   );
-  assert.ok(arrivalBlock.includes("distFromBottom:"), "other arrivals keep the proximity measurement");
-  assert.ok(
-    arrivalBlock.includes("if (frame && !drawerOpen && !returnCardOpen) {"),
-    "drawer and Welcome back guards still suppress framing",
-  );
-  assert.ok(
-    readerSource.includes("ordinarySendPendingRef.current = true;"),
-    "every ordinary composer send marks its arrival, followed or not",
-  );
-  assert.ok(readerSource.includes("actOutcomeEpoch"), "failure epoch reaches the reader");
-  assert.ok(playSource.includes("actOutcomeEpoch={actOutcomeEpoch}"), "play.tsx passes the epoch");
 });

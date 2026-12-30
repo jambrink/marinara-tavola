@@ -1939,6 +1939,11 @@ export function PlayView({
   };
 
   const liveReaderReadyRef = useRef(false);
+  // The reader assigns its ordinary-send follow capture here; PlayView calls
+  // it before an ordinary Say/Do Retry or Check again so the arrival is
+  // classified like a composer send (followed or not). Roll and Back off
+  // resolution retries stay non-ordinary and never call it.
+  const ordinarySendCaptureRef = useRef<(() => void) | null>(null);
 
   const startActRequest = async () => {
     if (!liveReaderReadyRef.current) return;
@@ -2127,6 +2132,9 @@ export function PlayView({
   const checkAgainAct = () => {
     const stored = readAct(campaignId);
     if (!stored.requestId || !stored.expectedHeadRequestId || !stored.action) return;
+    // An ordinary Say/Do Check again captures the same follow state as a
+    // composer send; a stored Roll/Back off replay stays non-ordinary.
+    if (isOrdinaryActAction(stored.action)) ordinarySendCaptureRef.current?.();
     void replayStoredAct(stored);
   };
 
@@ -2159,6 +2167,9 @@ export function PlayView({
                 if (retryResolution) {
                   void startResolutionRequest(retryResolution.kind, retryResolution.checkId);
                 } else {
+                  // An ordinary Say/Do Retry captures the same follow state as
+                  // a composer send before the fresh request starts.
+                  ordinarySendCaptureRef.current?.();
                   void startActRequest();
                 }
               }}
@@ -2533,6 +2544,7 @@ export function PlayView({
               speakerProseLabels={speakerProseLabels}
               speakerConnectionId={detail.campaign?.speakerConnectionId ?? null}
               liveActionReadyRef={liveReaderReadyRef}
+              ordinarySendCaptureRef={ordinarySendCaptureRef}
               speakerStatus={{
                 note: speakerLabels.note,
                 offersRetry: speakerLabels.offersRetry,

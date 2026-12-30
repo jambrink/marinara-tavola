@@ -1189,6 +1189,314 @@ export async function runReaderReturnStep(ctx) {
       );
     }
 
+    // --- Send-then-Find jump while the Narrator is held ---
+    // A followed send, then a deliberate Find jump to an older Turn while the
+    // Narrator is held: the jump cancels following, and when the held Turn
+    // commits the reader stays at the chosen older target instead of being
+    // pulled to the new Turn. A second send while parked above the story end
+    // is unfollowed and never moves the reader, while waiting and at arrival.
+    {
+      const knownCallKinds = [
+        "pitch",
+        "plan",
+        "replan",
+        "decision",
+        "narrator",
+        "records",
+        "guided",
+        "speaker",
+      ];
+      const callsBeforeSection = provider.totalCalls();
+
+      // Pick the Find target: the newest read Turn whose article renders on
+      // the live page but is not the latest Turn, with a recap phrase from
+      // Story so far.
+      await element.locator('[data-testid="story-so-far-button"]').click();
+      await element
+        .locator('[data-testid="story-so-far-panel"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      const findTarget = await element.evaluate((host) => {
+        const root = host.shadowRoot;
+        const sc = root?.querySelector('[data-testid="story-scroll"]');
+        if (!sc) return null;
+        const articles = Array.from(sc.querySelectorAll("article[data-turn-id]"));
+        if (articles.length < 2) return null;
+        const lastId = articles[articles.length - 1].getAttribute("data-turn-id");
+        const readRecaps = new Map();
+        for (const row of root.querySelectorAll('[data-testid="story-so-far-recap"][data-read="true"]')) {
+          const id = row.getAttribute("data-turn-id");
+          const text = row.querySelector(".recap-text")?.textContent ?? "";
+          if (id && text.trim()) readRecaps.set(id, text.trim());
+        }
+        for (let i = articles.length - 2; i >= 0; i -= 1) {
+          const id = articles[i].getAttribute("data-turn-id");
+          if (id && id !== lastId && readRecaps.has(id)) {
+            const recap = readRecaps.get(id);
+            return { turnId: id, phrase: recap.split(/\s+/u).slice(0, 6).join(" ") };
+          }
+        }
+        return null;
+      });
+      assert.ok(findTarget?.turnId, "a read older Turn on the live page is available as the Find target");
+      await page.keyboard.press("Escape");
+      await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+      // 1. Followed send at the story end with the Narrator held.
+      await scrollStoryTo("bottom");
+      await delay(200);
+      custom.prose = "The lamp gutters low. Above the reading desk, a floorboard creaks.";
+      custom.records = makeCustomRecords({
+        recap: "You waited under the guttering lamp at the archive desk.",
+        location: "Archive Reading Desk",
+        present: ["player"],
+      });
+      custom.enabled = true;
+      provider.holdNarratorCalls();
+      const callsBeforeHeldSend = provider.totalCalls();
+      await element
+        .locator('[data-testid="composer-text"]')
+        .fill("Wait under the lamp and listen for footsteps.");
+      const heldSendPromise = page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === "POST" &&
+          /\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(new URL(candidate.url()).pathname),
+        { timeout: 30_000 },
+      );
+      void heldSendPromise.catch(() => undefined);
+      await element.locator('[data-testid="composer-send"]').click();
+      const heldSendResp = await heldSendPromise;
+      assert.equal(heldSendResp.status(), 202);
+      const heldTurnId = (await heldSendResp.json()).turnId;
+      assert.ok(heldTurnId);
+      await waitForCondition(
+        () =>
+          provider
+            .callsSince(callsBeforeHeldSend)
+            .some((call) => call.callKind === "narrator" && call.outcome === "pending"),
+        15_000,
+        "Narrator reply held for the followed send",
+      );
+
+      // 2. The followed waiting status is fully above the 30px dock fade and
+      // focus moved to the story, never the text box.
+      const waitingGeometry = () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          const block = root?.querySelector('[data-testid="act-running"]');
+          const dock = root?.querySelector(".play-ui .dock");
+          if (!sc || !block || !dock) return null;
+          const sr = sc.getBoundingClientRect();
+          const br = block.getBoundingClientRect();
+          const dr = dock.getBoundingClientRect();
+          return {
+            blockTop: Math.round(br.top - sr.top),
+            blockBottom: Math.round(br.bottom - sr.top),
+            fadeTop: Math.round(dr.top - 30 - sr.top),
+            scrollerHeight: Math.round(sr.height),
+            activeTestId: root.activeElement?.getAttribute?.("data-testid") ?? null,
+          };
+        });
+      await waitForCondition(
+        async () => {
+          const g = await waitingGeometry();
+          return Boolean(g && g.blockTop >= -1 && g.blockBottom <= g.fadeTop + 1);
+        },
+        10_000,
+        "followed waiting status scrolls fully above the dock fade",
+      );
+      const settledGeometry = await waitingGeometry();
+      assert.ok(
+        settledGeometry && settledGeometry.blockBottom <= settledGeometry.fadeTop + 1,
+        `waiting status fully above the fade: ${JSON.stringify(settledGeometry)}`,
+      );
+      assert.equal(
+        settledGeometry.activeTestId,
+        "story-scroll",
+        "a followed send moves focus to the story, never the text box",
+      );
+
+      // 3. Deliberate Find jump to the older target while the Narrator is held.
+      const scrollTopBeforeFind = await readStoryScrollTop();
+      await element.locator('[data-testid="story-so-far-button"]').click();
+      await element
+        .locator('[data-testid="story-so-far-panel"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await element.locator('[data-testid="find-input"]').fill(findTarget.phrase);
+      await waitForCondition(
+        async () =>
+          (await element
+            .locator(`[data-testid="find-result"][data-turn-id="${findTarget.turnId}"]`)
+            .count()) > 0,
+        10_000,
+        "Find returns the older target Turn while the Narrator is held",
+      );
+      const callsBeforeFindJump = provider.totalCalls();
+      await element
+        .locator(`[data-testid="find-result"][data-turn-id="${findTarget.turnId}"]`)
+        .first()
+        .click();
+      await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+      await waitForCondition(
+        async () => {
+          const box = await element.evaluate((host, turnIdValue) => {
+            const root = host.shadowRoot;
+            const sc = root?.querySelector('[data-testid="story-scroll"]');
+            const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+            if (!sc || !art) return null;
+            const sr = sc.getBoundingClientRect();
+            const ar = art.getBoundingClientRect();
+            return { delta: Math.round(ar.top - sr.top), height: Math.round(sr.height) };
+          }, findTarget.turnId);
+          return Boolean(box && box.delta >= -4 && box.delta <= box.height * 0.35);
+        },
+        10_000,
+        "the Find jump places the older target article at the scroller top",
+      );
+      await assertTargetArticleInViewport(findTarget.turnId, "Find jump target during the held send");
+      const scrollTopAtTarget = await readStoryScrollTop();
+      assert.ok(
+        scrollTopAtTarget < scrollTopBeforeFind - 100,
+        `the Find jump moved the reader up to the older target (${scrollTopBeforeFind} -> ${scrollTopAtTarget})`,
+      );
+      assert.equal(provider.totalCalls(), callsBeforeFindJump, "the Find jump made zero model calls");
+
+      // 4. Release the Narrator: the held Turn commits and the reader stays at
+      // the chosen older target instead of being pulled to the new Turn.
+      provider.releaseNarratorCalls();
+      await waitForCampaignDetail(
+        ctx,
+        campaignId,
+        (detail) => detail.progress?.headTurnId === heldTurnId && detail.progress?.inflightJobId === null,
+        "held Turn committed after the Find jump",
+        45_000,
+      );
+      custom.enabled = false;
+      await element
+        .locator(`article[data-turn-id="${heldTurnId}"]`)
+        .waitFor({ state: "attached", timeout: 15_000 });
+      await delay(600);
+      const scrollTopAfterCommit = await readStoryScrollTop();
+      assert.ok(
+        Math.abs(scrollTopAfterCommit - scrollTopAtTarget) <= 8,
+        `the reader stays at the chosen older target after commit (${scrollTopAtTarget} -> ${scrollTopAfterCommit})`,
+      );
+      await assertTargetArticleInViewport(findTarget.turnId, "reader still at the Find target after commit");
+      const newTurnFirstLine = await element.evaluate((host, turnIdValue) => {
+        const root = host.shadowRoot;
+        const sc = root?.querySelector('[data-testid="story-scroll"]');
+        const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+        if (!sc || !art) return null;
+        const sr = sc.getBoundingClientRect();
+        const ar = art.getBoundingClientRect();
+        return { visible: ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40 };
+      }, heldTurnId);
+      assert.equal(
+        newTurnFirstLine?.visible,
+        false,
+        "the committed Turn first line stays out of view after the Find jump",
+      );
+
+      // 5. An unfollowed send never moves the reader. Park well above the
+      // story end first so the send cannot follow.
+      const storyEndGeometry = () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          if (!sc) return null;
+          const articles = sc.querySelectorAll("article[data-turn-id]");
+          const last = articles[articles.length - 1];
+          if (!last) return null;
+          const sr = sc.getBoundingClientRect();
+          const lr = last.getBoundingClientRect();
+          return {
+            distFromBottom: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight),
+            storyEndBelowViewport: lr.bottom - sr.top > sr.height,
+          };
+        });
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const g = await storyEndGeometry();
+        if (g && g.distFromBottom > 200 && g.storyEndBelowViewport) break;
+        await wheelStory(-360, 1);
+      }
+      const parked = await storyEndGeometry();
+      assert.ok(
+        parked && parked.distFromBottom > 200 && parked.storyEndBelowViewport,
+        `reader parked above the story end for the unfollowed send: ${JSON.stringify(parked)}`,
+      );
+      custom.prose = "Floorboards creak once more, then the archive settles into silence.";
+      custom.records = makeCustomRecords({
+        recap: "You listened to the creaking floorboards above the archive desk.",
+        location: "Archive Reading Desk",
+        present: ["player"],
+      });
+      custom.enabled = true;
+      provider.holdNarratorCalls();
+      const callsBeforeUnfollowedSend = provider.totalCalls();
+      const scrollTopBeforeUnfollowed = await readStoryScrollTop();
+      await element
+        .locator('[data-testid="composer-text"]')
+        .fill("Keep listening to the floorboards above the desk.");
+      const unfollowedSendPromise = page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === "POST" &&
+          /\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(new URL(candidate.url()).pathname),
+        { timeout: 30_000 },
+      );
+      void unfollowedSendPromise.catch(() => undefined);
+      await element.locator('[data-testid="composer-send"]').click();
+      const unfollowedResp = await unfollowedSendPromise;
+      assert.equal(unfollowedResp.status(), 202);
+      const unfollowedTurnId = (await unfollowedResp.json()).turnId;
+      assert.ok(unfollowedTurnId);
+      await waitForCondition(
+        () =>
+          provider
+            .callsSince(callsBeforeUnfollowedSend)
+            .some((call) => call.callKind === "narrator" && call.outcome === "pending"),
+        15_000,
+        "Narrator reply held for the unfollowed send",
+      );
+      await delay(600);
+      const scrollTopDuringUnfollowed = await readStoryScrollTop();
+      assert.ok(
+        Math.abs(scrollTopDuringUnfollowed - scrollTopBeforeUnfollowed) <= 8,
+        `an unfollowed send does not move the reader while waiting (${scrollTopBeforeUnfollowed} -> ${scrollTopDuringUnfollowed})`,
+      );
+      provider.releaseNarratorCalls();
+      await waitForCampaignDetail(
+        ctx,
+        campaignId,
+        (detail) =>
+          detail.progress?.headTurnId === unfollowedTurnId && detail.progress?.inflightJobId === null,
+        "unfollowed Turn committed",
+        45_000,
+      );
+      custom.enabled = false;
+      await element
+        .locator(`article[data-turn-id="${unfollowedTurnId}"]`)
+        .waitFor({ state: "attached", timeout: 15_000 });
+      await delay(600);
+      const scrollTopAfterUnfollowed = await readStoryScrollTop();
+      assert.ok(
+        Math.abs(scrollTopAfterUnfollowed - scrollTopBeforeUnfollowed) <= 8,
+        `an unfollowed send arrival does not move the reader (${scrollTopBeforeUnfollowed} -> ${scrollTopAfterUnfollowed})`,
+      );
+
+      // Zero unexpected model calls across the whole section.
+      const sectionCalls = provider.callsSince(callsBeforeSection);
+      assert.deepEqual(
+        sectionCalls.filter((call) => !knownCallKinds.includes(call.callKind)),
+        [],
+        "every model call in the send-follow section has an expected kind",
+      );
+      assert.equal(
+        sectionCalls.filter((call) => call.callKind === "narrator").length,
+        2,
+        "exactly the two held Narrator calls ran in the section",
+      );
+    }
+
     // Corrupt localStorage keys reload safely.
     await page.evaluate((cid) => {
       localStorage.setItem(`tavola:read:v1:${cid}`, "{corrupt-read");

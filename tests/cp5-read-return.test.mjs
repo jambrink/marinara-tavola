@@ -59,10 +59,16 @@ import {
   searchFindPool,
   selectLookTurn,
   selectSceneContextTurn,
-  sendFollowCancelledByScroll,
+  cancelSendFollowForNavigation,
+  captureOrdinarySendFollow,
+  initialSendFollowState,
+  isOrdinaryActAction,
+  noteSendFollowScroll,
+  reconcileUnreadArrivedMarker,
   serializeStoredReadState,
   shouldFollowSend,
   shouldFrameArrival,
+  shouldRecordArrivalMarker,
   shouldShowWelcomeBack,
   signModel,
   signTimerHome,
@@ -1406,24 +1412,110 @@ test("send following: real end or visible story end follows, rereading above the
 });
 
 test("send following cancellation: intentional upward scroll cancels, jitter and downward scrolls do not", () => {
-  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 980 }), true);
-  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 991 }), true);
+  // One deliberate event against a followed send captured at scrollTop 1000.
+  const followed = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 700,
+    scrollTop: 1000,
+  });
+  assert.equal(followed.following, true);
+
+  const once = (state, scrollTop, deliberate = true, cancelPx) =>
+    noteSendFollowScroll({ state, scrollTop, deliberate, cancelPx });
+
+  // A single upward delta beyond the 8 px threshold cancels, exactly like the
+  // old per-event rule.
+  assert.equal(once(followed, 980).cancelled, true);
+  assert.equal(once(followed, 991).cancelled, true);
+  assert.equal(once(followed, 993).cancelled, false, "sub-margin jitter does not cancel");
+  assert.equal(once(followed, 1000).cancelled, false);
   assert.equal(
-    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 993 }),
-    false,
-    "sub-margin jitter does not cancel",
-  );
-  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 1000 }), false);
-  assert.equal(
-    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 1200 }),
+    once(followed, 1200).cancelled,
     false,
     "downward scrolls (including our own reveal) never cancel",
   );
+  assert.equal(once(followed, 995, true, 4).cancelled, true, "a custom margin overrides the default");
+
+  // Cancellation clears the follow and the pending reveal but keeps the
+  // ordinary-send marker, so the arrival still cannot use proximity framing.
+  const cancelled = once(followed, 980);
+  assert.equal(cancelled.state.following, false);
+  assert.equal(cancelled.state.revealPending, false);
+  assert.equal(cancelled.state.ordinaryPending, true);
+});
+
+test("send following cancellation accumulates consecutive deliberate upward deltas", () => {
+  // A slow reread of many small upward movements cancels the follow just like
+  // one large flick: 7 px + 7 px exceeds the 8 px threshold together.
+  let state = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 700,
+    scrollTop: 1000,
+  });
+  const step = (scrollTop, deliberate = true) => {
+    const result = noteSendFollowScroll({ state, scrollTop, deliberate });
+    state = result.state;
+    return result.cancelled;
+  };
+  assert.equal(step(993), false, "first 7 px upward event stays under the threshold");
+  assert.equal(step(986), true, "second 7 px upward event accumulates past the threshold and cancels");
+  assert.equal(state.following, false);
+  assert.equal(state.ordinaryPending, true, "the ordinary marker survives scroll cancellation");
+
+  // A deliberate downward movement resets the run, so the next upward events
+  // start accumulating from zero again.
+  state = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 700,
+    scrollTop: 1000,
+  });
+  assert.equal(step(993), false);
+  assert.equal(step(1010), false, "deliberate downward movement resets the run");
+  assert.equal(step(1003), false, "a fresh 7 px upward event after the reset stays under");
+  assert.equal(step(996), true, "the next 7 px accumulates past the threshold");
+
+  // Programmatic and layout movement never accumulates and never cancels, but
+  // position tracking stays correct: deltas are measured from the actual
+  // current position after the programmatic move.
+  state = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 700,
+    scrollTop: 1000,
+  });
+  assert.equal(step(993), false, "7 px deliberate upward starts a run");
+  assert.equal(step(1500, false), false, "a programmatic jump down neither cancels nor resets the run");
+  assert.equal(step(1493, false), false, "programmatic movement keeps not counting");
   assert.equal(
-    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 995, cancelPx: 4 }),
+    step(1486),
     true,
-    "a custom margin overrides the default",
+    "deliberate upward after programmatic movement measures from the actual position and accumulates the earlier run",
   );
+
+  // A long run of sub-threshold programmatic events never cancels on its own.
+  state = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 700,
+    scrollTop: 1000,
+  });
+  for (let top = 999; top >= 900; top -= 1) {
+    assert.equal(step(top, false), false, `programmatic event at ${top} never cancels`);
+  }
+  assert.equal(state.following, true);
 });
 
 test("arrival framing: ordinary send frames only while followed, other arrivals keep the near-bottom rule", () => {
@@ -1485,6 +1577,173 @@ test("arrival framing: ordinary send frames only while followed, other arrivals 
     }),
     true,
     "a custom threshold overrides the default",
+  );
+});
+
+test("Find and rail jumps partially cancel a followed send but keep the ordinary arrival classification", () => {
+  // A followed ordinary send at the story end.
+  const sent = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: 640,
+    scrollerClientHeight: 700,
+    scrollTop: 1200,
+  });
+  assert.equal(sent.following, true);
+  assert.equal(sent.revealPending, true);
+  assert.equal(sent.ordinaryPending, true);
+
+  // The player deliberately jumps to an older Find result or rail place
+  // while the Narrator is still writing. The shared navigation path clears
+  // the follow and the pending reveal but keeps the ordinary marker.
+  const navigated = cancelSendFollowForNavigation(sent);
+  assert.equal(navigated.following, false, "the jump cancels the follow");
+  assert.equal(navigated.revealPending, false, "the jump clears the pending reveal");
+  assert.equal(navigated.ordinaryPending, true, "the arrival stays classified as an ordinary send");
+
+  // The commit gate then refuses to frame the arrived Turn even at distance
+  // zero, so the reader stays at the chosen older target.
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: navigated.ordinaryPending,
+      stillFollowing: navigated.following,
+      distFromBottom: 0,
+    }),
+    false,
+    "an ordinary arrival after a deliberate jump never frames, even at the bottom",
+  );
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: navigated.ordinaryPending,
+      stillFollowing: navigated.following,
+      distFromBottom: 300,
+    }),
+    false,
+    "inside the near-bottom window the jumped-away ordinary arrival still does not frame",
+  );
+
+  // Without the jump the same followed send would have framed.
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: sent.ordinaryPending,
+      stillFollowing: sent.following,
+      distFromBottom: 5000,
+    }),
+    true,
+    "the followed send frames when no navigation cancelled it",
+  );
+});
+
+test("ordinary Retry and Check again classify their arrival like a composer send; resolution retries stay non-ordinary", () => {
+  // The stored-action predicate separates ordinary Say/Do actions from
+  // Roll/Back off resolutions, for both Retry and Check again.
+  assert.equal(isOrdinaryActAction({ kind: "say", text: "Open the ledger." }), true);
+  assert.equal(isOrdinaryActAction({ kind: "do", text: "Read the signed line." }), true);
+  assert.equal(isOrdinaryActAction({ kind: "roll", checkId: "check:1" }), false);
+  assert.equal(isOrdinaryActAction({ kind: "back_off", checkId: "check:1" }), false);
+  assert.equal(isOrdinaryActAction(null), false);
+
+  // An ordinary retry captured while rereading (story end below the viewport)
+  // is unfollowed: its arrival never frames, even inside the near-bottom
+  // window, exactly like an unfollowed composer send.
+  const rereadingRetry = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 300,
+    storyEndBottomPx: 2000,
+    scrollerClientHeight: 700,
+    scrollTop: 400,
+  });
+  assert.equal(rereadingRetry.following, false, "a retry sent while rereading is not followed");
+  assert.equal(rereadingRetry.revealPending, false, "no waiting-block reveal for an unfollowed retry");
+  assert.equal(rereadingRetry.ordinaryPending, true, "the retry arrival is still marked ordinary");
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: rereadingRetry.ordinaryPending,
+      stillFollowing: rereadingRetry.following,
+      distFromBottom: 300,
+    }),
+    false,
+    "an unfollowed ordinary retry never frames inside the near-bottom window",
+  );
+
+  // An ordinary retry captured at the story end is followed and frames.
+  const endRetry = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: 640,
+    scrollerClientHeight: 700,
+    scrollTop: 1200,
+  });
+  assert.equal(endRetry.following, true);
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: endRetry.ordinaryPending,
+      stillFollowing: endRetry.following,
+      distFromBottom: 0,
+    }),
+    true,
+    "a followed ordinary retry frames its arrival",
+  );
+
+  // A Roll/Back off resolution retry captures nothing: its arrival keeps the
+  // near-bottom rule with the exact boundary.
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 300 }),
+    true,
+    "a resolution retry near the end keeps near-bottom framing",
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 560 }),
+    false,
+    "a resolution retry past the boundary does not frame",
+  );
+});
+
+test("New-turn arrival marker clears on campaign and line changes and ignores off-chain Turn ids", () => {
+  const chain = new Set(["turn:a", "turn:b", "turn:c"]);
+
+  // A marker whose Turn is on the current chain is honoured.
+  assert.equal(
+    reconcileUnreadArrivedMarker({ markerTurnId: "turn:b", scopeChanged: false, chainTurnIds: chain }),
+    "turn:b",
+  );
+  // A durable line change clears the marker.
+  assert.equal(
+    reconcileUnreadArrivedMarker({ markerTurnId: "turn:b", scopeChanged: true, chainTurnIds: chain }),
+    null,
+    "a line or campaign change clears the marker",
+  );
+  // A marker whose Turn is absent from the current loaded chain is ignored,
+  // so eligibility and activation fall back to the actual latest Turn.
+  assert.equal(
+    reconcileUnreadArrivedMarker({ markerTurnId: "turn:old-line", scopeChanged: false, chainTurnIds: chain }),
+    null,
+    "an off-chain marker is ignored after a line switch",
+  );
+  assert.equal(
+    reconcileUnreadArrivedMarker({ markerTurnId: null, scopeChanged: false, chainTurnIds: chain }),
+    null,
+  );
+
+  // The arrival recorder records a marker only for a genuine append: the
+  // previous latest Turn still on the current chain.
+  assert.equal(
+    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:b", chainTurnIds: chain }),
+    true,
+    "an ordinary arrival appends after the previous latest Turn",
+  );
+  assert.equal(
+    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:old-line", chainTurnIds: chain }),
+    false,
+    "a chain replacement (line switch, diverged head move) records no marker",
+  );
+  assert.equal(
+    shouldRecordArrivalMarker({ previousLatestTurnId: null, chainTurnIds: chain }),
+    true,
+    "no previous latest Turn yet still records the arrival",
   );
 });
 
