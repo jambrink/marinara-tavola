@@ -6,8 +6,7 @@ export interface MenuDrawerBodyProps {
 
 // The masthead Menu drawer. The drawer title already names the campaign, so
 // the body lists only the destination rows. Rows open the matching full-height
-// subview, or leave the campaign for All campaigns. Tavola settings is added
-// by a later checkpoint and deliberately absent here.
+// subview, or leave the campaign for All campaigns.
 export function MenuDrawerBody({ onSelect }: MenuDrawerBodyProps) {
   return (
     <div className="menu-panel" data-testid="menu-panel">

@@ -578,7 +578,7 @@ export async function selectSetupRecordsConnectionViaUi(page, connectionName) {
 // Opens the Tavola settings screen from the Campaigns screen and waits for the
 // settings read to settle.
 export async function openTavolaSettingsFromCampaigns(page) {
-  const element = tavaElement(page);
+  const element = tavolaElement(page);
   await waitForList(page);
   await element.locator('[data-testid="open-tavola-settings"]').click();
   await element
@@ -590,7 +590,7 @@ export async function openTavolaSettingsFromCampaigns(page) {
 // Picks a connection for one Tavola settings role row through the host picker
 // and returns the row's value text once the model name resolves.
 export async function selectTavolaSettingsConnectionViaUi(page, role, connectionName) {
-  const element = tavaElement(page);
+  const element = tavolaElement(page);
   await element.locator(`[data-testid="tavola-settings-${role}-picker"]`).click();
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
