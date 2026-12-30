@@ -1,0 +1,5 @@
+{
+  "flow": "cp4_lines",
+  "required": ["cp4_lines.fixture_import", "cp4_lines.proof"],
+  "allowNotApplicable": []
+}

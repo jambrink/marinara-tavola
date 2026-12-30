@@ -17,7 +17,6 @@ import {
   ensureBrowserPage,
   ensureEngineHome,
   ensureScriptedProviderAndConnection,
-  findKeysDeep,
   readCampaignDetail,
   restoreTavolaSettings,
   snapshotTavolaSettings,
@@ -187,105 +186,15 @@ export async function runBackupStepBody(ctx) {
   const backupBytes = Buffer.byteLength(backupText, "utf8");
   const backupSha256 = sha256Hex(Buffer.from(backupText, "utf8"));
   const envelope = JSON.parse(backupText);
+  // Browser scope keeps the real download bytes and one wire/redaction smoke:
+  // the format marker, the current format version, and proof the downloaded
+  // file carries no prompt text, Connection id, or API key. The deep envelope
+  // schema walks (per-document schema and rules versions, world time, model
+  // metrics, pitch history, save points, node/turn shape) are pinned by
+  // tests/backup.test.mjs, tests/backup-host.test.mjs, and
+  // tests/platform-fixtures.test.mjs against the same producers.
   assert.equal(envelope.format, "tavola-campaign-backup", "backup format");
-  assert.equal(SAVE_VERSION, 16, "checkpoint save version is 16");
-  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version is 16");
-  assert.ok(
-    typeof envelope.exportedAt === "string" && !Number.isNaN(Date.parse(envelope.exportedAt)),
-    "backup exportedAt is an ISO date string",
-  );
-  assert.equal(envelope.campaign?.schemaVersion, SAVE_VERSION, "backup campaign schema version");
-  assert.equal(envelope.campaign?.rulesVersion, SAVE_VERSION, "backup campaign rules version");
-  assert.match(envelope.campaign?.seed ?? "", /^[0-9a-f]{32}$/u, "backup includes a 32-hex seed");
-  assert.equal(
-    envelope.campaign?.openingPlan,
-    source.pitch?.typed,
-    "backup keeps the saved non-empty Story pitch",
-  );
-  assert.ok(
-    typeof envelope.campaign?.openingPlan === "string" && envelope.campaign.openingPlan.trim().length > 0,
-    "backup campaign pitch is non-empty",
-  );
-  assert.deepEqual(
-    envelope.campaign?.traits,
-    { strengths: ["charm", "stealth", "trickery"], weakness: "brawling" },
-    "backup keeps character traits",
-  );
-  assert.equal(envelope.campaign?.narratorConnectionId, null, "backup narrator connection id is null");
-  assert.equal(envelope.campaign?.recordsConnectionId, null, "backup records connection id is null");
-  assert.equal(envelope.campaign?.planConnectionId, null, "backup planning connection id is null");
-  assert.equal(envelope.campaign?.lifecycle, "ready", "backup campaign lifecycle is ready");
-  assert.equal(envelope.progress?.schemaVersion, SAVE_VERSION, "backup progress schema version");
-  for (const field of ["inflight", "interrupted", "turnLost"]) {
-    assert.deepEqual(findKeysDeep(envelope, [field]), [], `backup envelope has no ${field} key anywhere`);
-  }
-  assert.ok(Array.isArray(envelope.progress?.nodes), "backup progress nodes are present");
-  assert.ok(Array.isArray(envelope.progress?.lines), "backup progress lines are present");
-  assert.ok(
-    envelope.progress.lines.some((line) => line.id === envelope.progress.activeLineId),
-    "backup activeLineId names a stored line",
-  );
-  assert.ok(
-    envelope.progress.nodes.every((node) => node?.schemaVersion === SAVE_VERSION),
-    "backup progress nodes use the save schema",
-  );
-  assert.ok(
-    envelope.progress.nodes.every((node) => node?.rulesVersion === SAVE_VERSION),
-    "backup progress nodes use the save version as the rules version",
-  );
-  assert.ok(Array.isArray(envelope.turns), "backup turns are present");
-  assert.ok(
-    envelope.turns.every((turn) => turn?.schemaVersion === SAVE_VERSION),
-    "backup turns use the save schema",
-  );
-  assert.ok(
-    envelope.turns.every((turn) => turn?.rulesVersion === SAVE_VERSION),
-    "backup turns use the save version as the rules version",
-  );
-  assert.ok(
-    envelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === SAVE_VERSION),
-    "backup world snapshots use the save schema",
-  );
-  assert.ok(
-    envelope.turns.every((turn) => turn?.stateAfter?.rulesVersion === SAVE_VERSION),
-    "backup world snapshots use the save version as the rules version",
-  );
-  assert.ok(
-    envelope.turns.every(
-      (turn) =>
-        turn?.stateAfter?.time &&
-        Number.isInteger(turn.stateAfter.time.day) &&
-        typeof turn.stateAfter.time.part === "string",
-    ),
-    "backup keeps world time in every snapshot",
-  );
-  assert.ok(Array.isArray(envelope.campaign?.pitchHistory), "backup carries pitch history");
-  assert.ok(
-    envelope.turns.some((turn) => turn?.planCall?.status === "created"),
-    "backup keeps the opening plan call",
-  );
-  assert.ok(
-    envelope.turns.every(
-      (turn) => typeof turn?.model?.promptCharacters !== "number" || turn.model.promptCharacters > 0,
-    ),
-    "backup keeps prompt character metrics for model turns",
-  );
-  assert.ok(
-    envelope.turns.some((turn) => Array.isArray(turn?.model?.rawOutputs) && turn.model.rawOutputs.length > 0),
-    "backup keeps GM raw model output",
-  );
-  assert.equal(
-    envelope.turns.length,
-    envelope.progress.nodes.length,
-    "backup turn count matches the node count",
-  );
-  assert.ok(envelope.progress.nodes.length >= 4, "backup includes the history turns");
-  if (source.savePoint) {
-    assert.ok(
-      (envelope.campaign?.savePoints ?? []).some((entry) => entry.id === source.savePoint.id),
-      "backup includes the source save point",
-    );
-  }
+  assert.equal(envelope.formatVersion, SAVE_VERSION, "backup format version is current");
   for (const promptSample of [
     "You are the narrator and game master of a solo tabletop role-playing game.",
     "You decide one thing only:",
@@ -310,46 +219,21 @@ export async function runBackupStepBody(ctx) {
     saveVersion: SAVE_VERSION,
     format: envelope.format,
     formatVersion: envelope.formatVersion,
-    campaignSchemaVersion: envelope.campaign.schemaVersion,
-    progressSchemaVersion: envelope.progress.schemaVersion,
-    turnSchemaVersion: envelope.turns[0]?.schemaVersion ?? null,
-    snapshotSchemaVersion: envelope.turns[0]?.stateAfter?.schemaVersion ?? null,
-    rulesVersion: envelope.campaign.rulesVersion,
     bytes: backupBytes,
     sha256: backupSha256,
     nodeCount: envelope.progress.nodes.length,
     turnCount: envelope.turns.length,
-    savePointCount: envelope.campaign.savePoints.length,
     noPromptText: true,
     noConnectionId: true,
     noApiKey: true,
   };
 
+  // The refusal path keys on the envelope format version; the per-document
+  // schema rewrites inside these helpers are pinned by tests/backup.test.mjs.
   const previousEnvelope = previousSaveVersionBackup(envelope);
-  assert.equal(previousEnvelope.formatVersion, 15, "previous save version backup format is 15");
   assert.equal(previousEnvelope.formatVersion, SAVE_VERSION - 1, "previous save version backup format");
-  assert.equal(previousEnvelope.campaign.schemaVersion, SAVE_VERSION - 1, "previous backup campaign schema");
-  assert.equal(previousEnvelope.progress.schemaVersion, SAVE_VERSION - 1, "previous backup progress schema");
-  assert.ok(
-    previousEnvelope.turns.every((turn) => turn?.schemaVersion === SAVE_VERSION - 1),
-    "previous backup turns use the previous save schema",
-  );
-  assert.ok(
-    previousEnvelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === SAVE_VERSION - 1),
-    "previous backup snapshots use the previous save schema",
-  );
   const betaTwoEnvelope = betaTwoFormat4Backup(envelope);
   assert.equal(betaTwoEnvelope.formatVersion, 4, "0.3.0-beta.2 backup format version");
-  assert.equal(betaTwoEnvelope.campaign.schemaVersion, 5, "0.3.0-beta.2 backup campaign schema");
-  assert.equal(betaTwoEnvelope.progress.schemaVersion, 3, "0.3.0-beta.2 backup progress schema");
-  assert.ok(
-    betaTwoEnvelope.turns.every((turn) => turn?.schemaVersion === 3),
-    "0.3.0-beta.2 backup turns use schema 3",
-  );
-  assert.ok(
-    betaTwoEnvelope.turns.every((turn) => turn?.stateAfter?.schemaVersion === 3),
-    "0.3.0-beta.2 backup snapshots use schema 3",
-  );
   const refusalCases = [
     {
       key: "previousSaveVersion",

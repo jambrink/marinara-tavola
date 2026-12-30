@@ -3098,3 +3098,16 @@ async function ideasOpenNow(element) {
     return d ? Boolean(d.open) : null;
   });
 }
+
+// Selectable step entry for the CP6 Look/motion/hints proof. The proof creates
+// its own campaign through the real Setup UI and its own registered contexts,
+// so the step needs no fixture import and shares no state with other steps.
+export async function runCp6Step(ctx) {
+  const proof = await runCp6LookMotionHintsProof(ctx);
+  ctx.assertions?.record("cp6_look.proof", "pass");
+  return {
+    summary: proof.summary,
+    cp6: proof,
+    screenshots: proof.screenshots ?? [],
+  };
+}

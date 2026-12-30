@@ -2693,3 +2693,182 @@ export async function runCp7ArtProof(ctx) {
     }
   }
 }
+
+// Selectable step entry for the CP7 art proof. The proof creates its own
+// campaign through the real Setup UI and its own registered contexts, so the
+// step needs no fixture import and shares no state with other steps.
+export async function runCp7Step(ctx) {
+  const proof = await runCp7ArtProof(ctx);
+  ctx.assertions?.record("cp7_art.proof", "pass");
+  return {
+    summary: proof.summary,
+    cp7: proof,
+    screenshots: proof.screenshots ?? [],
+  };
+}
+
+// Builds the art foundation state the CP8 generation proof needs as input,
+// without running CP7's assertions: a local image model row CP8 selects
+// through the real Settings picker, one character card with an avatar plus one
+// saved sprite (exactly the two reference images the linked-portrait proof
+// expects), a campaign created through the real Setup UI whose scripted
+// opening carries a known NPC and a hidden NPC, the known NPC linked to the
+// card, and a no-model correction that introduces the hidden NPC at a new head
+// Turn so the latest base Turn row projects the correction hereNow. Each CP8
+// run builds its own foundation; no mutable campaign is shared with CP7.
+export async function setupCp8ArtFoundation(ctx) {
+  await ensureScriptedProviderAndConnection(ctx);
+  const provider = ctx.scriptedProvider;
+  assert.ok(provider, "scripted provider available for the CP8 foundation");
+
+  // Local-only image connection row on a loopback base URL. CP8 selects it
+  // through the real shared picker; the foundation never calls it.
+  const imageRowName = "CP7 Dedicated Image Model";
+  const accountRes = await ctx.api("/api/connection-accounts", {
+    method: "POST",
+    body: {
+      name: "CP8 Foundation Image Connection",
+      provider: "custom",
+      baseUrl: provider.baseUrl,
+      apiKey: "cp8-foundation-local-key",
+      model: "cp8-foundation-placeholder-chat",
+      treatAsLocalEndpoint: true,
+    },
+  });
+  assert.ok(
+    accountRes.status === 200 || accountRes.status === 201,
+    `foundation image account HTTP ${accountRes.status}: ${accountRes.text.slice(0, 300)}`,
+  );
+  const imageAccountId = accountRes.json?.account?.id;
+  assert.ok(
+    typeof imageAccountId === "string" && imageAccountId.length > 0,
+    "foundation image account id created",
+  );
+  const imageRowRes = await ctx.api("/api/connections", {
+    method: "POST",
+    body: {
+      name: imageRowName,
+      provider: "image_generation",
+      imageGenerationSource: "openai",
+      baseUrl: provider.baseUrl,
+      model: "cp8-foundation-image-model",
+      accountId: imageAccountId,
+    },
+  });
+  assert.ok(
+    imageRowRes.status === 200 || imageRowRes.status === 201,
+    `foundation image row HTTP ${imageRowRes.status}: ${imageRowRes.text.slice(0, 200)}`,
+  );
+  const imageRowId = imageRowRes.json?.id;
+  assert.ok(typeof imageRowId === "string" && imageRowId.length > 0, "foundation image model row id");
+
+  // One character card with an uploaded avatar plus one saved sprite file.
+  const card = await createCardWithAvatar(ctx, {
+    name: "CP8 Foundation Warden Card",
+    rgb: [44, 96, 178],
+  });
+  await writeCharacterSprite(ctx, card.id);
+
+  // Create the campaign through the real Setup UI with the scripted provider,
+  // mirroring CP7's creation path without CP7's creation-screen assertions.
+  const context = await ctx.browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    serviceWorkers: "block",
+  });
+  const page = await context.newPage();
+  const entry = ctx.browserRegistry.register(context, page, "cp8-foundation");
+  await ctx.browserRegistry.startTracing(entry);
+  try {
+    const element = page.locator("marinara-capability-tavola").first();
+    await openFreshEngineTavola(page, ctx.engineBase);
+    await browserProof.backToCampaigns(page);
+    await browserProof.newCampaignViaUi(page);
+    await browserProof.fillSetupFields(page, {
+      title: "The CP8 Foundation Harbor",
+      premise: "A harbor of locked lanterns and old loyalties.",
+      tone: "watchful maritime mystery",
+      writingDirections: "Keep turns crisp and concrete.",
+      playerName: "Mara",
+      playerDescription: "A ferry pilot with steady nerves.",
+      contentBoundaries: "No graphic harm.",
+      storyPitch: "A lantern hall keeps an unlit flame that everyone claims to own.",
+    });
+    await selectNarratorViaSetupPicker(page, element);
+    const started = await browserProof.startTypedCampaignViaUi(page);
+    const campaignId = started.createBody.campaign.id;
+    const openingTurnId = started.openingBody.turnId;
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (detail) => detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null,
+      "CP8 foundation opening committed",
+      40_000,
+    );
+
+    // The scripted opening carries known NPCs and one hidden NPC, all present
+    // in the opening scene.
+    const detail = await readCampaignDetail(ctx, campaignId);
+    const openingNpcs = detail.headTurn?.stateAfter?.npcs ?? [];
+    const linked = openingNpcs.find((npc) => npc.name === "Nerissa Vale" && npc.knownToPlayer === true);
+    const hidden = openingNpcs.find((npc) => npc.knownToPlayer === false);
+    assert.ok(linked && hidden, "foundation opening has a known NPC and a hidden NPC");
+
+    // Link the known NPC to the character card through the real API. Link
+    // control behavior is CP7 scope; CP8 needs the linked state as input.
+    const link = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
+      method: "PATCH",
+      body: {
+        expectedRevision: detail.revision,
+        npcLinks: { [linked.id]: { kind: "character", id: card.id } },
+      },
+    });
+    assert.equal(link.status, 200, `foundation link HTTP ${link.status}: ${link.text.slice(0, 200)}`);
+
+    // Introduce the hidden NPC with a no-model correction, creating a
+    // correction head Turn whose hereNow the latest base Turn row projects.
+    const beforeCorr = await readCampaignDetail(ctx, campaignId);
+    const corr = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
+      method: "POST",
+      body: {
+        requestId: randomUUID(),
+        expectedHeadRequestId: beforeCorr.progress.headRequestId,
+        edits: [{ kind: "npc", id: hidden.id, changes: { knownToPlayer: true } }],
+      },
+    });
+    assert.equal(
+      corr.status,
+      200,
+      `foundation introduction correction HTTP ${corr.status}: ${corr.text.slice(0, 200)}`,
+    );
+    assert.equal(corr.json?.status, "committed");
+    const correctionIntroTurnId = corr.json.turnId;
+    assert.ok(
+      typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== openingTurnId,
+      "foundation correction created a new head Turn",
+    );
+
+    // The base display Turn is the latest non-correction Turn on the main
+    // line; verify the introduced person is present in its own hereNow.
+    const reader = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+    assert.equal(reader.status, 200, "foundation reader status");
+    const baseRow = (reader.json.turns ?? []).find((turn) => turn.id === openingTurnId);
+    assert.ok(baseRow, "foundation opening Turn present in the reader");
+    assert.ok(
+      (baseRow.hereNow?.people ?? []).some((person) => person.id === hidden.id),
+      "introduced person present in the base Turn hereNow",
+    );
+
+    return {
+      campaignId,
+      linkedPersonId: linked.id,
+      correctionPersonId: hidden.id,
+      correctionHeadArtSourceVerified: {
+        baseDisplayTurnId: openingTurnId,
+        artSourceTurnId: correctionIntroTurnId,
+      },
+      imageConnectionName: imageRowName,
+    };
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}

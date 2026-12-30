@@ -1,0 +1,5 @@
+{
+  "flow": "cp6_look",
+  "required": ["cp6_look.proof"],
+  "allowNotApplicable": []
+}

@@ -8,14 +8,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { SAVE_VERSION } from "../../src/core/save-version.ts";
 import { runBackupStep } from "./flows/backup.mjs";
 import { runRollBandsStep } from "./flows/cp3-bands.mjs";
+import { runCp4LinesStep } from "./flows/cp4-story-lines.mjs";
+import { runCp6Step } from "./flows/cp6-look-hints.mjs";
+import { runCp7Step } from "./flows/cp7-art.mjs";
+import { runCp8Step } from "./flows/cp8-art-generation.mjs";
 import { runBeta9Step } from "./flows/due-knows.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
+import { runLookFollowStep } from "./flows/look-follow.mjs";
 import { runReaderReturnStep } from "./flows/reader-return.mjs";
 import { runResponsiveStep } from "./flows/responsive.mjs";
 import { runSetupStep } from "./flows/setup.mjs";
 import { runStoryStep } from "./flows/story.mjs";
 import { runStoryEndStep } from "./flows/story-end.mjs";
+import { runTouchFocusStep } from "./flows/touch-focus.mjs";
 import {
   checkRequiredAssertions,
   createAssertionRecorder,
@@ -135,8 +141,44 @@ const FLOW_STEPS = [
   {
     id: "responsive",
     title:
-      "Play at 390 CSS px and 200% text, and CP4 bookmarks, Marked, named lines, and earlier-page branch",
+      "Play at 390 CSS px and 200% text: shell fit, phone action bar, drawers, themes, and earlier-page navigation",
     run: runResponsiveStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "look_follow",
+    title: "Hour colours and painting background follow the Turn at the reading line",
+    run: runLookFollowStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "touch_focus",
+    title: "Touch focus sites after branch and Turn the page in a real hasTouch phone context",
+    run: runTouchFocusStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp4_lines",
+    title: "CP4 story lines and bookmarks: Marked drawer, named lines, earlier-page branch",
+    run: runCp4LinesStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp6_look",
+    title: "CP6 Look preferences, motion, staged reveal, and first-run hints",
+    run: runCp6Step,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp7_art",
+    title: "CP7 art foundation, owner links, image fallback, Art Off, speaker faces, admin media",
+    run: runCp7Step,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp8_art",
+    title: "CP8 art generation: prompt review, portraits, place painting, discard and failure paths",
+    run: runCp8Step,
     requires: INSTALLED_PREREQUISITES,
   },
 ];

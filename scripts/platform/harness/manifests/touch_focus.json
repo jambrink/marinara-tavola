@@ -1,0 +1,5 @@
+{
+  "flow": "touch_focus",
+  "required": ["touch_focus.fixture_import", "touch_focus.proof"],
+  "allowNotApplicable": []
+}

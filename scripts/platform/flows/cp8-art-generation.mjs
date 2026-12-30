@@ -13,6 +13,11 @@ import {
   readStoredDocument,
   waitForCondition,
 } from "./shared.mjs";
+import { setupCp8ArtFoundation } from "./cp7-art.mjs";
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
 
 export function isExpectedCp8ConsoleError(text, phase) {
   if (text === "Failed to load resource: net::ERR_CONNECTION_REFUSED") {
@@ -277,12 +282,13 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await openActiveCampaign(page, campaignId);
 
     // Select the existing local image model through the real shared picker.
+    const imageConnectionName = cp7.imageConnectionName ?? "CP7 Dedicated Image Model";
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-connection-picker"]').click();
     const picker = page.locator(".connection-picker-dialog").first();
     await picker.waitFor({ state: "visible", timeout: 20_000 });
     await picker
-      .getByRole("button", { name: /CP7 Dedicated Image Model/u })
+      .getByRole("button", { name: new RegExp(escapeRegExp(imageConnectionName), "u") })
       .first()
       .click();
     await picker.waitFor({ state: "hidden", timeout: 15_000 });
@@ -997,4 +1003,25 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
   } finally {
     await context.close().catch(() => undefined);
   }
+}
+
+// Selectable step entry for the CP8 art generation proof. The step builds its
+// own art foundation through setupCp8ArtFoundation (its own campaign, image
+// model row, linked card, and correction-introduced person) instead of reusing
+// a CP7 run's mutable campaign, then runs the generation proof against the
+// deterministic image-gateway fake.
+export async function runCp8Step(ctx) {
+  const foundation = await ctx.phase(
+    "foundation-setup",
+    "Build the independent CP8 art foundation (campaign, image model row, links, correction head)",
+    async () => setupCp8ArtFoundation(ctx),
+  );
+  ctx.assertions?.record("cp8_art.foundation", "pass");
+  const proof = await runCp8ArtGenerationProof(ctx, foundation);
+  ctx.assertions?.record("cp8_art.proof", "pass");
+  return {
+    summary: proof.summary,
+    cp8: proof,
+    screenshots: proof.screenshots ?? [],
+  };
 }

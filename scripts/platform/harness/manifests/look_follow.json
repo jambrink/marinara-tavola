@@ -1,0 +1,5 @@
+{
+  "flow": "look_follow",
+  "required": ["look_follow.fixture_import", "look_follow.proof"],
+  "allowNotApplicable": []
+}

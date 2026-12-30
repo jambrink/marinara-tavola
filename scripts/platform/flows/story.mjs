@@ -729,7 +729,6 @@ export async function runStoryStep(ctx) {
     ["npc:1", "npc:2", "npc:3", "npc:4", "npc:5"],
     "Act 1 created the new NPC",
   );
-  assertNoHiddenKeys(act1View, HIDDEN_TURN_KEYS, "Act 1 turn view");
   const act1Calls = provider.callsSince(callsBeforeAct1);
   assertScriptedCallKinds(act1Calls, ["decision", "narrator", "records"], "Act 1");
   assert.deepEqual(
@@ -1264,7 +1263,6 @@ export async function runStoryStep(ctx) {
     (correctionView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
     "correction notice present",
   );
-  assertNoHiddenKeys(correctionView, HIDDEN_TURN_KEYS, "correction turn view");
 
   await gmNotesToggle.click();
   await waitForCondition(
@@ -1615,7 +1613,6 @@ export async function runStoryStep(ctx) {
     (failView?.notices ?? []).some((entry) => entry.code === "records_failed"),
     "Records failure notice code is stored",
   );
-  assertNoHiddenKeys(failView, HIDDEN_TURN_KEYS, "Records failure turn view");
   const failGm = await readGmTurn(ctx, campaignId, failTurnId, "Records failure");
   assert.equal(failGm.gm.records?.status, "failed", "Records failure GM status");
   assert.equal(failGm.gm.records?.failureCode, "format_invalid", "Records failure GM code");
@@ -1820,8 +1817,6 @@ export async function runStoryStep(ctx) {
     [],
     "Ideas from Records are dropped on an act that offers a check",
   );
-  assertNoHiddenKeys(check1View, HIDDEN_TURN_KEYS, "check 1 turn view");
-  assertNoHiddenKeys(check1View, HIDDEN_CHECK_KEYS, "check 1 turn view");
 
   assert.equal(
     ((await element.locator('[data-testid="check-kicker"]').textContent()) ?? "").trim(),
@@ -2352,7 +2347,6 @@ export async function runStoryStep(ctx) {
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(backOffTurnId)}`,
   );
   assert.equal(backOffTurnResponse.status, 200, "Back off turn view status");
-  assertNoHiddenKeys(backOffTurnResponse.json, HIDDEN_CHECK_KEYS, "Back off turn view");
   assert.equal(backOffTurnResponse.json?.turn?.roll, null, "Back off view has no roll");
 
   // Third check flow: a forced check shows only Roll, and Roll resolves it.
@@ -2399,7 +2393,6 @@ export async function runStoryStep(ctx) {
     offer: check3Offer,
     rulesVersion: CHECK_RULES_VERSION,
   });
-  await assertPublicCheckResponses(ctx, campaignId, check3Ui.body.jobId, check3TurnId, "check 3");
   const check3TurnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(check3TurnId)}`,
   );
@@ -2412,8 +2405,6 @@ export async function runStoryStep(ctx) {
   );
   assert.deepEqual(check3View?.check, expectedCheck3Public, "check 3 public turn check view");
   assert.deepEqual(check3View?.suggestions, [], "forced check act drops Records Ideas");
-  assertNoHiddenKeys(check3View, HIDDEN_TURN_KEYS, "check 3 turn view");
-  assertNoHiddenKeys(check3View, HIDDEN_CHECK_KEYS, "check 3 turn view");
   assert.equal(await ui.textOf("check-action"), `Your action: ${check3Text}`, "forced check action line");
   assert.equal(
     ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),

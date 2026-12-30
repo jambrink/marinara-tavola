@@ -1,0 +1,5 @@
+{
+  "flow": "cp7_art",
+  "required": ["cp7_art.proof"],
+  "allowNotApplicable": []
+}

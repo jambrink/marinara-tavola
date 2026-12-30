@@ -1,0 +1,5 @@
+{
+  "flow": "cp8_art",
+  "required": ["cp8_art.foundation", "cp8_art.proof"],
+  "allowNotApplicable": []
+}
