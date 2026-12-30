@@ -102,6 +102,9 @@ export interface CampaignDraftState {
   // "From Tavola settings"; any manual pick clears its flag. Existing stored
   // drafts and saved campaigns always read all false.
   defaultSources: DraftDefaultSources;
+  // Save as Tavola default checkbox state per role. Checked unless the player
+  // unchecked it; preserved through draft writes and failed saves.
+  saveAsDefault: DraftSaveAsDefaultChoices;
 }
 
 export interface DraftDefaultSources {
@@ -114,6 +117,22 @@ export interface DraftDefaultSources {
 
 export function emptyDraftDefaultSources(): DraftDefaultSources {
   return { narrator: false, planning: false, records: false, speaker: false, debug: false };
+}
+
+// Which Setup rows the player left checked for Save as Tavola default. Every
+// role starts checked, so a concrete manual choice offers the default unless
+// the player explicitly unchecked it. The choices ride along in the campaign
+// draft, so draft writes and failed saves keep them.
+export interface DraftSaveAsDefaultChoices {
+  narrator: boolean;
+  planning: boolean;
+  records: boolean;
+  speaker: boolean;
+  image: boolean;
+}
+
+export function emptyDraftSaveAsDefaultChoices(): DraftSaveAsDefaultChoices {
+  return { narrator: true, planning: true, records: true, speaker: true, image: true };
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
@@ -209,6 +228,7 @@ export function emptyCampaignDraft(): CampaignDraftState {
     speakerConnectionId: null,
     storeRawModelOutput: true,
     defaultSources: emptyDraftDefaultSources(),
+    saveAsDefault: emptyDraftSaveAsDefaultChoices(),
   };
 }
 
@@ -267,7 +287,10 @@ export function normalizeCampaignConnectionId(value: unknown): string | null {
     : null;
 }
 
-export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState {
+export function campaignToDraft(
+  source: CampaignDraftSource,
+  saveAsDefault: DraftSaveAsDefaultChoices = emptyDraftSaveAsDefaultChoices(),
+): CampaignDraftState {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) {
     fields[field] = typeof source[field] === "string" ? source[field] : "";
@@ -280,6 +303,7 @@ export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState
     speakerConnectionId: normalizeCampaignConnectionId(source.speakerConnectionId ?? null),
     storeRawModelOutput: campaignStoreRawOutput(source),
     defaultSources: emptyDraftDefaultSources(),
+    saveAsDefault: { ...saveAsDefault },
   };
 }
 
@@ -295,6 +319,7 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const planConnection = normalizeCampaignConnectionId(draft.planConnectionId);
   const speakerConnection = normalizeCampaignConnectionId(draft.speakerConnectionId);
   const sources = draft.defaultSources ?? emptyDraftDefaultSources();
+  const saveAsDefault = draft.saveAsDefault ?? emptyDraftSaveAsDefaultChoices();
   return JSON.stringify({
     fields,
     narratorConnectionId: connection,
@@ -308,6 +333,13 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
       records: sources.records === true,
       speaker: sources.speaker === true,
       debug: sources.debug === true,
+    },
+    saveAsDefault: {
+      narrator: saveAsDefault.narrator === true,
+      planning: saveAsDefault.planning === true,
+      records: saveAsDefault.records === true,
+      speaker: saveAsDefault.speaker === true,
+      image: saveAsDefault.image === true,
     },
   });
 }
@@ -329,6 +361,8 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     fields[field] = value;
   }
   const rawSources = isRecord(parsed.defaultSources) ? parsed.defaultSources : {};
+  const rawSaveAsDefault = isRecord(parsed.saveAsDefault) ? parsed.saveAsDefault : {};
+  const defaultSaveAsDefault = emptyDraftSaveAsDefaultChoices();
   return {
     fields,
     narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
@@ -342,6 +376,26 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
       records: rawSources.records === true,
       speaker: rawSources.speaker === true,
       debug: rawSources.debug === true,
+    },
+    saveAsDefault: {
+      narrator:
+        rawSaveAsDefault.narrator === undefined
+          ? defaultSaveAsDefault.narrator
+          : rawSaveAsDefault.narrator === true,
+      planning:
+        rawSaveAsDefault.planning === undefined
+          ? defaultSaveAsDefault.planning
+          : rawSaveAsDefault.planning === true,
+      records:
+        rawSaveAsDefault.records === undefined
+          ? defaultSaveAsDefault.records
+          : rawSaveAsDefault.records === true,
+      speaker:
+        rawSaveAsDefault.speaker === undefined
+          ? defaultSaveAsDefault.speaker
+          : rawSaveAsDefault.speaker === true,
+      image:
+        rawSaveAsDefault.image === undefined ? defaultSaveAsDefault.image : rawSaveAsDefault.image === true,
     },
   };
 }
@@ -383,6 +437,7 @@ export function campaignDraftFromDefaults(
     speakerConnectionId: tavaRoleDefault(settings, "speaker"),
     storeRawModelOutput: settings.storeRawModelOutput === true,
     defaultSources: { narrator: true, planning: true, records: true, speaker: true, debug: true },
+    saveAsDefault: emptyDraftSaveAsDefaultChoices(),
   };
 }
 
@@ -420,6 +475,16 @@ export function setDraftDebugValue(draft: CampaignDraftState, value: boolean): C
   };
 }
 
+// The player toggles one role's Save as Tavola default checkbox. The choice
+// stays in the draft, so draft writes and failed saves keep it.
+export function setDraftSaveAsDefault(
+  draft: CampaignDraftState,
+  role: TavolaSettingsRole,
+  checked: boolean,
+): CampaignDraftState {
+  return { ...draft, saveAsDefault: { ...draft.saveAsDefault, [role]: checked } };
+}
+
 // The Save as Tavola default checkbox shows on a Setup role row only while
 // that role has no default yet (null default id) and the row holds a concrete
 // connection the player could save. Planning and Records null defaults already
@@ -433,6 +498,35 @@ export function saveAsDefaultVisible(
   if (!settings) return false;
   if (value === null) return false;
   return tavaRoleDefault(settings, role) === null;
+}
+
+// The roles a successful campaign save may write as Tavola defaults: every
+// role the player left checked that holds a concrete connection and whose
+// default is still missing in the last read settings. Same as Narrator, Off,
+// and empty rows carry no concrete value and save nothing; a default that
+// already exists is never overwritten from Setup. The image connection lives
+// in the art draft, so it is passed separately.
+export function saveAsDefaultChoices(
+  draft: CampaignDraftState,
+  imageConnectionId: string | null,
+  settings: TavolaSettings,
+): Array<{ role: TavolaSettingsRole; value: string }> {
+  const values: Record<TavolaSettingsRole, string | null> = {
+    narrator: draft.narratorConnectionId,
+    planning: draft.planConnectionId,
+    records: draft.recordsConnectionId,
+    speaker: draft.speakerConnectionId,
+    image: imageConnectionId,
+  };
+  const choices: Array<{ role: TavolaSettingsRole; value: string }> = [];
+  for (const role of TAVOLA_SETTING_ROLES) {
+    if (draft.saveAsDefault[role] !== true) continue;
+    const value = normalizeCampaignConnectionId(values[role]);
+    if (value === null) continue;
+    if (tavaRoleDefault(settings, role) !== null) continue;
+    choices.push({ role, value });
+  }
+  return choices;
 }
 
 // One CAS write carries every checked role: the body starts from the values

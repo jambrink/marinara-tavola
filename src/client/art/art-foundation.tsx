@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   patchCampaign,
   getArtOwners,
@@ -183,6 +183,7 @@ export function ArtFoundationFields({
   onNpcLinkIntent,
   capabilityProps,
   imageNote = null,
+  imageSaveAsDefault = null,
 }: {
   idPrefix: string;
   testIdPrefix: string;
@@ -196,6 +197,9 @@ export function ArtFoundationFields({
   // Setup only: the image row can show that its value came from the Tavola
   // settings defaults. Campaign Settings never passes this.
   imageNote?: string | null;
+  // Setup only: the Save as Tavola default checkbox for the image row, rendered
+  // by the caller so the checkbox state stays with the campaign draft.
+  imageSaveAsDefault?: ReactNode;
 }) {
   const pickConnection = capabilityProps.ui?.pickConnection;
   const [picking, setPicking] = useState(false);
@@ -288,6 +292,7 @@ export function ArtFoundationFields({
             </button>
           ) : null}
         </div>
+        {imageSaveAsDefault}
         {pickerError ? (
           <p className="tavola-error-text" role="alert" data-testid={`${testIdPrefix}-picker-error`}>
             {pickerError}

@@ -14,7 +14,9 @@ import {
   emptyCampaignFields,
   parseStoredCampaignDraft,
   parseStoredRoute,
+  saveAsDefaultChoices,
   saveAsDefaultVisible,
+  setDraftSaveAsDefault,
   serializeCampaignDraft,
   serializeStoredRoute,
   setDraftDebugValue,
@@ -302,4 +304,146 @@ test("the tava-settings route round-trips through storage", () => {
     screen: "tavola-settings",
   });
   assert.equal(parseStoredRoute(JSON.stringify({ screen: "unknown" })), null);
+});
+
+test("save-as-default offers every role with a missing default and a concrete value", () => {
+  const missing = settings({
+    narratorConnectionId: null,
+    planConnectionId: null,
+    recordsConnectionId: null,
+    speakerConnectionId: null,
+    imageConnectionId: null,
+  });
+  for (const role of TAVOLA_SETTING_ROLES) {
+    assert.equal(saveAsDefaultVisible(missing, role, "conn-x"), true, `${role} offers the checkbox`);
+    assert.equal(saveAsDefaultVisible(missing, role, null), false, `${role} hides it without a value`);
+  }
+  const withDefaults = settings({ planConnectionId: "conn-plan" });
+  for (const role of TAVOLA_SETTING_ROLES) {
+    assert.equal(
+      saveAsDefaultVisible(withDefaults, role, "conn-x"),
+      false,
+      `${role} hides it while a default exists`,
+    );
+  }
+  assert.equal(saveAsDefaultVisible(null, "image", "conn-x"), false);
+});
+
+test("one CAS body carries all five checked roles and preserves hidden fields", () => {
+  const missing = settings({
+    narratorConnectionId: null,
+    planConnectionId: null,
+    recordsConnectionId: null,
+    speakerConnectionId: null,
+    imageConnectionId: null,
+  });
+  const draft = {
+    ...emptyCampaignDraft(),
+    narratorConnectionId: "conn-n",
+    planConnectionId: "conn-p",
+    recordsConnectionId: "conn-r",
+    speakerConnectionId: "conn-s",
+  };
+  const choices = saveAsDefaultChoices(draft, "conn-i", missing);
+  assert.deepEqual(choices, [
+    { role: "narrator", value: "conn-n" },
+    { role: "planning", value: "conn-p" },
+    { role: "records", value: "conn-r" },
+    { role: "speaker", value: "conn-s" },
+    { role: "image", value: "conn-i" },
+  ]);
+  const body = buildSaveAsDefaultSettingsBody(missing, 4, choices);
+  assert.ok(body);
+  assert.equal(body.expectedRevision, 4);
+  assert.equal(body.narratorConnectionId, "conn-n");
+  assert.equal(body.planConnectionId, "conn-p");
+  assert.equal(body.recordsConnectionId, "conn-r");
+  assert.equal(body.speakerConnectionId, "conn-s");
+  assert.equal(body.imageConnectionId, "conn-i");
+  // The fields the Setup screen never renders keep their read values.
+  assert.equal(body.paintAutomatically, true);
+  assert.equal(body.portraits, "two");
+  assert.equal(body.storeRawModelOutput, false);
+});
+
+test("unchecked roles and non-concrete choices save no default", () => {
+  const missing = settings({
+    narratorConnectionId: null,
+    planConnectionId: null,
+    recordsConnectionId: null,
+    speakerConnectionId: null,
+    imageConnectionId: null,
+  });
+
+  // An unchecked role is excluded even with a concrete value.
+  let draft = {
+    ...emptyCampaignDraft(),
+    narratorConnectionId: "conn-n",
+    speakerConnectionId: "conn-s",
+  };
+  draft = setDraftSaveAsDefault(draft, "speaker", false);
+  assert.deepEqual(saveAsDefaultChoices(draft, null, missing), [{ role: "narrator", value: "conn-n" }]);
+
+  // Same as Narrator (Planning and Records null), Off (Speaker null), and no
+  // image connection carry no concrete value and save nothing.
+  draft = { ...emptyCampaignDraft(), narratorConnectionId: "conn-n" };
+  assert.deepEqual(saveAsDefaultChoices(draft, null, missing), [{ role: "narrator", value: "conn-n" }]);
+
+  // A default that already exists is never overwritten from Setup, even when
+  // the row is checked and holds a different concrete connection.
+  const existing = settings({
+    narratorConnectionId: null,
+    planConnectionId: "conn-existing-plan",
+    recordsConnectionId: null,
+    speakerConnectionId: null,
+    imageConnectionId: null,
+  });
+  draft = { ...emptyCampaignDraft(), narratorConnectionId: "conn-n", planConnectionId: "conn-p" };
+  assert.deepEqual(saveAsDefaultChoices(draft, null, existing), [{ role: "narrator", value: "conn-n" }]);
+});
+
+test("save-as-default choices survive draft writes, legacy drafts, and rebuilds", () => {
+  // The player's checked/unchecked choice round-trips through draft storage.
+  let draft = {
+    ...emptyCampaignDraft(),
+    narratorConnectionId: "conn-n",
+    recordsConnectionId: "conn-r",
+  };
+  draft = setDraftSaveAsDefault(draft, "records", false);
+  draft = setDraftSaveAsDefault(draft, "image", false);
+  const restored = parseStoredCampaignDraft(serializeCampaignDraft(draft));
+  assert.ok(restored);
+  assert.deepEqual(restored.saveAsDefault, {
+    narrator: true,
+    planning: true,
+    records: false,
+    speaker: true,
+    image: false,
+  });
+
+  // A stored draft from before the checkboxes existed parses as all checked.
+  const legacy = JSON.parse(serializeCampaignDraft(draft));
+  delete legacy.saveAsDefault;
+  const legacyRestored = parseStoredCampaignDraft(JSON.stringify(legacy));
+  assert.ok(legacyRestored);
+  assert.deepEqual(legacyRestored.saveAsDefault, {
+    narrator: true,
+    planning: true,
+    records: true,
+    speaker: true,
+    image: true,
+  });
+
+  // A successful save rebuilds the draft from the campaign but keeps the choices.
+  const rebuilt = campaignToDraft(
+    { ...emptyCampaignFields(), narratorConnectionId: "conn-n" },
+    draft.saveAsDefault,
+  );
+  assert.deepEqual(rebuilt.saveAsDefault, draft.saveAsDefault);
+
+  // Toggling one role leaves the others untouched.
+  const toggled = setDraftSaveAsDefault(rebuilt, "planning", false);
+  assert.equal(toggled.saveAsDefault.planning, false);
+  assert.equal(toggled.saveAsDefault.narrator, true);
+  assert.equal(rebuilt.saveAsDefault.planning, true);
 });
