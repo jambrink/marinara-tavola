@@ -69,7 +69,7 @@ export const HINT_TABLE = [
     id: "reading",
     where: "dock",
     kicker: "Reading back",
-    text: "You scrolled up to read earlier turns. Press Latest turn below to return to the present.",
+    text: "You scrolled up to read earlier turns. Press the sign at the bottom of the story to return to the present.",
   },
 ] as const satisfies readonly HintTableEntry[];
 
@@ -414,7 +414,7 @@ export type HintTargetKey =
   | "story-so-far"
   | "marked"
   | "ideas-toggle"
-  | "latest-turn";
+  | "story-sign";
 
 export function hintTargetKeys(id: HintId, context: HintContext): HintTargetKey[] {
   switch (id) {
@@ -434,6 +434,6 @@ export function hintTargetKeys(id: HintId, context: HintContext): HintTargetKey[
     case "ideas":
       return ["ideas-toggle"];
     case "reading":
-      return ["latest-turn"];
+      return ["story-sign"];
   }
 }

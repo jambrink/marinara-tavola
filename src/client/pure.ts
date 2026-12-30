@@ -6410,10 +6410,6 @@ export function mergeReadLineMarks(
   return merged ?? base;
 }
 
-export function latestTurnJumpLabel(latestTurnRead: boolean): string {
-  return latestTurnRead ? "Latest turn ↓" : "New turn ↓";
-}
-
 // Last read Turn on the chain excluding a named Turn (normally the unread
 // latest Turn), or null when no other Turn on the chain is read.
 export function lastReadTurnExcluding<T extends ReadChainTurn>(
@@ -6445,6 +6441,488 @@ export function selectSceneContextTurn<T extends ReadChainTurn>(input: {
   if (input.instantStaged) return input.instantPreStagedTurn;
   if (input.isLiveView && input.latestLiveTurnHidden) return input.lastReadTurn;
   return input.preferredTurn;
+}
+
+// Hour tone and the painting layer follow the Turn at the reading line, while
+// masthead, Here & Now and the dock keep selectSceneContextTurn. A staged
+// instant keeps its pre-staged Turn; an unread latest Turn at the reading line
+// falls back to the safe scene Turn (the last read Turn, or null redaction); a
+// correction head's public projection applies when the reading line rests on
+// the latest story Turn. Earlier pages use their page-local reading-line Turn.
+export function selectLookTurn<T extends ReadChainTurn>(input: {
+  isLiveView: boolean;
+  instantStaged: boolean;
+  instantPreStagedTurn: T | null;
+  readingLineTurn: T | null;
+  readingLineIsUnreadLatest: boolean;
+  latestTurnId: string | null;
+  latestProjectedTurn: T | null;
+  sceneBarTurn: T | null;
+}): T | null {
+  if (input.instantStaged) return input.instantPreStagedTurn;
+  const reading = input.readingLineTurn;
+  if (reading === null) return null;
+  if (input.isLiveView && input.readingLineIsUnreadLatest) return input.sceneBarTurn;
+  if (
+    input.isLiveView &&
+    input.latestTurnId !== null &&
+    reading.id === input.latestTurnId &&
+    input.latestProjectedTurn !== null
+  ) {
+    return input.latestProjectedTurn;
+  }
+  return reading;
+}
+
+// Look-turn changes (hour tone and painting layer) settle briefly so scrolling
+// across a Turn boundary does not flicker the palette; initial load, jumps and
+// reduced motion apply instantly.
+export const LOOK_TURN_SETTLE_MS = 180;
+
+export function lookTurnChangeAppliesInstantly(input: {
+  reducedMotion: boolean;
+  isInitialLoad: boolean;
+  isAfterJump: boolean;
+}): boolean {
+  return input.reducedMotion || input.isInitialLoad || input.isAfterJump;
+}
+
+// The reading line sits at 35% of the stage (story area plus action bar), so
+// the bar growing cannot move the line that selects the reading-line Turn.
+export const STAGE_READING_LINE_RATIO = 0.35;
+
+// A send follows the story tail only at the real end (within
+// READ_AT_BOTTOM_PX) or when the story end is on screen, so the waiting block
+// appears in view. A player rereading above the end is never moved.
+export function shouldFollowSend(input: {
+  distFromBottom: number;
+  storyEndBottomPx: number | null;
+  scrollerClientHeight: number;
+  bottomThresholdPx?: number;
+}): boolean {
+  if (input.distFromBottom <= (input.bottomThresholdPx ?? READ_AT_BOTTOM_PX)) return true;
+  const end = input.storyEndBottomPx;
+  if (end === null) return false;
+  return end >= 0 && end <= input.scrollerClientHeight;
+}
+
+// An intentional upward scroll (beyond sub-pixel jitter) cancels a followed
+// send, so a player who starts rereading is never pulled back on commit.
+export const SEND_FOLLOW_CANCEL_PX = 8;
+
+export function sendFollowCancelledByScroll(input: {
+  previousScrollTop: number;
+  scrollTop: number;
+  cancelPx?: number;
+}): boolean {
+  return input.scrollTop < input.previousScrollTop - (input.cancelPx ?? SEND_FOLLOW_CANCEL_PX);
+}
+
+// Near-bottom threshold for framing a newly arrived live Turn when the arrival
+// is not an ordinary Say/Do send.
+export const ARRIVAL_NEAR_BOTTOM_PX = 560;
+
+// Whether a newly arrived live Turn frames its first line. An ordinary Say/Do
+// send arrival frames only while that send is still followed — an unfollowed
+// send never falls back to the proximity rule, so a rereading player is never
+// moved by their own send. Any other arrival (regeneration, Roll, Back off,
+// head move) keeps the near-bottom rule.
+export function shouldFrameArrival(input: {
+  ordinarySendArrival: boolean;
+  stillFollowing: boolean;
+  distFromBottom: number;
+  nearBottomPx?: number;
+}): boolean {
+  if (input.ordinarySendArrival) return input.stillFollowing;
+  return input.distFromBottom < (input.nearBottomPx ?? ARRIVAL_NEAR_BOTTOM_PX);
+}
+
+// ---------------------------------------------------------------------------
+// Scroll intent guard. DOM scroll events do not say who moved the scroll
+// position: real wheel/touch/keyboard input, programmatic scrolls (send
+// reveal, arrival framing, sign activation, pin-to-end, direct scrollTop
+// writes, jumps) and layout changes (resize, visual viewport, scroll
+// clamping) all fire the same event. Only deliberate user scrolls may cancel
+// a followed send or release a pinned phone bar; every programmatic and
+// layout-induced movement must not.
+//
+// The guard is default-deliberate: a scroll event with no recent suppression
+// and no recent input is treated as user input (scrollbar drags fire no
+// wheel/touch/key events). Every programmatic scroll site and every layout
+// handler marks suppression before it moves the position, and real input
+// (wheel, touch, scroll keys, pointer down) always overrides suppression.
+// ---------------------------------------------------------------------------
+
+// A real input event marks scrolls deliberate for this long.
+export const REAL_SCROLL_INPUT_WINDOW_MS = 250;
+// Instant programmatic scrolls settle within this window.
+export const PROGRAMMATIC_SCROLL_INSTANT_MS = 150;
+// Smooth programmatic scrolls are covered for their whole duration; each
+// suppressed event extends the window while events keep flowing.
+export const PROGRAMMATIC_SCROLL_SMOOTH_MS = 900;
+export const PROGRAMMATIC_SCROLL_SETTLE_MS = 120;
+// Layout handlers (resize, visual viewport, observers) guard against the
+// scroll clamping their changes can cause.
+export const LAYOUT_SCROLL_GUARD_MS = 250;
+
+export interface ScrollIntentState {
+  // Monotonic timestamp of the last real input event.
+  lastRealInputAtMs: number;
+  // Suppression expiry for programmatic/layout scroll events.
+  suppressedUntilMs: number;
+  // True while a touch scroll session is active (touchstart to touchend).
+  touchSession: boolean;
+}
+
+export function initialScrollIntentState(): ScrollIntentState {
+  return {
+    lastRealInputAtMs: Number.NEGATIVE_INFINITY,
+    suppressedUntilMs: Number.NEGATIVE_INFINITY,
+    touchSession: false,
+  };
+}
+
+// Wheel, scroll-key keydown, pointer down and touch events mark real input.
+// Real input always wins over suppression (a user wheel cancels a smooth
+// programmatic scroll, and their scroll is deliberate).
+export function noteRealScrollInput(state: ScrollIntentState, nowMs: number): ScrollIntentState {
+  return { ...state, lastRealInputAtMs: nowMs, suppressedUntilMs: Number.NEGATIVE_INFINITY };
+}
+
+export function noteTouchScrollSession(
+  state: ScrollIntentState,
+  active: boolean,
+  nowMs: number,
+): ScrollIntentState {
+  return active
+    ? { ...state, touchSession: true, lastRealInputAtMs: nowMs }
+    : { ...state, touchSession: false, lastRealInputAtMs: nowMs };
+}
+
+// Mark a programmatic scroll before it moves the position. Smooth scrolls get
+// a long window; each suppressed event extends it while events keep flowing,
+// so arbitrarily long glides stay classified for their whole duration.
+export function noteProgrammaticScroll(
+  state: ScrollIntentState,
+  nowMs: number,
+  options?: { smooth?: boolean },
+): ScrollIntentState {
+  const windowMs = options?.smooth ? PROGRAMMATIC_SCROLL_SMOOTH_MS : PROGRAMMATIC_SCROLL_INSTANT_MS;
+  return { ...state, suppressedUntilMs: Math.max(state.suppressedUntilMs, nowMs + windowMs) };
+}
+
+// Mark a layout change (resize, visual viewport, observer) that can clamp or
+// shift the scroll position without any user gesture.
+export function noteLayoutScrollGuard(state: ScrollIntentState, nowMs: number): ScrollIntentState {
+  return {
+    ...state,
+    suppressedUntilMs: Math.max(state.suppressedUntilMs, nowMs + LAYOUT_SCROLL_GUARD_MS),
+  };
+}
+
+// Classify one scroll event and advance the guard. Deliberate events refresh
+// the real-input timestamp and clear suppression; suppressed events extend
+// the suppression window while they keep flowing.
+export function reduceScrollIntent(input: { state: ScrollIntentState; nowMs: number }): {
+  state: ScrollIntentState;
+  deliberate: boolean;
+} {
+  const { state, nowMs } = input;
+  const deliberate =
+    state.touchSession ||
+    nowMs - state.lastRealInputAtMs <= REAL_SCROLL_INPUT_WINDOW_MS ||
+    nowMs > state.suppressedUntilMs;
+  if (deliberate) {
+    return {
+      state: {
+        ...state,
+        lastRealInputAtMs: nowMs,
+        suppressedUntilMs: Number.NEGATIVE_INFINITY,
+      },
+      deliberate: true,
+    };
+  }
+  return {
+    state: { ...state, suppressedUntilMs: nowMs + PROGRAMMATIC_SCROLL_SETTLE_MS },
+    deliberate: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phone action bar (item 4, A2): a gradual open proportion p in 0..1.
+//
+// p depends only on where the story's end sits relative to the top of the
+// COMPACT bar. Raising the bar shrinks the story area from the bottom but does
+// not move the text or change that relative position, so the bar cannot feed
+// back into itself and flap. The ramp is longer than the bar's growth, so a
+// visible line is never covered while scrolling down.
+// ---------------------------------------------------------------------------
+
+// Ramp length: at least 300px, or 1.5x the bar's growth, whichever is longer.
+export const PHONE_BAR_RAMP_MIN_PX = 300;
+export const PHONE_BAR_RAMP_GROWTH_FACTOR = 1.5;
+
+// Inert thresholds: the open part is inert below p=0.2, the strip above p=0.8.
+// Mid-ramp both regions stay usable.
+export const PHONE_BAR_OPEN_INERT_BELOW = 0.2;
+export const PHONE_BAR_STRIP_INERT_ABOVE = 0.8;
+
+// A tapped-open bar releases after this much intentional upward scroll.
+export const PHONE_BAR_RELEASE_SCROLL_PX = 56;
+
+// Tap, Hide and send animate for 240ms; scroll-driven changes have no
+// transition; reduced motion is instant.
+export const PHONE_BAR_ANIMATE_MS = 240;
+
+// At the very end, a released tapped-open bar stays at p=1 until the end has
+// moved the bar's growth plus this many px, then lowers over the ramp. The
+// stream's bottom padding is set to this same value so the measured story-end
+// position produces exactly this geometry.
+export const PHONE_BAR_END_RELEASE_EXTRA_PX = 48;
+
+// The ramp length for a given bar growth (open height minus strip height).
+export function phoneBarRampPx(barGrowthPx: number): number {
+  return Math.max(PHONE_BAR_RAMP_MIN_PX, PHONE_BAR_RAMP_GROWTH_FACTOR * Math.max(0, barGrowthPx));
+}
+
+// Scroll-driven p: where the story end sits relative to the compact bar top.
+// storyEndBelowCompactTopPx is how far the end is BELOW the compact bar top
+// (negative when the end is above it). p starts at 0 when the end is one ramp
+// below that point and reaches 1 when the end reaches it.
+export function phoneBarScrollProgress(input: { storyEndBelowCompactTopPx: number; rampPx: number }): number {
+  const { storyEndBelowCompactTopPx: x, rampPx } = input;
+  if (rampPx <= 0) return x <= 0 ? 1 : 0;
+  return Math.min(1, Math.max(0, (rampPx - x) / rampPx));
+}
+
+// Inert state for the two traded regions at a given p.
+export function phoneBarInertState(p: number): { openInert: boolean; stripInert: boolean } {
+  return {
+    openInert: p < PHONE_BAR_OPEN_INERT_BELOW,
+    stripInert: p > PHONE_BAR_STRIP_INERT_ABOVE,
+  };
+}
+
+// Bar modes. "follow" tracks scrollProgress; "pinned" is tapped-open at p=1;
+// "hidden" is Hide-tapped at p=0 until the player leaves the end.
+//
+// There is no separate at-end hold mode: follow mode's own clamping already
+// produces the designed at-end behavior from the ACTUAL story-end position.
+// At the real end (scrolled to the bottom with the bar open) the story end
+// sits the bar's growth plus PHONE_BAR_END_RELEASE_EXTRA_PX (48px, matching
+// the stream's bottom padding) above the compact bar top, so p stays 1 through
+// exactly that much upward movement and then lowers gradually over the ramp.
+// A release hands off to follow while p is still 1, so there is never a snap
+// from p=1 to the ordinary follow value; mid-story the follow value is below
+// 1, so the bar lowers at once.
+export type PhoneBarMode = "follow" | "pinned" | "hidden";
+
+export interface PhoneBarState {
+  mode: PhoneBarMode;
+  // Upward scroll accumulation toward the 56px release threshold.
+  upRunPx: number;
+  lastScrollTop: number;
+}
+
+export function initialPhoneBarState(): PhoneBarState {
+  return {
+    mode: "follow",
+    upRunPx: 0,
+    lastScrollTop: 0,
+  };
+}
+
+// Pure reducer for phone bar events. Scroll events carry the current scrollTop
+// and the scroll-driven progress. Only DELIBERATE user scroll events may be
+// reduced here (see the scroll intent guard above); programmatic and
+// layout-induced scrolls arrive as "scroll-position" syncs that keep
+// lastScrollTop honest without counting as gestures, so the next deliberate
+// delta is measured from the real position.
+export function phoneBarReduce(input: {
+  state: PhoneBarState;
+  event:
+    | { kind: "scroll"; scrollTop: number; scrollProgress: number }
+    | { kind: "scroll-position"; scrollTop: number }
+    | { kind: "strip-tap"; scrollTop: number }
+    | { kind: "hide" }
+    | { kind: "send" };
+}): PhoneBarState {
+  const { state, event } = input;
+  switch (event.kind) {
+    case "strip-tap":
+      return {
+        ...state,
+        mode: "pinned",
+        upRunPx: 0,
+        lastScrollTop: event.scrollTop,
+      };
+    case "hide":
+      return {
+        ...state,
+        mode: "hidden",
+        upRunPx: 0,
+      };
+    case "send":
+      return {
+        ...state,
+        mode: "follow",
+        upRunPx: 0,
+      };
+    case "scroll-position":
+      // Programmatic/layout movement: sync the position and break any
+      // accumulation run, but never count it toward the release threshold.
+      return { ...state, upRunPx: 0, lastScrollTop: event.scrollTop };
+    case "scroll": {
+      const dy = event.scrollTop - state.lastScrollTop;
+      const next: PhoneBarState = { ...state, lastScrollTop: event.scrollTop };
+      if (state.mode === "pinned") {
+        // Accumulate intentional upward scroll; reset on downward movement.
+        if (dy < 0) {
+          next.upRunPx = state.upRunPx + -dy;
+          if (next.upRunPx >= PHONE_BAR_RELEASE_SCROLL_PX) {
+            // Released after 56px of deliberate upward scroll. Follow mode
+            // takes over from the actual story-end position: at the very end
+            // its clamping keeps p=1 until the end reaches the compact bar
+            // top and then lowers over the ramp (no snap); mid-story it
+            // lowers at once.
+            next.mode = "follow";
+            next.upRunPx = 0;
+          }
+        } else {
+          next.upRunPx = 0;
+        }
+      } else if (state.mode === "hidden") {
+        // Re-arm when the player leaves the end (progress returns to 0).
+        if (event.scrollProgress <= 0) {
+          next.mode = "follow";
+        }
+      }
+      return next;
+    }
+  }
+}
+
+// Target p for the current state. Busy (writing) forces compact; a focused
+// textarea pins the bar open; otherwise the mode decides.
+export function phoneBarTargetP(input: {
+  state: PhoneBarState;
+  busy: boolean;
+  textareaFocused: boolean;
+  scrollProgress: number;
+}): number {
+  if (input.busy) return 0;
+  if (input.textareaFocused) return 1;
+  switch (input.state.mode) {
+    case "pinned":
+      return 1;
+    case "hidden":
+      return 0;
+    case "follow":
+      return input.scrollProgress;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The sign (item 5): a quiet pill at the bottom edge of the visible story,
+// above the fade, on the live page only. It replaces the dock-foot
+// latest-turn button on live pages; earlier pages keep their page-bar link.
+// ---------------------------------------------------------------------------
+
+export type SignKind = "latest" | "new-turn" | "writing" | "failed";
+
+export interface SignModel {
+  kind: SignKind;
+  label: string;
+  // "turn" scrolls to a Turn's first line; "block" scrolls to the waiting or
+  // failure block. The target element is resolved by the caller.
+  target: "turn" | "block";
+  amber: boolean;
+}
+
+// One timer home: while a turn is being written, the elapsed time shows in
+// the waiting block when that block is visible, and in the sign when it is
+// not. The two never show together and the strip shows none. When nothing is
+// being written there is no timer anywhere ("none").
+export function signTimerHome(input: {
+  writing: boolean;
+  waitingBlockVisible: boolean;
+}): "block" | "sign" | "none" {
+  if (!input.writing) return "none";
+  return input.waitingBlockVisible ? "block" : "sign";
+}
+
+// New-turn sign eligibility. Two sources, either is enough:
+// - the in-memory arrival marker (a Turn arrived while the reader was away
+//   and its first line has not been seen yet; the caller clears the marker
+//   when that first line comes into view), or
+// - current read state plus target visibility: the latest Turn is unread
+//   and its first line is out of view.
+// The second source derives eligibility from read state and away/target
+// visibility instead of mount-local memory, so the sign still offers
+// "New turn ↓" after leaving and reopening Tavola and after an Engine
+// restart/remount. A visible target needs no sign; an unread latest Turn
+// while rereading must offer New turn. Read state alone never raises the
+// sign while its target first line is on screen.
+export function unreadArrivalSignEligible(input: {
+  hasArrivalMarker: boolean;
+  hasLatestTurn: boolean;
+  latestTurnRead: boolean;
+  latestFirstLineVisible: boolean;
+}): boolean {
+  if (input.hasArrivalMarker) return true;
+  if (!input.hasLatestTurn || input.latestTurnRead) return false;
+  return !input.latestFirstLineVisible;
+}
+
+// Build the sign model from the current state. Priority: writing (when the
+// waiting block is out of view) > failed (when the failure block is out of
+// view) > new-turn (a Turn arrived while the reader was away and its first
+// line is not yet visible) > latest (rereading older Turns away from the
+// bottom). Returns null when no sign should show.
+//
+// "New turn" comes from unreadArrivalSignEligible: the in-memory arrival
+// marker, or an unread latest Turn whose first line is out of view. A
+// latest Turn that is simply unread while its first line is on screen
+// never shows a sign. The caller clears the arrival marker when the target
+// Turn's first line comes into view.
+export function signModel(input: {
+  isLiveView: boolean;
+  overlayOpen: boolean;
+  pendingCheckVisible: boolean;
+  welcomeBackOpen: boolean;
+  writing: boolean;
+  waitingBlockVisible: boolean;
+  elapsedText: string;
+  failed: boolean;
+  failureBlockVisible: boolean;
+  // True only when a Turn arrived while the reader was away AND its target
+  // first line is not yet visible. Never derived from read state alone.
+  hasArrivedUnread: boolean;
+  readingEarlierTurns: boolean;
+  distFromBottom: number;
+  atBottomPx?: number;
+}): SignModel | null {
+  if (!input.isLiveView) return null;
+  if (input.overlayOpen || input.pendingCheckVisible || input.welcomeBackOpen) return null;
+  if (input.writing && !input.waitingBlockVisible) {
+    return {
+      kind: "writing",
+      label: `Writing the story · ${input.elapsedText} ↓`,
+      target: "block",
+      amber: true,
+    };
+  }
+  if (input.failed && !input.failureBlockVisible) {
+    return { kind: "failed", label: "The turn was not written ↓", target: "block", amber: false };
+  }
+  if (input.hasArrivedUnread) {
+    return { kind: "new-turn", label: "New turn ↓", target: "turn", amber: true };
+  }
+  const atBottom = input.distFromBottom <= (input.atBottomPx ?? READ_AT_BOTTOM_PX);
+  if (input.readingEarlierTurns && !atBottom) {
+    return { kind: "latest", label: "Latest turn ↓", target: "turn", amber: false };
+  }
+  return null;
 }
 
 // Initial read mark seeded for a brand-new line branched at fromTurnId from a

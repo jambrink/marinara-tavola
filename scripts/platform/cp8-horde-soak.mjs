@@ -111,10 +111,12 @@ async function openHere(page, element) {
       .waitFor({ state: "detached", timeout: 10_000 });
   }
 
-  // On a tucked phone, expand the dock deliberately. Close the host's mobile
-  // sidebar as the existing platform flow does.
-  const dockClass = (await element.locator(".play-ui .dock").first().getAttribute("class")) ?? "";
-  if (dockClass.includes("tucked")) {
+  // On a compact phone, expand the dock deliberately. Close the host's mobile
+  // sidebar as the existing platform flow does. The gradual phone bar exposes
+  // data-p (0..1); compact ("tucked") means p < 0.5, as in flows/shared.mjs.
+  const dock = element.locator(".play-ui .dock").first();
+  const dockP = parseFloat((await dock.getAttribute("data-p")) ?? "1");
+  if (dockP < 0.5) {
     const writeStrip = element.locator('[data-testid="dock-strip-write"]');
     if (
       (await writeStrip.count()) > 0 &&

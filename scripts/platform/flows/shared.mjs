@@ -541,16 +541,38 @@ export async function phoneProseVisibility(page) {
       if (h >= lineHeightPx * 0.8) visibleFullLineParagraphs += 1;
     }
     const ideas = root.querySelector('[data-testid="ideas"]');
+    // The gradual phone bar exposes data-p (0..1); "tucked" (compact) means p < 0.5.
+    const dockP = parseFloat(dock.getAttribute("data-p") ?? "1");
     return {
-      tucked: dock.classList.contains("tucked"),
+      tucked: dockP < 0.5,
+      dockP,
       ideasPresent: Boolean(ideas),
       ideasOpen: ideas ? Boolean(ideas.open) : null,
+      // getBoundingClientRect does not account for ancestor overflow:hidden
+      // clipping, so a control inside the traded-height composer region or
+      // dock strip reports its full rect even when clipped to zero visible
+      // height. Measure the visible intersection with the clipping container.
       dockStripWriteVisible: Boolean(
-        root.querySelector('[data-testid="dock-strip-write"]')?.getClientRects().length,
+        (() => {
+          const btn = root.querySelector('[data-testid="dock-strip-write"]');
+          const strip = root.querySelector(".dock-strip");
+          if (!btn || !strip) return false;
+          const br = btn.getBoundingClientRect();
+          const sr2 = strip.getBoundingClientRect();
+          const visibleH = Math.max(0, Math.min(br.bottom, sr2.bottom) - Math.max(br.top, sr2.top));
+          return br.height > 0 && visibleH > 4;
+        })(),
       ),
       composerSendVisible: Boolean(
-        root.querySelector('[data-testid="composer-send"]')?.getClientRects().length &&
-        root.querySelector('[data-testid="composer-send"]').getBoundingClientRect().height > 0,
+        (() => {
+          const send = root.querySelector('[data-testid="composer-send"]');
+          const composer = root.querySelector(".composer-region");
+          if (!send || !composer) return false;
+          const sr3 = send.getBoundingClientRect();
+          const cr = composer.getBoundingClientRect();
+          const visibleH = Math.max(0, Math.min(sr3.bottom, cr.bottom) - Math.max(sr3.top, cr.top));
+          return sr3.height > 0 && visibleH > 4;
+        })(),
       ),
       scrollRect: { top: sr.top, bottom: sr.bottom, height: sr.height },
       dockRect: { top: dr.top, bottom: dr.bottom, height: dr.height },

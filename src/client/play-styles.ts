@@ -235,7 +235,7 @@ export const PLAY_STYLES = `
     scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; scroll-padding-top: 20px; scroll-padding-bottom: 56px;
   }
   .play-ui .scroll:focus { outline-offset: -3px; }
-  .play-ui .stream { padding: 16px var(--gutter) 64px; padding-right: calc(var(--gutter) + var(--notes-w)); }
+  .play-ui .stream { padding: 16px var(--gutter) 48px; padding-right: calc(var(--gutter) + var(--notes-w)); }
   .play-ui .stream-note { max-width: var(--prose-w); margin: 20px auto; color: var(--muted); font-size: 0.8235rem; }
   .play-ui .stream-error { max-width: var(--prose-w); margin: 20px auto; display: grid; gap: 10px; color: var(--miss); }
   .play-ui .load-earlier-row { max-width: var(--prose-w); margin: 8px auto 22px; display: flex; justify-content: center; }
@@ -540,7 +540,7 @@ export const PLAY_STYLES = `
   .play-ui .strip-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.7647rem; }
   .play-ui .strip-cta { flex: 0 0 auto; padding: 6px 12px; border-radius: 4px; background: var(--amber); color: var(--on-amber); font: 650 0.7353rem var(--sans); }
   .play-ui .composer-region { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; max-width: var(--prose-w); width: 100%; margin: 0 auto; }
-  .play-ui .now-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; min-width: 0; }
+  .play-ui .now-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; min-width: 0; flex-wrap: wrap; }
   .play-ui button.line-chip {
     display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; max-width: 11rem;
     background: none; border: 1px solid transparent; border-radius: var(--r);
@@ -552,7 +552,7 @@ export const PLAY_STYLES = `
   .play-ui button.line-chip:not(.is-main) { border-color: var(--line-strong); color: var(--ink); }
   .play-ui button.line-chip:not(.is-main) .line-chip-glyph { color: var(--amber); }
   .play-ui button.hn {
-    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 1 1 auto;
+    display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 1 1 0;
     background: none; border: 1px solid transparent; border-radius: var(--r); padding: 3px 8px;
     text-align: left; color: var(--muted); min-height: 34px;
   }
@@ -563,7 +563,7 @@ export const PLAY_STYLES = `
   .play-ui .hn-names { flex: 0 1 auto; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .play-ui .hn-txt b { font-weight: 650; color: var(--ink); margin-right: 6px; }
   .play-ui .hn-open { flex: 0 0 auto; font: 600 0.6765rem/1 var(--sans); color: var(--amber-bright); margin-left: 6px; }
-  .play-ui .compose-right { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+  .play-ui .compose-right { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
   .play-ui .intent-switch { display: flex; padding: 2px; border: 1px solid var(--line-strong); border-radius: 5px; background: color-mix(in srgb, var(--panel) 80%, transparent); }
   .play-ui .intent-option {
     display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 10px; border-radius: 3px;
@@ -650,6 +650,21 @@ export const PLAY_STYLES = `
     padding: 4px 0; min-height: 28px; min-width: 0; border-radius: 3px;
   }
   .play-ui .rail-link:hover { color: var(--amber-bright); }
+
+  /* Item 5: the sign. A quiet pill at the bottom edge of the visible story,
+     above the 30px dock fade, on the live page only. It never focuses the
+     textarea. Amber marks a new Turn or writing; the failure state uses the
+     miss colour. */
+  .play-ui button.story-sign {
+    position: absolute; left: 50%; bottom: 36px; transform: translateX(-50%); z-index: 6;
+    display: inline-flex; align-items: center; min-height: 38px; max-width: calc(100% - 32px);
+    padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 999px;
+    background: var(--raised); color: var(--ink);
+    font: 600 0.7813rem var(--sans); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); cursor: pointer;
+  }
+  .play-ui button.story-sign.is-amber { border-color: var(--amber-dark); color: var(--amber-bright); }
+  .play-ui button.story-sign.is-failed { border-color: var(--miss); color: var(--miss); }
 
   /* Story lines, other-lines rail block, branch form */
   .play-ui .rail-lines { margin: 0 0 12px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
@@ -964,11 +979,18 @@ export const PLAY_STYLES = `
     .play-ui .rolling-block > .btn { grid-column: 1 / -1; width: 100%; }
     .play-ui .dock { max-height: 60%; }
     .play-ui .now-line { gap: 8px; }
-    .play-ui .dock.tucked .now-line, .play-ui .dock.tucked form#tavola-action-form { display: none !important; }
-    .play-ui .dock.tucked .dock-strip { display: flex; }
-    .play-ui .dock.tucked .dock-inner { padding-top: 6px; padding-bottom: 6px; }
-    .play-ui .dock.tucked .dock-foot { margin-top: 2px; }
-    .play-ui .dock.tucked .composer-region { flex: 0 0 auto; overflow: visible; }
+    /* Phone action bar (item 4, A2): the open part (.composer-region) and the
+       Write strip (.dock-strip) trade height in proportion to p, set inline
+       from React. Scroll-driven changes have no transition; taps, Hide and
+       send add .phone-bar-anim for a 240ms ease. Reduced motion is instant. */
+    .play-ui .dock.phone-bar .dock-strip { display: flex; flex: 0 0 auto; overflow: hidden; }
+    .play-ui .dock.phone-bar .composer-region { flex: 0 0 auto; overflow: hidden; }
+    .play-ui .dock.phone-bar .dock-inner { padding-top: 6px; padding-bottom: 6px; }
+    .play-ui .dock.phone-bar .dock-foot { margin-top: 2px; }
+    .play-ui .dock.phone-bar-anim .composer-region,
+    .play-ui .dock.phone-bar-anim .dock-strip {
+      transition: height 0.24s ease, opacity 0.24s ease;
+    }
     .play-ui .compose-foot { margin-top: 0; min-height: 0; }
     .play-ui .dock-inner { padding-left: var(--gutter); padding-right: var(--gutter); }
     .play-ui .hn-open { display: none; }
@@ -1114,12 +1136,12 @@ export const PLAY_STYLES = `
     .play-ui .first-note-text { font-size: 0.7059rem; line-height: 1.4; }
     .play-ui button.first-note-ok { min-height: 44px; }
 
-    /* Real tucked-phone dock budget: dock and hint-slot keep base rules at
+    /* Real phone dock budget: dock and hint-slot keep base rules at
        normal text size; at large host text the card budget shrinks with rem so
        Write strip, hint card, Got it touch target, and dock-foot all stay inside
        the dock and viewport while the card itself scrolls internally. */
-    .play-ui .dock.tucked { max-height: 74%; }
-    .play-ui .dock.tucked .hint-slot > .first-note {
+    .play-ui .dock.phone-bar { max-height: 74%; }
+    .play-ui .dock.phone-bar .hint-slot > .first-note {
       max-height: calc(166px - 2.5rem); overflow-y: auto; overscroll-behavior: contain;
     }
   }

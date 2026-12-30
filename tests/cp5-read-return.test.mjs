@@ -33,26 +33,50 @@ import {
   findTokensFor,
   highlightSegments,
   initialBranchLineReadMark,
+  initialPhoneBarState,
+  initialScrollIntentState,
   instantRollNeedsStaging,
   lastReadIndexOnChain,
   lastReadTurnExcluding,
-  latestTurnJumpLabel,
   lineKeyForLineId,
   mergeReadLineMarks,
   findPartialScopeText,
+  noteLayoutScrollGuard,
+  noteProgrammaticScroll,
+  noteRealScrollInput,
+  noteTouchScrollSession,
   parseStoredDraftMap,
   serializeStoredDraftMap,
   parseStoredReadState,
   parseVisitState,
+  phoneBarInertState,
+  phoneBarRampPx,
+  phoneBarReduce,
+  phoneBarScrollProgress,
+  phoneBarTargetP,
   readTurnFlagsForChain,
+  reduceScrollIntent,
   searchFindPool,
+  selectLookTurn,
   selectSceneContextTurn,
+  sendFollowCancelledByScroll,
   serializeStoredReadState,
+  shouldFollowSend,
+  shouldFrameArrival,
   shouldShowWelcomeBack,
+  signModel,
+  signTimerHome,
   stepTurnJump,
   storySoFarRecapRows,
+  unreadArrivalSignEligible,
   welcomeBackThreadLine,
   INSTANT_REVEAL_STORAGE_KEY,
+  PHONE_BAR_OPEN_INERT_BELOW,
+  PHONE_BAR_END_RELEASE_EXTRA_PX,
+  PHONE_BAR_RAMP_MIN_PX,
+  PHONE_BAR_RELEASE_SCROLL_PX,
+  PHONE_BAR_STRIP_INERT_ABOVE,
+  REAL_SCROLL_INPUT_WINDOW_MS,
 } from "../src/client/pure.ts";
 import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/modal.ts";
 import {
@@ -1161,6 +1185,309 @@ test("unread-return scene context: masthead, dock, and Here & Now use last read 
   assert.equal(rows[2]?.recap, null);
 });
 
+test("look turn follows the reading line: staged, unread latest, correction, and earlier pages", () => {
+  const t1 = makeTurn(1, { location: "Archive Desk" });
+  const t2 = makeTurn(2, { location: "Archive Reading Desk" });
+  const t3 = makeTurn(3, { location: "Thornwick Glasshouse" });
+  const lastRead = t2;
+
+  // Staged instant keeps the pre-staged Turn, never the concealed staged Turn.
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: true,
+      instantPreStagedTurn: t2,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: true,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: t2,
+    }),
+    t2,
+  );
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: true,
+      instantPreStagedTurn: null,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: null,
+    }),
+    null,
+  );
+
+  // The reading-line Turn is the unread latest: fall back to the safe scene
+  // Turn (the last read Turn), never the unread Turn.
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: true,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: lastRead,
+    }),
+    lastRead,
+  );
+  // Safe redaction when no Turn is read yet.
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: true,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: null,
+    }),
+    null,
+  );
+
+  // Otherwise the reading-line Turn wins, including an older Turn while
+  // rereading and the read latest Turn at the end.
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t1,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: t3,
+    }),
+    t1,
+  );
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: t3.id,
+      latestProjectedTurn: null,
+      sceneBarTurn: t3,
+    }),
+    t3,
+  );
+
+  // A correction head's projection applies only when the reading line rests on
+  // the latest story Turn; an older reading-line Turn keeps its own scene.
+  const projected = { ...t3, scene: { ...t3.scene, location: "Corrected Glasshouse" } };
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t3,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: t3.id,
+      latestProjectedTurn: projected,
+      sceneBarTurn: t3,
+    }),
+    projected,
+  );
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t2,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: t3.id,
+      latestProjectedTurn: projected,
+      sceneBarTurn: t3,
+    }),
+    t2,
+  );
+
+  // Earlier pages use their page-local reading-line Turn; the unread-latest
+  // and correction rules are live-page only.
+  assert.equal(
+    selectLookTurn({
+      isLiveView: false,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: t1,
+      readingLineIsUnreadLatest: true,
+      latestTurnId: t3.id,
+      latestProjectedTurn: projected,
+      sceneBarTurn: t2,
+    }),
+    t1,
+  );
+
+  // No reading-line Turn means no look Turn (neutral palette).
+  assert.equal(
+    selectLookTurn({
+      isLiveView: true,
+      instantStaged: false,
+      instantPreStagedTurn: null,
+      readingLineTurn: null,
+      readingLineIsUnreadLatest: false,
+      latestTurnId: null,
+      latestProjectedTurn: null,
+      sceneBarTurn: null,
+    }),
+    null,
+  );
+});
+
+test("send following: real end or visible story end follows, rereading above the end never moves", () => {
+  // At the real end (within READ_AT_BOTTOM_PX = 90), the send follows.
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 0, storyEndBottomPx: null, scrollerClientHeight: 700 }),
+    true,
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 90, storyEndBottomPx: null, scrollerClientHeight: 700 }),
+    true,
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 50, storyEndBottomPx: 900, scrollerClientHeight: 700 }),
+    true,
+    "real end wins even when the measured story end sits below the viewport",
+  );
+
+  // Past the threshold, a visible story end still follows so the waiting block
+  // appears in view.
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: 640, scrollerClientHeight: 700 }),
+    true,
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: 700, scrollerClientHeight: 700 }),
+    true,
+    "story end exactly at the viewport bottom is still on screen",
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: 0, scrollerClientHeight: 700 }),
+    true,
+  );
+
+  // Rereading above the end: the story end is below the viewport, so nothing
+  // moves and unread text above is preserved.
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: 701, scrollerClientHeight: 700 }),
+    false,
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 1200, storyEndBottomPx: 2400, scrollerClientHeight: 700 }),
+    false,
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: -40, scrollerClientHeight: 700 }),
+    false,
+    "a story end scrolled past the top is not visible",
+  );
+  assert.equal(
+    shouldFollowSend({ distFromBottom: 200, storyEndBottomPx: null, scrollerClientHeight: 700 }),
+    false,
+    "no measurable story end past the threshold never follows",
+  );
+
+  // A custom threshold overrides READ_AT_BOTTOM_PX.
+  assert.equal(
+    shouldFollowSend({
+      distFromBottom: 120,
+      storyEndBottomPx: null,
+      scrollerClientHeight: 700,
+      bottomThresholdPx: 150,
+    }),
+    true,
+  );
+});
+
+test("send following cancellation: intentional upward scroll cancels, jitter and downward scrolls do not", () => {
+  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 980 }), true);
+  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 991 }), true);
+  assert.equal(
+    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 993 }),
+    false,
+    "sub-margin jitter does not cancel",
+  );
+  assert.equal(sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 1000 }), false);
+  assert.equal(
+    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 1200 }),
+    false,
+    "downward scrolls (including our own reveal) never cancel",
+  );
+  assert.equal(
+    sendFollowCancelledByScroll({ previousScrollTop: 1000, scrollTop: 995, cancelPx: 4 }),
+    true,
+    "a custom margin overrides the default",
+  );
+});
+
+test("arrival framing: ordinary send frames only while followed, other arrivals keep the near-bottom rule", () => {
+  // An unfollowed ordinary Say/Do send never falls back to the proximity rule,
+  // even when the reader sits well inside the old 560 px window: a rereading
+  // player is not moved by their own send.
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 0 }),
+    false,
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 300 }),
+    false,
+    "inside the old near-bottom window an unfollowed ordinary send still does not frame",
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 559 }),
+    false,
+  );
+
+  // A followed ordinary send frames its arrival regardless of distance.
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: true, stillFollowing: true, distFromBottom: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: true, stillFollowing: true, distFromBottom: 5000 }),
+    true,
+    "following, not proximity, drives an ordinary send arrival",
+  );
+
+  // Other arrivals (regeneration, Roll, Back off, head moves) keep the
+  // pre-change near-bottom rule with its exact boundary.
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 0 }),
+    true,
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 559 }),
+    true,
+    "a non-send arrival near the end keeps near-bottom framing",
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 560 }),
+    false,
+    "the near-bottom boundary is exclusive, as before",
+  );
+  assert.equal(
+    shouldFrameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 5000 }),
+    false,
+    "a non-send arrival far from the end does not frame",
+  );
+  assert.equal(
+    shouldFrameArrival({
+      ordinarySendArrival: false,
+      stillFollowing: false,
+      distFromBottom: 700,
+      nearBottomPx: 800,
+    }),
+    true,
+    "a custom threshold overrides the default",
+  );
+});
+
 test("fresh line read state before any scroll: seeded branch read prefix vs unread branch point", () => {
   const t1 = makeTurn(1);
   const t2 = makeTurn(2);
@@ -1189,7 +1516,6 @@ test("fresh line read state before any scroll: seeded branch read prefix vs unre
   const newLineChain = [t1, t2, t3, t4];
   const flagsAtHead = readTurnFlagsForChain(newLineChain, seedAtHead);
   assert.deepEqual(flagsAtHead, [true, true, true, true]);
-  assert.equal(latestTurnJumpLabel(flagsAtHead[flagsAtHead.length - 1] === true), "Latest turn ↓");
   const seededRows = storySoFarRecapRows(newLineChain, newLineChain, seedAtHead, null);
   assert.equal(
     seededRows.every((row) => row.read && row.recap !== null),
@@ -1234,8 +1560,6 @@ test("fresh line read state before any scroll: seeded branch read prefix vs unre
   );
   assert.equal(unreadRows[2]?.recap, null);
   assert.equal(unreadRows[3]?.recap, null);
-  const flagsUnreadBranch = readTurnFlagsForChain(newLineChain, seedUnreadBranch);
-  assert.equal(latestTurnJumpLabel(flagsUnreadBranch.at(-1) === true), "New turn ↓");
   const modelUnread = buildWelcomeBackModel({
     chainTurns: newLineChain,
     readMark: seedUnreadBranch,
@@ -1259,7 +1583,6 @@ test("fresh line read state before any scroll: seeded branch read prefix vs unre
     storySoFarRecapRows(newLineChain, newLineChain, null, null).every((r) => !r.read && r.recap === null),
     true,
   );
-  assert.equal(latestTurnJumpLabel(false), "New turn ↓");
 });
 
 test("draft carry across no-model correction: new head slot keeps draft, old slot cleaned, lines isolated", () => {
@@ -1541,7 +1864,7 @@ test("Play shell pins: scene context selector, safe Here & Now drawer, and short
   const stylesSource = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
   assert.ok(readerSource.includes("selectSceneContextTurn({"));
   assert.ok(readerSource.includes("resolveSafeHereDrawerTurn(currentDrawer.turnId)"));
-  assert.ok(readerSource.includes("latestTurnJumpLabel(latestTurnRead)"));
+  assert.ok(readerSource.includes("signModel({"));
   assert.ok(readerSource.includes("initialBranchLineReadMark({"));
   assert.ok(stylesSource.includes(".play-ui .return-actions .page-turn { flex-basis: auto;"));
   assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(stylesSource), false);
@@ -2328,5 +2651,627 @@ test("ordinary commit clears matching visible draft when stored draft is null wi
       currentDraft: { kind: "do", text: "Pull the lever once" },
     }),
     { removeSubmittedDraft: false, clearComposerText: false },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Item 4: phone action bar (A2) pure rules.
+// ---------------------------------------------------------------------------
+
+test("phone bar ramp is max(300px, 1.5x growth)", () => {
+  assert.equal(phoneBarRampPx(0), PHONE_BAR_RAMP_MIN_PX);
+  assert.equal(phoneBarRampPx(100), PHONE_BAR_RAMP_MIN_PX);
+  assert.equal(phoneBarRampPx(200), PHONE_BAR_RAMP_MIN_PX);
+  assert.equal(phoneBarRampPx(201), 301.5);
+  assert.equal(phoneBarRampPx(400), 600);
+});
+
+test("phone bar at-end release extra is the approved 48px", () => {
+  assert.equal(PHONE_BAR_END_RELEASE_EXTRA_PX, 48);
+});
+
+test("phone bar scroll progress: p rises only as the end approaches the compact top", () => {
+  const ramp = 300;
+  // End one ramp below the compact top: p = 0.
+  assert.equal(phoneBarScrollProgress({ storyEndBelowCompactTopPx: 300, rampPx: ramp }), 0);
+  // End at the compact top: p = 1.
+  assert.equal(phoneBarScrollProgress({ storyEndBelowCompactTopPx: 0, rampPx: ramp }), 1);
+  // End above the compact top: p stays 1.
+  assert.equal(phoneBarScrollProgress({ storyEndBelowCompactTopPx: -50, rampPx: ramp }), 1);
+  // Mid-ramp.
+  assert.equal(phoneBarScrollProgress({ storyEndBelowCompactTopPx: 150, rampPx: ramp }), 0.5);
+  // Monotonic: scrolling down (end moves up, x decreases) only raises p.
+  let prev = -1;
+  for (let x = 300; x >= -50; x -= 10) {
+    const p = phoneBarScrollProgress({ storyEndBelowCompactTopPx: x, rampPx: ramp });
+    assert.ok(p >= prev, `p must not fall while scrolling down (x=${x})`);
+    prev = p;
+  }
+  // Scrolling up (x increases) only lowers p.
+  prev = 2;
+  for (let x = -50; x <= 300; x += 10) {
+    const p = phoneBarScrollProgress({ storyEndBelowCompactTopPx: x, rampPx: ramp });
+    assert.ok(p <= prev, `p must not rise while scrolling up (x=${x})`);
+    prev = p;
+  }
+});
+
+test("phone bar inert thresholds: open inert below 0.2, strip inert above 0.8", () => {
+  assert.deepEqual(phoneBarInertState(0), { openInert: true, stripInert: false });
+  assert.deepEqual(phoneBarInertState(0.19), { openInert: true, stripInert: false });
+  assert.deepEqual(phoneBarInertState(0.2), { openInert: false, stripInert: false });
+  assert.deepEqual(phoneBarInertState(0.5), { openInert: false, stripInert: false });
+  assert.deepEqual(phoneBarInertState(0.8), { openInert: false, stripInert: false });
+  assert.deepEqual(phoneBarInertState(0.81), { openInert: false, stripInert: true });
+  assert.deepEqual(phoneBarInertState(1), { openInert: false, stripInert: true });
+  assert.equal(PHONE_BAR_OPEN_INERT_BELOW, 0.2);
+  assert.equal(PHONE_BAR_STRIP_INERT_ABOVE, 0.8);
+});
+
+test("phone bar target p: busy forces compact, textarea focus pins open", () => {
+  const followState = initialPhoneBarState();
+  // Busy forces p=0 regardless of mode.
+  assert.equal(
+    phoneBarTargetP({
+      state: { ...followState, mode: "pinned" },
+      busy: true,
+      textareaFocused: false,
+      scrollProgress: 1,
+    }),
+    0,
+  );
+  // Textarea focus pins p=1.
+  assert.equal(
+    phoneBarTargetP({ state: followState, busy: false, textareaFocused: true, scrollProgress: 0 }),
+    1,
+  );
+  // Follow mode tracks scroll progress.
+  assert.equal(
+    phoneBarTargetP({ state: followState, busy: false, textareaFocused: false, scrollProgress: 0.5 }),
+    0.5,
+  );
+  // Pinned mode is p=1.
+  assert.equal(
+    phoneBarTargetP({
+      state: { ...followState, mode: "pinned" },
+      busy: false,
+      textareaFocused: false,
+      scrollProgress: 0,
+    }),
+    1,
+  );
+  // Hidden mode is p=0.
+  assert.equal(
+    phoneBarTargetP({
+      state: { ...followState, mode: "hidden" },
+      busy: false,
+      textareaFocused: false,
+      scrollProgress: 1,
+    }),
+    0,
+  );
+});
+
+// Geometry model mirroring phoneBarScrollProgressNow: with bar growth G and
+// the stream's bottom inset I (PHONE_BAR_END_RELEASE_EXTRA_PX = 48, matching
+// the approved prototype geometry), the story end sits G+I px above the
+// compact bar top at the open-bar bottom. d is px scrolled UP from the
+// open-bar bottom, so x = -(G+I) + d and p = clamp((ramp - x) / ramp).
+// The compact-bar bottom (reachable after Hide clamps the scroll) sits at
+// d = G, where x = -I.
+function endGeometry({ growth, inset, ramp }) {
+  const xAt = (d) => -(growth + inset) + d;
+  const progressAt = (d) => phoneBarScrollProgress({ storyEndBelowCompactTopPx: xAt(d), rampPx: ramp });
+  return { xAt, progressAt };
+}
+
+test("phone bar state machine: strip tap pins, 56px deliberate up-scroll releases to follow", () => {
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: 1000 } });
+  assert.equal(state.mode, "pinned");
+  assert.equal(state.lastScrollTop, 1000);
+  assert.equal(state.upRunPx, 0);
+
+  // 40px deliberate up: accumulation below the 56px threshold.
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 960, scrollProgress: 1 } });
+  assert.equal(state.mode, "pinned");
+  assert.equal(state.upRunPx, 40);
+  // 80px total: released to follow. At the real end follow's own clamping
+  // keeps p=1 (tested geometrically below); mid-story it lowers at once.
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 920, scrollProgress: 0.9 } });
+  assert.equal(state.mode, "follow");
+  assert.equal(state.upRunPx, 0);
+});
+
+test("phone bar state machine: programmatic upward movement never releases the pin", () => {
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: 1000 } });
+  // A programmatic jump upward (rail jump, position restore) of 300px arrives
+  // as scroll-position syncs, not gestures: the pin holds and nothing
+  // accumulates toward the 56px release.
+  for (const scrollTop of [900, 800, 700]) {
+    state = phoneBarReduce({ state, event: { kind: "scroll-position", scrollTop } });
+    assert.equal(state.mode, "pinned");
+    assert.equal(state.upRunPx, 0);
+  }
+  assert.equal(state.lastScrollTop, 700);
+  // The next DELIBERATE 40px up-scroll is measured from the synced position,
+  // not from the stale pinned position: upRun is 40, not 340.
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 660, scrollProgress: 0.5 } });
+  assert.equal(state.mode, "pinned");
+  assert.equal(state.upRunPx, 40);
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 620, scrollProgress: 0.4 } });
+  assert.equal(state.mode, "follow");
+});
+
+test("phone bar at the real end: p stays 1 through growth+inset, then lowers over the ramp with no snap at release", () => {
+  const growth = 200;
+  const inset = PHONE_BAR_END_RELEASE_EXTRA_PX; // 48, the approved at-end extra
+  const ramp = phoneBarRampPx(growth); // max(300, 1.5*200) = 300
+  const geo = endGeometry({ growth, inset, ramp });
+  const scrollTopAt = (d) => 10_000 - d; // open-bar bottom at scrollTop 10_000
+
+  // Player at the open-bar bottom: the end is growth+inset above the compact
+  // top, so follow p is clamped at 1.
+  assert.equal(geo.progressAt(0), 1);
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: scrollTopAt(0) } });
+  assert.equal(state.mode, "pinned");
+  assert.equal(
+    phoneBarTargetP({ state, busy: false, textareaFocused: false, scrollProgress: geo.progressAt(0) }),
+    1,
+  );
+
+  // Deliberate 40px wheel steps up. Release fires on the second step (80px).
+  let previousP = 1;
+  for (const d of [40, 80]) {
+    state = phoneBarReduce({
+      state,
+      event: { kind: "scroll", scrollTop: scrollTopAt(d), scrollProgress: geo.progressAt(d) },
+    });
+    const p = phoneBarTargetP({
+      state,
+      busy: false,
+      textareaFocused: false,
+      scrollProgress: geo.progressAt(d),
+    });
+    // No snap from p=1 to the ordinary follow value at handoff: at d=80 the
+    // end is still above the compact top, so follow p is still exactly 1.
+    assert.equal(p, 1, `p must stay 1 at d=${d}`);
+    previousP = p;
+  }
+  assert.equal(state.mode, "follow");
+
+  // p remains 1 through exactly growth+48px of end movement from the
+  // open-bar bottom (the design's approved at-end hold), then lowers
+  // gradually over the ramp with no snap.
+  assert.equal(geo.progressAt(growth + inset), 1);
+  assert.equal(geo.progressAt(growth + inset + 150), 0.5);
+  assert.equal(geo.progressAt(growth + inset + ramp), 0);
+  let lastP = 1;
+  for (let d = 80; d <= growth + inset + ramp; d += 40) {
+    const p = geo.progressAt(d);
+    assert.ok(p <= lastP + 1e-9, `p must not rise while scrolling up (d=${d})`);
+    assert.ok(lastP - p <= 40 / ramp + 1e-9, `p lowers gradually over the ramp (d=${d})`);
+    lastP = p;
+  }
+});
+
+test("phone bar mid-story release lowers at once", () => {
+  const growth = 200;
+  const inset = PHONE_BAR_END_RELEASE_EXTRA_PX;
+  const ramp = phoneBarRampPx(growth);
+  const geo = endGeometry({ growth, inset, ramp });
+  const scrollTopAt = (d) => 10_000 - d;
+  // Pin mid-ramp where the strip is still tappable (p <= 0.8): d=400 gives
+  // x=136, p=(300-136)/300 ~ 0.55.
+  const pinD = 400;
+  assert.ok(geo.progressAt(pinD) <= 0.8);
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: scrollTopAt(pinD) } });
+  assert.equal(
+    phoneBarTargetP({ state, busy: false, textareaFocused: false, scrollProgress: geo.progressAt(pinD) }),
+    1,
+  );
+  // 80px deliberate up: release hands off to follow, which lowers at once to
+  // the actual end position (no end hold mid-story).
+  state = phoneBarReduce({
+    state,
+    event: { kind: "scroll", scrollTop: scrollTopAt(pinD + 40), scrollProgress: geo.progressAt(pinD + 40) },
+  });
+  state = phoneBarReduce({
+    state,
+    event: { kind: "scroll", scrollTop: scrollTopAt(pinD + 80), scrollProgress: geo.progressAt(pinD + 80) },
+  });
+  assert.equal(state.mode, "follow");
+  const p = phoneBarTargetP({
+    state,
+    busy: false,
+    textareaFocused: false,
+    scrollProgress: geo.progressAt(pinD + 80),
+  });
+  assert.ok(p < 0.6, `mid-story release lowers at once (p=${p})`);
+  assert.equal(p, geo.progressAt(pinD + 80));
+});
+
+test("phone bar Hide keeps the bar down at the end until the player leaves and returns; reopen pins again", () => {
+  const growth = 200;
+  const inset = PHONE_BAR_END_RELEASE_EXTRA_PX;
+  const ramp = phoneBarRampPx(growth);
+  const geo = endGeometry({ growth, inset, ramp });
+  const scrollTopAt = (d) => 10_000 - d;
+
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "hide" } });
+  assert.equal(state.mode, "hidden");
+  // Hide at the open-bar bottom clamps the scroll to the compact-bar bottom
+  // (d = growth): a layout-induced movement arrives as a position sync.
+  state = phoneBarReduce({
+    state,
+    event: { kind: "scroll-position", scrollTop: scrollTopAt(growth) },
+  });
+  assert.equal(state.mode, "hidden");
+  // Still at the end (progress 1): stays hidden on deliberate scrolls too.
+  state = phoneBarReduce({
+    state,
+    event: {
+      kind: "scroll",
+      scrollTop: scrollTopAt(growth + 40),
+      scrollProgress: geo.progressAt(growth + 40),
+    },
+  });
+  assert.equal(state.mode, "hidden");
+  // Leaves the end (progress returns to 0): re-arms to follow.
+  const awayD = growth + inset + ramp + 40;
+  state = phoneBarReduce({
+    state,
+    event: { kind: "scroll", scrollTop: scrollTopAt(awayD), scrollProgress: geo.progressAt(awayD) },
+  });
+  assert.equal(geo.progressAt(awayD), 0);
+  assert.equal(state.mode, "follow");
+  // Returns to the end: follow raises the bar again.
+  assert.equal(geo.progressAt(0), 1);
+
+  // Hide again, then reopen with a strip tap at the compact-bar bottom.
+  state = phoneBarReduce({ state, event: { kind: "hide" } });
+  state = phoneBarReduce({
+    state,
+    event: { kind: "scroll-position", scrollTop: scrollTopAt(growth) },
+  });
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: scrollTopAt(growth) } });
+  assert.equal(state.mode, "pinned");
+  assert.equal(
+    phoneBarTargetP({ state, busy: false, textareaFocused: false, scrollProgress: geo.progressAt(growth) }),
+    1,
+  );
+  // Deliberate 40px steps: release after 80px hands off to follow immediately
+  // — p tracks the actual end position from the release point (no hang, no
+  // deferred snap). The end is only `inset` px above the compact top here, so
+  // the geometrically consistent follow value applies at once.
+  state = phoneBarReduce({
+    state,
+    event: {
+      kind: "scroll",
+      scrollTop: scrollTopAt(growth + 40),
+      scrollProgress: geo.progressAt(growth + 40),
+    },
+  });
+  assert.equal(state.mode, "pinned");
+  state = phoneBarReduce({
+    state,
+    event: {
+      kind: "scroll",
+      scrollTop: scrollTopAt(growth + 80),
+      scrollProgress: geo.progressAt(growth + 80),
+    },
+  });
+  assert.equal(state.mode, "follow");
+  const p = phoneBarTargetP({
+    state,
+    busy: false,
+    textareaFocused: false,
+    scrollProgress: geo.progressAt(growth + 80),
+  });
+  assert.equal(p, geo.progressAt(growth + 80));
+});
+
+test("phone bar state machine: downward scroll resets up-run accumulation", () => {
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: 1000 } });
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 960, scrollProgress: 1 } });
+  assert.equal(state.upRunPx, 40);
+  state = phoneBarReduce({ state, event: { kind: "scroll", scrollTop: 1000, scrollProgress: 1 } });
+  assert.equal(state.upRunPx, 0);
+  assert.equal(state.mode, "pinned");
+});
+
+test("phone bar state machine: send resets to follow", () => {
+  let state = initialPhoneBarState();
+  state = phoneBarReduce({ state, event: { kind: "strip-tap", scrollTop: 1000 } });
+  assert.equal(state.mode, "pinned");
+  state = phoneBarReduce({ state, event: { kind: "send" } });
+  assert.equal(state.mode, "follow");
+  assert.equal(state.upRunPx, 0);
+});
+
+test("scroll intent guard: programmatic upward movement is not deliberate, real input is", () => {
+  // A programmatic instant scroll (direct scrollTop write, pin-to-end) is
+  // marked before it moves; its scroll events are not deliberate.
+  let s = initialScrollIntentState();
+  s = noteProgrammaticScroll(s, 1000);
+  let r = reduceScrollIntent({ state: s, nowMs: 1010 });
+  assert.equal(r.deliberate, false);
+  s = r.state;
+  // Suppression extends while programmatic events keep flowing (smooth
+  // glides stay classified for their whole duration).
+  r = reduceScrollIntent({ state: s, nowMs: 1100 });
+  assert.equal(r.deliberate, false);
+  s = r.state;
+  // Once events stop, suppression expires; an unmarked event is treated as
+  // user input (scrollbar drags fire no wheel/touch/key events).
+  r = reduceScrollIntent({ state: s, nowMs: 1400 });
+  assert.equal(r.deliberate, true);
+
+  // Real wheel input overrides an active smooth-scroll suppression.
+  s = noteProgrammaticScroll(s, 2000, { smooth: true });
+  s = noteRealScrollInput(s, 2100);
+  r = reduceScrollIntent({ state: s, nowMs: 2110 });
+  assert.equal(r.deliberate, true);
+
+  // Touch session: deliberate throughout, and shortly after touchend.
+  s = noteTouchScrollSession(s, true, 3000);
+  r = reduceScrollIntent({ state: s, nowMs: 3500 });
+  assert.equal(r.deliberate, true);
+  s = noteTouchScrollSession(r.state, false, 3600);
+  r = reduceScrollIntent({ state: s, nowMs: 3650 });
+  assert.equal(r.deliberate, true);
+
+  // Layout guard: clamping after a resize is not deliberate, but real input
+  // during the guard window still is.
+  s = noteLayoutScrollGuard(s, 5000);
+  r = reduceScrollIntent({ state: s, nowMs: 5100 });
+  assert.equal(r.deliberate, false);
+  s = noteRealScrollInput(r.state, 5150);
+  r = reduceScrollIntent({ state: s, nowMs: 5160 });
+  assert.equal(r.deliberate, true);
+
+  // The real-input window is bounded.
+  s = noteRealScrollInput(s, 6000);
+  r = reduceScrollIntent({ state: s, nowMs: 6000 + REAL_SCROLL_INPUT_WINDOW_MS + 1 });
+  assert.equal(r.deliberate, true, "default-deliberate once no suppression is active");
+});
+
+// ---------------------------------------------------------------------------
+// Item 5: the sign pure rules.
+// ---------------------------------------------------------------------------
+
+test("sign timer home: none when not writing, block when visible, sign when not, never both", () => {
+  assert.equal(signTimerHome({ writing: false, waitingBlockVisible: false }), "none");
+  assert.equal(signTimerHome({ writing: false, waitingBlockVisible: true }), "none");
+  assert.equal(signTimerHome({ writing: true, waitingBlockVisible: true }), "block");
+  assert.equal(signTimerHome({ writing: true, waitingBlockVisible: false }), "sign");
+});
+
+test("sign model: hidden on earlier pages, under overlays, check card, Welcome back", () => {
+  const base = {
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:07",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: false,
+    readingEarlierTurns: false,
+    distFromBottom: 500,
+  };
+  assert.equal(signModel({ ...base, isLiveView: false }), null);
+  assert.equal(signModel({ ...base, overlayOpen: true }), null);
+  assert.equal(signModel({ ...base, pendingCheckVisible: true }), null);
+  assert.equal(signModel({ ...base, welcomeBackOpen: true }), null);
+});
+
+test("sign model: writing shows only when the waiting block is out of view", () => {
+  const base = {
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: true,
+    elapsedText: "0:07",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: false,
+    readingEarlierTurns: false,
+    distFromBottom: 500,
+  };
+  // Waiting block visible: no sign (the block carries the timer).
+  assert.equal(signModel({ ...base, waitingBlockVisible: true }), null);
+  // Waiting block out of view: the sign carries the timer.
+  const model = signModel({ ...base, waitingBlockVisible: false });
+  assert.ok(model);
+  assert.equal(model.kind, "writing");
+  assert.equal(model.label, "Writing the story · 0:07 ↓");
+  assert.equal(model.target, "block");
+  assert.equal(model.amber, true);
+});
+
+test("sign model: failure shows only when the failure block is out of view", () => {
+  const base = {
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:07",
+    failed: true,
+    hasArrivedUnread: false,
+    readingEarlierTurns: false,
+    distFromBottom: 500,
+  };
+  assert.equal(signModel({ ...base, failureBlockVisible: true }), null);
+  const model = signModel({ ...base, failureBlockVisible: false });
+  assert.ok(model);
+  assert.equal(model.kind, "failed");
+  assert.equal(model.label, "The turn was not written ↓");
+  assert.equal(model.target, "block");
+});
+
+test("sign model: new turn (amber) when latest is unread", () => {
+  const model = signModel({
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:00",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: true,
+    readingEarlierTurns: true,
+    distFromBottom: 500,
+  });
+  assert.ok(model);
+  assert.equal(model.kind, "new-turn");
+  assert.equal(model.label, "New turn ↓");
+  assert.equal(model.amber, true);
+  assert.equal(model.target, "turn");
+});
+
+test("sign model: latest turn when rereading older Turns away from bottom", () => {
+  const model = signModel({
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:00",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: false,
+    readingEarlierTurns: true,
+    distFromBottom: 500,
+  });
+  assert.ok(model);
+  assert.equal(model.kind, "latest");
+  assert.equal(model.label, "Latest turn ↓");
+  assert.equal(model.amber, false);
+});
+
+test("sign model: no sign at the bottom with nothing unread", () => {
+  const model = signModel({
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:00",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: false,
+    readingEarlierTurns: false,
+    distFromBottom: 10,
+  });
+  assert.equal(model, null);
+});
+
+test("sign model: priority writing > failed > new-turn > latest", () => {
+  const base = {
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    waitingBlockVisible: false,
+    elapsedText: "0:07",
+    failureBlockVisible: false,
+    distFromBottom: 500,
+  };
+  // Writing beats failed.
+  const writingWins = signModel({
+    ...base,
+    writing: true,
+    failed: true,
+    hasArrivedUnread: true,
+    readingEarlierTurns: true,
+  });
+  assert.equal(writingWins?.kind, "writing");
+  // Failed beats new-turn.
+  const failedWins = signModel({
+    ...base,
+    writing: false,
+    failed: true,
+    hasArrivedUnread: true,
+    readingEarlierTurns: true,
+  });
+  assert.equal(failedWins?.kind, "failed");
+  // New-turn beats latest.
+  const newTurnWins = signModel({
+    ...base,
+    writing: false,
+    failed: false,
+    hasArrivedUnread: true,
+    readingEarlierTurns: true,
+  });
+  assert.equal(newTurnWins?.kind, "new-turn");
+});
+
+test("unread arrival sign eligibility: marker, or unread latest with first line out of view", () => {
+  // The in-memory arrival marker alone is enough (same-mount arrival).
+  assert.equal(
+    unreadArrivalSignEligible({
+      hasArrivalMarker: true,
+      hasLatestTurn: true,
+      latestTurnRead: true,
+      latestFirstLineVisible: false,
+    }),
+    true,
+  );
+  // Derived from read state plus target visibility: an unread latest Turn
+  // whose first line is out of view offers New turn, so the sign survives
+  // leaving/reopening Tavola and an Engine restart/remount.
+  assert.equal(
+    unreadArrivalSignEligible({
+      hasArrivalMarker: false,
+      hasLatestTurn: true,
+      latestTurnRead: false,
+      latestFirstLineVisible: false,
+    }),
+    true,
+  );
+  // A visible target needs no sign, even when unread (player is looking at it).
+  assert.equal(
+    unreadArrivalSignEligible({
+      hasArrivalMarker: false,
+      hasLatestTurn: true,
+      latestTurnRead: false,
+      latestFirstLineVisible: true,
+    }),
+    false,
+  );
+  // A read latest Turn never derives New turn from read state.
+  assert.equal(
+    unreadArrivalSignEligible({
+      hasArrivalMarker: false,
+      hasLatestTurn: true,
+      latestTurnRead: true,
+      latestFirstLineVisible: false,
+    }),
+    false,
+  );
+  // No latest Turn at all derives nothing.
+  assert.equal(
+    unreadArrivalSignEligible({
+      hasArrivalMarker: false,
+      hasLatestTurn: false,
+      latestTurnRead: true,
+      latestFirstLineVisible: true,
+    }),
+    false,
   );
 });

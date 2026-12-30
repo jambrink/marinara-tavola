@@ -27,8 +27,11 @@ import {
 import {
   EMPTY_FIND_RESULT,
   INSTANT_STAGED_ROLL_MS,
+  LOOK_TURN_SETTLE_MS,
+  PHONE_BAR_ANIMATE_MS,
   READ_AT_BOTTOM_PX,
   READING_LINE_RATIO,
+  STAGE_READING_LINE_RATIO,
   addRevealedInstantTurnId,
   advanceReadMark,
   buildFindPool,
@@ -37,17 +40,30 @@ import {
   computeReadTurnIds,
   createFindTextCache,
   findTokensFor,
+  formatElapsedTime,
   ideaChips,
   ideasControlVisible,
   initialBranchLineReadMark,
+  initialPhoneBarState,
+  initialScrollIntentState,
   instantRollNeedsStaging,
   jobCancelAvailable,
   lastReadIndexOnChain,
   lastReadTurnExcluding,
-  latestTurnJumpLabel,
   lineKeyForLineId,
+  lookTurnChangeAppliesInstantly,
   mergeReadLineMarks,
+  noteLayoutScrollGuard,
+  noteProgrammaticScroll,
+  noteRealScrollInput,
+  noteTouchScrollSession,
+  phoneBarInertState,
+  phoneBarReduce,
+  phoneBarRampPx,
+  phoneBarScrollProgress,
+  phoneBarTargetP,
   readStateStorageKey,
+  reduceScrollIntent,
   sameReadLineMark,
   clientError,
   pendingCheckBackOffAllowed,
@@ -61,13 +77,23 @@ import {
   RECORDS_FAILURE_NOTICE_CODE,
   decideHeadMoveError,
   searchFindPool,
+  selectLookTurn,
   selectSceneContextTurn,
+  sendFollowCancelledByScroll,
+  shouldFollowSend,
+  shouldFrameArrival,
   shouldShowWelcomeBack,
+  signModel,
+  signTimerHome,
   stepTurnJump,
+  unreadArrivalSignEligible,
   type ComposerDraftState,
   type FindItem,
   type FindSearchResult,
+  type PhoneBarState,
   type ReadLineMark,
+  type ScrollIntentState,
+  type SignModel,
   type WelcomeBackModel,
 } from "../pure.ts";
 import {
@@ -192,6 +218,8 @@ const FIND_SEARCH_DEBOUNCE_MS = 80;
 const FIND_ANNOUNCE_DEBOUNCE_MS = 260;
 const FIND_ARCHIVE_PAGE_BUDGET = 80;
 const VISIT_HEARTBEAT_MS = 5 * 60 * 1000;
+// Window after load and jumps during which look-turn changes apply instantly.
+const LOOK_INSTANT_WINDOW_MS = 500;
 
 export type PlaySectionTab = CampaignTab | "play" | "history" | "settings";
 
@@ -261,6 +289,7 @@ export interface PlayReaderViewProps {
   onPollRetry: () => void;
   onFillChoice: (choice: { kind: string; text: string }) => void;
   actOutcomeElement: ReactNode;
+  actOutcomeEpoch: number;
   regenerateProgressElement: ReactNode;
   playChecking: boolean;
   onRefreshCampaignDetail: () => Promise<CampaignDetailResponse | null>;
@@ -303,6 +332,15 @@ function canReceiveFocus(el: HTMLElement | null | undefined): el is HTMLElement 
   if (!el || !el.isConnected) return false;
   if (el.closest("[inert]")) return false;
   return el.getClientRects().length > 0;
+}
+
+// The act-error failure block renders inside the dock composer. The reader may
+// live in a ShadowRoot (Engine host) or the plain document, so query the root
+// the scroller belongs to.
+function queryActError(rootNode: Node): HTMLElement | null {
+  return rootNode instanceof ShadowRoot
+    ? rootNode.querySelector<HTMLElement>('[data-testid="act-error"]')
+    : document.querySelector<HTMLElement>('[data-testid="act-error"]');
 }
 
 function CopyIcon() {
@@ -365,6 +403,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     onPollRetry,
     onFillChoice,
     actOutcomeElement,
+    actOutcomeEpoch,
     regenerateProgressElement,
     playChecking,
     onRefreshCampaignDetail,
@@ -394,7 +433,38 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       typeof window.matchMedia === "function" &&
       window.matchMedia("(max-width: 860px)").matches,
   );
-  const [phoneDockOpen, setPhoneDockOpen] = useState(false);
+  // Touch detection is exactly '(hover: none) and (pointer: coarse)'. The four
+  // focus sites and the gradual bar behave differently on touch vs desktop.
+  const [isTouch, setIsTouch] = useState<boolean>(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: none) and (pointer: coarse)").matches,
+  );
+  // Phone action bar (item 4, A2): gradual open proportion p in 0..1 instead
+  // of a binary open/closed. phoneBarP drives the traded heights; the state
+  // machine in phoneBarStateRef decides the target from scroll and taps.
+  const [phoneBarP, setPhoneBarP] = useState(0);
+  const phoneBarStateRef = useRef<PhoneBarState>(initialPhoneBarState());
+  const phoneBarDimsRef = useRef<{ stripH: number; fullH: number; compactH: number; ramp: number } | null>(
+    null,
+  );
+  const phoneBarTextareaFocusedRef = useRef(false);
+  // True only while the gradual phone bar actually applies (phone layout,
+  // live page, action ready, no pending check, chapter not closed). Every
+  // phone-bar measure/layout path gates on this ref so inline height,
+  // overflow and inert never leak to desktop, earlier pages, pending checks,
+  // chapter-closed state or unmount. Assigned during render below.
+  const phoneBarModeActiveRef = useRef(false);
+  // Scroll intent guard: distinguishes deliberate user scrolls from
+  // programmatic and layout-induced scroll events.
+  const scrollIntentRef = useRef<ScrollIntentState>(initialScrollIntentState());
+  // Latest measureSign, so scroll/layout handlers never re-subscribe when the
+  // sign inputs (including the per-second elapsedMs tick) change identity.
+  const measureSignRef = useRef<() => void>(() => {});
+  // Ideas lifecycle: the player closing Ideas keeps them closed until the bar
+  // has fully lowered again (p reaches 0), which resets this flag.
+  const ideasClosedByPlayerRef = useRef(false);
   const readerEpochRef = useRef(0);
   const retryKeepPageRef = useRef(false);
   const earlierAbortRef = useRef<AbortController | null>(null);
@@ -403,6 +473,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const previousSpeakerConnectionRef = useRef<string | null>(speakerConnectionId);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const stripWriteRef = useRef<HTMLButtonElement | null>(null);
+  const intentGroupRef = useRef<HTMLDivElement | null>(null);
+  const ideasToggleRef = useRef<HTMLElement | null>(null);
 
   const [lookPrefs, setLookPrefs] = useState<LookPreferences>(() => readLookPreferences());
   const themePref = lookPrefs.theme;
@@ -445,17 +517,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(max-width: 860px)");
     const railMq = window.matchMedia("(min-width: 1024px)");
+    const touchMq = window.matchMedia("(hover: none) and (pointer: coarse)");
     const update = () => {
       setIsPhoneLayout(mq.matches);
       setIsWideRail(railMq.matches);
+      setIsTouch(touchMq.matches);
     };
     update();
     mq.addEventListener?.("change", update);
     railMq.addEventListener?.("change", update);
+    touchMq.addEventListener?.("change", update);
     window.addEventListener("resize", update);
     return () => {
       mq.removeEventListener?.("change", update);
       railMq.removeEventListener?.("change", update);
+      touchMq.removeEventListener?.("change", update);
       window.removeEventListener("resize", update);
     };
   }, []);
@@ -667,12 +743,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     [liveActionReadyPropRef],
   );
 
-  const latestTurnIdForPhone = latestReaderTurn?.id ?? null;
-  const pageKeyForPhone = currentPage?.key ?? null;
-  useEffect(() => {
-    setPhoneDockOpen(false);
-  }, [latestTurnIdForPhone, pageKeyForPhone]);
-
   const loadEarlier = useCallback(async (): Promise<void> => {
     const beforeCursor = oldestCursor;
     if (beforeCursor === null || readerLoadingEarlierRef.current) return;
@@ -880,6 +950,35 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // Refs for scroll/slim bar/check placement.
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const stageWrapRef = useRef<HTMLDivElement | null>(null);
+  const waitingBlockRef = useRef<HTMLDivElement | null>(null);
+  // The dock's traded regions, attached once so the phone-bar measure/layout
+  // paths read refs instead of re-querying the dock every pass.
+  const composerRegionRef = useRef<HTMLElement | null>(null);
+  const dockStripRef = useRef<HTMLDivElement | null>(null);
+  // Send following: set at send when the reader is at the real end or the
+  // story end is on screen; an intentional upward scroll cancels it, and the
+  // commit frames the new Turn only while it still holds.
+  const sendFollowingRef = useRef(false);
+  const sendFollowScrollTopRef = useRef<number | null>(null);
+  const pendingSendRevealRef = useRef(false);
+  // Set by every ordinary Say/Do composer send, followed or not, so its arrival
+  // is distinguished from other arrivals (regeneration, Roll, Back off, head
+  // moves) and never falls back to the near-bottom proximity rule.
+  const ordinarySendPendingRef = useRef(false);
+  // Clears the send-follow triple where a send's state is fully superseded.
+  // Deliberately not used at the partial-clear sites: page navigation keeps
+  // ordinarySendPendingRef so an in-flight send's arrival is still classified
+  // as an ordinary send, and the send else-branch also nulls
+  // sendFollowScrollTopRef.
+  const clearSendFollowState = useCallback(() => {
+    ordinarySendPendingRef.current = false;
+    sendFollowingRef.current = false;
+    pendingSendRevealRef.current = false;
+  }, []);
+  // Look-turn changes apply instantly during this window (initial load and
+  // jumps); otherwise they settle for LOOK_TURN_SETTLE_MS.
+  const lookInstantUntilRef = useRef<number>(Date.now() + LOOK_INSTANT_WINDOW_MS);
   const checkPanelRef = useRef<HTMLElement | null>(null);
   const checkRollButtonRef = useRef<HTMLButtonElement | null>(null);
   const [slimState, setSlimState] = useState({ visible: false, compact: false, quiet: false });
@@ -1016,7 +1115,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       const delta = hostTopNow - visibleTop;
       if (Math.abs(delta) > 1) {
         const nextScrollTop = Math.max(0, Math.round(scroller.scrollTop + delta));
-        if (nextScrollTop !== scroller.scrollTop) scroller.scrollTop = nextScrollTop;
+        if (nextScrollTop !== scroller.scrollTop) {
+          scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
+          scroller.scrollTop = nextScrollTop;
+        }
       }
     }
     const hostTop = host ? host.getBoundingClientRect().top : visibleTop;
@@ -1062,7 +1164,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
     const articles = Array.from(scroller.querySelectorAll<HTMLElement>("article[data-turn-id]"));
     if (articles.length > 0) {
-      const lineY = sr.top + sr.height * 0.35;
+      // The reading line is measured against the stage (story area plus bar),
+      // so the bar growing cannot move the reading-line Turn.
+      const stageRect = stageWrapRef.current?.getBoundingClientRect() ?? sr;
+      const lineY = stageRect.top + stageRect.height * STAGE_READING_LINE_RATIO;
       let chosen = articles[0] ?? null;
       for (const article of articles) {
         if (article.getBoundingClientRect().top <= lineY) chosen = article;
@@ -1112,6 +1217,417 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     );
   }, [campaignTab, isLiveView, liveActionReady, pendingCheck, resolutionJobActive]);
 
+  // -------------------------------------------------------------------------
+  // Phone action bar (item 4, A2): gradual open proportion p in 0..1.
+  //
+  // p depends only on where the story's end sits relative to the top of the
+  // COMPACT bar. Raising the bar shrinks the story area from the bottom but
+  // does not move the text or change that relative position, so the bar
+  // cannot feed back into itself and flap. Scroll-driven changes have no
+  // transition; taps, Hide and send animate for PHONE_BAR_ANIMATE_MS.
+  // -------------------------------------------------------------------------
+
+  // Measures the strip and full content heights and the resulting ramp.
+  // Includes the dock-inner padding, hint-slot height and the current (possibly
+  // Ideas-expanded) composer height so the compact reference is honest.
+  // Gated on the actual active mode so measurement never runs for desktop,
+  // earlier pages, pending checks or chapter-closed state.
+  const measurePhoneBar = useCallback(() => {
+    if (!phoneBarModeActiveRef.current) return;
+    const dock = dockRef.current;
+    if (!dock) return;
+    const innerEl = dock.querySelector<HTMLElement>(".dock-inner");
+    const stripEl = dockStripRef.current;
+    const fullEl = composerRegionRef.current;
+    const footEl = dock.querySelector<HTMLElement>(".dock-foot");
+    const hintEl = dock.querySelector<HTMLElement>(".hint-slot");
+    const innerCs = innerEl ? window.getComputedStyle(innerEl) : null;
+    const innerPad = innerCs ? parseFloat(innerCs.paddingTop) + parseFloat(innerCs.paddingBottom) : 0;
+    // Measure the natural content heights with any inline traded height
+    // removed from BOTH regions, so an Ideas-open composer measures its real
+    // content and the strip measures its natural height rather than the
+    // traded inline height a previous layout left behind (at p=1 the strip's
+    // inline height is 0, and reading offsetHeight then would pin stripH to 0
+    // for every later layout).
+    const prevFullHeight = fullEl?.style.height ?? "";
+    const prevStripHeight = stripEl?.style.height ?? "";
+    if (fullEl) fullEl.style.height = "";
+    if (stripEl) stripEl.style.height = "";
+    const stripH = stripEl?.offsetHeight ?? 0;
+    const fullH = fullEl?.scrollHeight ?? 0;
+    if (fullEl) fullEl.style.height = prevFullHeight;
+    if (stripEl) stripEl.style.height = prevStripHeight;
+    const footH = footEl?.offsetHeight ?? 0;
+    const hintH = hintEl?.offsetHeight ?? 0;
+    const compactH = stripH + footH + hintH + innerPad;
+    const growth = Math.max(0, fullH - stripH);
+    phoneBarDimsRef.current = {
+      stripH,
+      fullH,
+      compactH,
+      ramp: phoneBarRampPx(growth),
+    };
+  }, []);
+
+  // Computes scroll-driven p from where the story end sits relative to the
+  // compact bar top. The compact bar top is a fixed reference: raising the
+  // bar does not change it, so p cannot flap. The story end is measured from
+  // the actual current content — the bottom of the last rendered block in
+  // the stream — so the stream's real bottom padding and trailing margins
+  // (not a hardcoded constant) set the reference.
+  const phoneBarScrollProgressNow = useCallback((): number => {
+    const dims = phoneBarDimsRef.current;
+    const scroller = scrollRef.current;
+    const stage = stageWrapRef.current;
+    if (!dims || !scroller || !stage) return 0;
+    const stageRect = stage.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    // Story end Y in viewport coordinates: the border-box bottom of the last
+    // rendered block in the stream. Falls back to the content bottom minus
+    // the stream's measured bottom padding when no block is present.
+    const streamEl = scroller.querySelector<HTMLElement>(".stream");
+    const lastBlock = streamEl?.lastElementChild ?? null;
+    let endY: number;
+    if (lastBlock instanceof HTMLElement) {
+      endY = lastBlock.getBoundingClientRect().bottom;
+    } else {
+      const streamCs = streamEl ? window.getComputedStyle(streamEl) : null;
+      const padBottom = streamCs ? parseFloat(streamCs.paddingBottom) || 0 : 0;
+      endY = scrollerRect.top + (scroller.scrollHeight - scroller.scrollTop) - padBottom;
+    }
+    // Compact bar top: where the dock top would be at p=0.
+    const compactTop = stageRect.bottom - dims.compactH;
+    const x = endY - compactTop;
+    return phoneBarScrollProgress({ storyEndBelowCompactTopPx: x, rampPx: dims.ramp });
+  }, []);
+
+  // Reduces a DELIBERATE user scroll event into the phone bar state machine.
+  // Called only from the scroller's scroll handler after the scroll intent
+  // guard has classified the event as deliberate — never from layout, resize,
+  // focus, tap or programmatic scroll changes, so layout/keyboard/
+  // visual-viewport movements are never mistaken for intentional upward
+  // scroll. Gated on the actual active mode.
+  const handlePhoneBarScroll = useCallback(
+    (measuredProgress?: number) => {
+      if (!phoneBarModeActiveRef.current) return;
+      const dims = phoneBarDimsRef.current;
+      const scroller = scrollRef.current;
+      if (!dims || !scroller) return;
+      const scrollProgress = measuredProgress ?? phoneBarScrollProgressNow();
+      phoneBarStateRef.current = phoneBarReduce({
+        state: phoneBarStateRef.current,
+        event: {
+          kind: "scroll",
+          scrollTop: scroller.scrollTop,
+          scrollProgress,
+        },
+      });
+    },
+    [phoneBarScrollProgressNow],
+  );
+
+  // Applies the current target p to the traded heights. This NEVER reduces
+  // events — it only reads the current state and writes DOM. Scroll-driven
+  // calls pass animate=false; taps, Hide and send pass animate=true.
+  const layoutPhoneBar = useCallback(
+    (animate: boolean, measuredProgress?: number) => {
+      if (!phoneBarModeActiveRef.current) return;
+      const dims = phoneBarDimsRef.current;
+      const dock = dockRef.current;
+      if (!dims || !dock) return;
+      const scrollProgress = measuredProgress ?? phoneBarScrollProgressNow();
+      const busy = actJobActive && pendingCheck === null;
+      const textareaFocused = phoneBarTextareaFocusedRef.current;
+
+      const target = phoneBarTargetP({
+        state: phoneBarStateRef.current,
+        busy,
+        textareaFocused,
+        scrollProgress,
+      });
+
+      const fullEl = composerRegionRef.current;
+      const stripEl = dockStripRef.current;
+      const applyDom = () => {
+        if (fullEl) {
+          fullEl.style.height = `${(target * dims.fullH).toFixed(1)}px`;
+          fullEl.style.overflow = "hidden";
+        }
+        if (stripEl) {
+          stripEl.style.height = `${((1 - target) * dims.stripH).toFixed(1)}px`;
+          stripEl.style.overflow = "hidden";
+          stripEl.style.opacity = String(1 - target);
+        }
+        const inert = phoneBarInertState(target);
+        if (fullEl) fullEl.inert = inert.openInert;
+        if (stripEl) stripEl.inert = inert.stripInert;
+        dock.dataset.p = target.toFixed(3);
+        // Reset the player-closed Ideas flag when the bar fully lowers, so the
+        // next opening shows Ideas again unless Look-hides them.
+        if (target <= 0) ideasClosedByPlayerRef.current = false;
+        dock.classList.toggle("phone-bar-anim", animate && !reducedMotion);
+      };
+
+      if (animate && !reducedMotion) {
+        dock.classList.add("phone-bar-anim");
+        applyDom();
+        window.setTimeout(() => dock.classList.remove("phone-bar-anim"), PHONE_BAR_ANIMATE_MS + 20);
+      } else {
+        dock.classList.remove("phone-bar-anim");
+        applyDom();
+      }
+      setPhoneBarP((prev) => (Math.abs(prev - target) < 0.001 ? prev : target));
+    },
+    [actJobActive, pendingCheck, reducedMotion, phoneBarScrollProgressNow],
+  );
+
+  // Removes every inline style the phone bar set, restoring desktop, earlier-
+  // page and check-pending layout and interactivity. Called whenever phone-bar
+  // mode does not apply (not phone layout, earlier page, chapter-closed,
+  // check-pending) and on unmount.
+  const clearPhoneBarInlineStyles = useCallback(() => {
+    const dock = dockRef.current;
+    if (!dock) return;
+    const fullEl = composerRegionRef.current;
+    const stripEl = dockStripRef.current;
+    if (fullEl) {
+      fullEl.style.height = "";
+      fullEl.style.overflow = "";
+      fullEl.inert = false;
+    }
+    if (stripEl) {
+      stripEl.style.height = "";
+      stripEl.style.overflow = "";
+      stripEl.style.opacity = "";
+      stripEl.inert = false;
+    }
+    delete dock.dataset.p;
+    dock.classList.remove("phone-bar-anim");
+  }, []);
+
+  // Re-measure and re-layout the phone bar (for hint show/hide, Ideas toggle,
+  // resize, visual-viewport changes, etc.). Gated on the actual active mode.
+  const remeasurePhoneBar = useCallback(
+    (animate: boolean) => {
+      if (!phoneBarModeActiveRef.current) return;
+      measurePhoneBar();
+      layoutPhoneBar(animate);
+    },
+    [measurePhoneBar, layoutPhoneBar],
+  );
+
+  // Visual viewport changes (software keyboard opening/closing) alter the
+  // available height; re-measure the phone bar so story and Send stay
+  // reachable. This is a layout change, never a scroll event: it guards the
+  // scroll intent so any clamping it causes is not read as a user gesture.
+  useEffect(() => {
+    if (!isPhoneLayout) return;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onResize = () => {
+      scrollIntentRef.current = noteLayoutScrollGuard(scrollIntentRef.current, performance.now());
+      remeasurePhoneBar(false);
+    };
+    vv.addEventListener("resize", onResize);
+    vv.addEventListener("scroll", onResize);
+    return () => {
+      vv.removeEventListener("resize", onResize);
+      vv.removeEventListener("scroll", onResize);
+    };
+  }, [isPhoneLayout, remeasurePhoneBar]);
+
+  // Textarea focus pins the bar open (the keyboard is open, so the bar must
+  // not lower); blur releases the pin. The layout calls are gated on the
+  // actual active mode inside layoutPhoneBar.
+  const handleComposerFocus = useCallback(() => {
+    phoneBarTextareaFocusedRef.current = true;
+    layoutPhoneBar(true);
+  }, [layoutPhoneBar]);
+
+  const handleComposerBlur = useCallback(() => {
+    phoneBarTextareaFocusedRef.current = false;
+    // Defer so a tap on another dock control is not misread as a blur-release.
+    window.setTimeout(() => {
+      if (!phoneBarTextareaFocusedRef.current) layoutPhoneBar(true);
+    }, 0);
+  }, [layoutPhoneBar]);
+
+  // Pins the phone bar open (strip-tap event). Callers handle Ideas opening
+  // separately (they have setIdeasOpen in scope); the post-commit re-measure
+  // effect re-measures once any Ideas change has rendered.
+  const pinPhoneBarOpen = useCallback(() => {
+    const scroller = scrollRef.current;
+    const scrollTop = scroller?.scrollTop ?? 0;
+    phoneBarStateRef.current = phoneBarReduce({
+      state: phoneBarStateRef.current,
+      event: { kind: "strip-tap", scrollTop },
+    });
+    remeasurePhoneBar(true);
+  }, [remeasurePhoneBar]);
+
+  // -------------------------------------------------------------------------
+  // The sign (item 5): a quiet pill at the bottom edge of the visible story,
+  // above the fade, on the live page only. It replaces the dock-foot
+  // latest-turn button on live pages. One timer home: the waiting block when
+  // visible, the sign when it is not, never both, none on the strip.
+  // -------------------------------------------------------------------------
+
+  // A Turn that arrived while the reader was away (rereading), cleared when
+  // its first line comes into view. One source of "New turn"; the other is
+  // derived from current read state plus target visibility in measureSign,
+  // so the sign survives leaving/reopening Tavola and an Engine remount.
+  const unreadArrivedTurnIdRef = useRef<string | null>(null);
+  const [signView, setSignView] = useState<SignModel | null>(null);
+  // The arrived Turn's first line counts as visible only above the bottom
+  // fade, matching the sign tap destination (first line at the scroller top).
+  const SIGN_FIRST_LINE_MARGIN_PX = 40;
+
+  // Read flags for the loaded chain and whether the latest reader Turn has
+  // been read. The sign derives new-turn eligibility from this read state
+  // plus target visibility, so it works after a remount where the in-memory
+  // arrival marker is gone.
+  const chainReadFlags = useMemo(() => readTurnFlagsForChain(allTurns, readMark), [allTurns, readMark]);
+  const latestTurnRead = useMemo(() => {
+    if (!latestReaderTurn) return true;
+    const index = allTurns.findIndex((turn) => turn.id === latestReaderTurn.id);
+    return index >= 0 ? chainReadFlags[index] === true : true;
+  }, [allTurns, chainReadFlags, latestReaderTurn]);
+  // Reading earlier Turns: the active article is not the latest Turn. Shared
+  // by the sign model and the hint context so both derive it identically.
+  const readingEarlierTurns = useMemo(
+    () => Boolean(activeTurnId !== null && latestReaderTurn !== null && activeTurnId !== latestReaderTurn.id),
+    [activeTurnId, latestReaderTurn],
+  );
+
+  // Measures whether the waiting block and failure block are visible to the
+  // player, and computes the sign model. The waiting block lives in the story
+  // scroller; the failure block (act-error) lives in the dock composer, so its
+  // visibility is measured against the composer region, not the scroller.
+  // "failed" is derived from DOM presence of act-error, never from a stale
+  // flag, so a visible desktop dock failure never raises a sign.
+  const measureSign = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !isLiveView || campaignTab !== "play") {
+      setSignView(null);
+      return;
+    }
+    const sr = scroller.getBoundingClientRect();
+    const inScrollerView = (el: HTMLElement | null, margin = 0): boolean => {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      return r.top < sr.bottom - margin && r.bottom > sr.top + margin && r.height > 0;
+    };
+    // One first-line-visibility predicate for both sign targets: the Turn
+    // article's first line sits inside the scroller view above the bottom
+    // fade. Any-part intersection of a long article must not count.
+    const firstLineVisible = (turnId: string): boolean => {
+      const el = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(turnId)}"]`);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.height > 0 && r.top >= sr.top - 1 && r.top < sr.bottom - SIGN_FIRST_LINE_MARGIN_PX;
+    };
+
+    // Clear unread-arrived when its Turn's FIRST LINE is in view — the same
+    // destination the sign tap scrolls to (block: "start"). Any-part
+    // intersection of a long article must not clear the marker.
+    if (unreadArrivedTurnIdRef.current && firstLineVisible(unreadArrivedTurnIdRef.current)) {
+      unreadArrivedTurnIdRef.current = null;
+    }
+
+    // New-turn eligibility also derives from current read state plus target
+    // first-line visibility, not only the in-memory arrival marker, so the
+    // sign still offers "New turn ↓" after leaving and reopening Tavola and
+    // after an Engine restart/remount where the marker is gone. A visible
+    // target needs no sign; an unread latest Turn while rereading must offer
+    // New turn.
+    let latestFirstLineVisible = true;
+    if (latestReaderTurn) {
+      latestFirstLineVisible = firstLineVisible(latestReaderTurn.id);
+    }
+    const derivedUnreadArrival = unreadArrivalSignEligible({
+      hasArrivalMarker: unreadArrivedTurnIdRef.current !== null,
+      hasLatestTurn: latestReaderTurn !== null,
+      latestTurnRead,
+      latestFirstLineVisible,
+    });
+
+    // Failure block: act-error renders inside the dock composer. It exists
+    // when there is an active failure; it is visible only when the composer
+    // region itself has visible height AND the block intersects that region.
+    // On desktop the composer is always fully visible, so a dock failure never
+    // raises a sign there.
+    const composerEl = composerRegionRef.current;
+    const failureEl = queryActError(scroller.getRootNode());
+    const hasFailure = failureEl !== null;
+    let failureBlockVisible = false;
+    if (failureEl && composerEl) {
+      const fr = failureEl.getBoundingClientRect();
+      const cr = composerEl.getBoundingClientRect();
+      failureBlockVisible = fr.height > 0 && cr.height > 0 && fr.top < cr.bottom && fr.bottom > cr.top;
+    }
+
+    const waitingEl = waitingBlockRef.current;
+    const waitingBlockVisible = inScrollerView(waitingEl, 20);
+    const writing = actJobActive && pendingCheck === null;
+    // One timer home, computed truthfully: none when nothing is writing, the
+    // block when it is visible, the sign when it is not. The sign carries the
+    // elapsed text only when it is the timer home.
+    const timerHome = signTimerHome({ writing, waitingBlockVisible });
+
+    const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+
+    const model = signModel({
+      isLiveView,
+      overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen,
+      pendingCheckVisible: pendingCheck !== null,
+      welcomeBackOpen: returnCardOpen,
+      writing: timerHome !== "none",
+      waitingBlockVisible,
+      elapsedText: timerHome === "sign" ? formatElapsedTime(elapsedMs) : "",
+      failed: hasFailure,
+      failureBlockVisible,
+      hasArrivedUnread: derivedUnreadArrival,
+      readingEarlierTurns,
+      distFromBottom,
+    });
+    setSignView((prev) => {
+      if (prev === null && model === null) return prev;
+      if (prev !== null && model !== null && prev.kind === model.kind && prev.label === model.label) {
+        return prev;
+      }
+      return model;
+    });
+  }, [
+    isLiveView,
+    campaignTab,
+    actJobActive,
+    pendingCheck,
+    readingEarlierTurns,
+    latestReaderTurn,
+    latestTurnRead,
+    drawerOpen,
+    lightboxOpen,
+    paintOpen,
+    returnCardOpen,
+    elapsedMs,
+  ]);
+  // Handlers always call the latest measureSign through this ref, so the
+  // scroll/layout subscriptions never tear down and reattach when the sign
+  // inputs (including the per-second elapsedMs tick) change its identity.
+  measureSignRef.current = measureSign;
+
+  // State-driven sign computation: measureSign is recreated whenever any sign
+  // input changes — the per-second elapsedMs tick while writing, job and
+  // pending-check state, drawer/lightbox/paint/Welcome back overlays, the
+  // reading-position Turn, the live view — and this effect re-runs it after
+  // each commit. The visible writing timer updates every second while the
+  // player sits still, a non-followed send shows its sign without needing
+  // another scroll, and overlay/check/Welcome back changes hide and show the
+  // sign immediately.
+  useEffect(() => {
+    measureSign();
+  }, [measureSign]);
+
   // Pin to the bottom while the reader is within the read-at-bottom zone of a
   // live page when the dock grows (for example a hint card appearing), so the
   // last lines move up with the bar instead of going under it.
@@ -1125,46 +1641,146 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       const grew = nextHeight > prevHeight + 1;
       prevHeight = nextHeight;
       if (!grew) return;
+      // Mid-ramp guard: the pin never fires while the phone bar is partially
+      // open (0 < p < 1). Only a fully compact or fully open bar may pin.
+      if (isPhoneLayout) {
+        const p = parseFloat(dock.dataset.p ?? "0");
+        if (p > 0 && p < 1) return;
+      }
       const scroller = scrollRef.current;
       if (!scroller || !stickBottomRef.current || !isLiveView || campaignTab !== "play") return;
       const dist = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
       if (dist <= 1 || dist > 240) return;
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
       scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
     };
     const observer = new ResizeObserver(pinToEnd);
     observer.observe(dock);
     return () => observer.disconnect();
-  }, [campaignTab, isLiveView]);
+  }, [campaignTab, isLiveView, isPhoneLayout]);
 
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || campaignTab !== "play") return;
     let raf = 0;
+    // Real input listeners: wheel, touch and scroll keys mark deliberate user
+    // scrolls. They always override programmatic suppression. Scrollbar drags
+    // fire no input events and are covered by the guard's default-deliberate
+    // classification when no suppression is active.
+    const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+    const onRealInput = () => {
+      scrollIntentRef.current = noteRealScrollInput(scrollIntentRef.current, performance.now());
+    };
+    const onTouchStart = () => {
+      scrollIntentRef.current = noteTouchScrollSession(scrollIntentRef.current, true, performance.now());
+    };
+    const onTouchEnd = () => {
+      scrollIntentRef.current = noteTouchScrollSession(scrollIntentRef.current, false, performance.now());
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(event.key)) onRealInput();
+    };
+    // Every scroll event: classify it with the intent guard. Deliberate user
+    // scrolls cancel a followed send and reduce phone bar events; programmatic
+    // and layout-induced scrolls only re-measure and sync the bar's position
+    // tracking, so they never cancel or release anything.
     const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const now = performance.now();
+        const intent = reduceScrollIntent({ state: scrollIntentRef.current, nowMs: now });
+        scrollIntentRef.current = intent.state;
+        const current = scrollRef.current;
+        // Sync the send-follow position on EVERY scroll movement (deliberate
+        // or programmatic) so a later real downward scroll is measured from
+        // the actual current position, never from a stale pre-programmatic
+        // one. Programmatic movement itself never counts as cancel intent.
+        if (current && sendFollowingRef.current) {
+          if (intent.deliberate) {
+            // An intentional upward scroll cancels a followed send.
+            const previous = sendFollowScrollTopRef.current;
+            if (
+              previous !== null &&
+              sendFollowCancelledByScroll({ previousScrollTop: previous, scrollTop: current.scrollTop })
+            ) {
+              sendFollowingRef.current = false;
+              pendingSendRevealRef.current = false;
+            }
+          }
+          if (sendFollowingRef.current) sendFollowScrollTopRef.current = current.scrollTop;
+        }
+        measureScrollState();
+        measureReadMarks();
+        measureSignRef.current();
+        // Story-end progress is measured once per frame and shared by both
+        // phone-bar consumers; tap/focus call sites measure on demand.
+        const scrollProgress = phoneBarModeActiveRef.current ? phoneBarScrollProgressNow() : undefined;
+        if (intent.deliberate) {
+          handlePhoneBarScroll(scrollProgress);
+        } else if (current && phoneBarModeActiveRef.current) {
+          // Programmatic/layout movement: keep the reducer's position tracking
+          // honest without counting it as a gesture.
+          phoneBarStateRef.current = phoneBarReduce({
+            state: phoneBarStateRef.current,
+            event: { kind: "scroll-position", scrollTop: current.scrollTop },
+          });
+        }
+        layoutPhoneBar(false, scrollProgress);
+      });
+    };
+    // Layout/resize/observer triggers: re-measure and lay out, guard the
+    // scroll intent against any clamping they cause, but NEVER reduce scroll
+    // events — programmatic and visual-viewport changes are not intentional
+    // user scroll.
+    const onLayoutChange = () => {
+      scrollIntentRef.current = noteLayoutScrollGuard(scrollIntentRef.current, performance.now());
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         measureScrollState();
         measureReadMarks();
+        measureSignRef.current();
+        measurePhoneBar();
+        layoutPhoneBar(false);
       });
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", onScroll);
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => onScroll()) : null;
+    scroller.addEventListener("wheel", onRealInput, { passive: true, capture: true });
+    scroller.addEventListener("touchstart", onTouchStart, { passive: true, capture: true });
+    scroller.addEventListener("touchmove", onRealInput, { passive: true, capture: true });
+    scroller.addEventListener("touchend", onTouchEnd, { passive: true, capture: true });
+    scroller.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
+    scroller.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("resize", onLayoutChange);
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => onLayoutChange()) : null;
     observer?.observe(scroller);
     measureScrollState();
+    measurePhoneBar();
+    layoutPhoneBar(false);
     return () => {
       cancelAnimationFrame(raf);
       observer?.disconnect();
       scroller.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", onScroll);
+      scroller.removeEventListener("wheel", onRealInput, { capture: true });
+      scroller.removeEventListener("touchstart", onTouchStart, { capture: true });
+      scroller.removeEventListener("touchmove", onRealInput, { capture: true });
+      scroller.removeEventListener("touchend", onTouchEnd, { capture: true });
+      scroller.removeEventListener("touchcancel", onTouchEnd, { capture: true });
+      scroller.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("resize", onLayoutChange);
     };
   }, [
     campaignTab,
     currentPage?.key,
     isLiveView,
+    isPhoneLayout,
     liveActionReady,
     measureScrollState,
     measureReadMarks,
+    measurePhoneBar,
+    handlePhoneBarScroll,
+    layoutPhoneBar,
+    phoneBarScrollProgressNow,
     chunks.length,
     slimState.visible,
   ]);
@@ -1182,11 +1798,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (initialFramedRef.current === null && !readerLoading) {
       initialFramedRef.current = `${currentPage.key}:${lastTurn.id}`;
       previousLatestIdRef.current = lastTurn.id;
+      lookInstantUntilRef.current = Date.now() + LOOK_INSTANT_WINDOW_MS;
       const raf = requestAnimationFrame(() => {
         if (returnOpenRef.current) {
           measureReadMarks();
           return;
         }
+        scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
         const cb = checkPanelRef.current;
         if (cb && isLiveView) {
           const sr = scroller.getBoundingClientRect();
@@ -1213,12 +1831,22 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
 
     if (previousLatestIdRef.current !== lastTurn.id && isLiveView) {
-      const wasNearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 560;
+      // Ordinary Say/Do send arrivals frame only while that send is still
+      // followed — an unfollowed send never uses the proximity rule, so a
+      // rereading player is never moved. Any other arrival keeps the
+      // near-bottom rule.
+      const frame = shouldFrameArrival({
+        ordinarySendArrival: ordinarySendPendingRef.current,
+        stillFollowing: sendFollowingRef.current,
+        distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      });
       previousLatestIdRef.current = lastTurn.id;
-      if (wasNearBottom && !drawerOpen && !returnCardOpen) {
+      clearSendFollowState();
+      if (frame && !drawerOpen && !returnCardOpen) {
         const raf = requestAnimationFrame(() => {
           const article = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(lastTurn.id)}"]`);
           if (article) {
+            scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
             const sr = scroller.getBoundingClientRect();
             const r = article.getBoundingClientRect();
             scroller.scrollTop = Math.max(0, scroller.scrollTop + (r.top - sr.top) - 18);
@@ -1226,6 +1854,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         });
         return () => cancelAnimationFrame(raf);
       }
+      // The reader was away: record the arrived Turn so the sign can offer
+      // "New turn ↓" until its first line comes into view. Record based on
+      // whether framing ACTUALLY happened — when frame=true but a drawer or
+      // Welcome back prevented it, the arrival is still recorded so the
+      // correct sign appears when the overlay closes. The sign model hides
+      // under overlays and the state-driven re-measure shows the correct sign
+      // when the overlay closes, so the arrival is never forgotten.
+      const framedActually = frame && !drawerOpen && !returnCardOpen;
+      if (!framedActually) {
+        unreadArrivedTurnIdRef.current = lastTurn.id;
+      }
+      measureSignRef.current();
     }
   }, [
     campaignTab,
@@ -1238,6 +1878,78 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     measureScrollState,
     measureReadMarks,
   ]);
+
+  // Send reveal: when a followed send's waiting block renders, bring it fully
+  // into view above the fade (the scroller's scroll-padding-bottom keeps it
+  // clear) and move focus to the story so a phone keyboard closes. A player
+  // who scrolled up on purpose cancelled the follow and is never moved.
+  useEffect(() => {
+    if (!actJobActive || pendingCheck !== null) return;
+    if (!pendingSendRevealRef.current) return;
+    pendingSendRevealRef.current = false;
+    const raf = requestAnimationFrame(() => {
+      const scroller = scrollRef.current;
+      const block = waitingBlockRef.current;
+      if (!scroller || !block || !sendFollowingRef.current) return;
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+        smooth: !reducedMotion,
+      });
+      block.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+        behavior: reducedMotion ? "auto" : "smooth",
+      });
+      const rootNode = scroller.getRootNode();
+      const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+      const focusInDock =
+        active instanceof HTMLElement && dockRef.current !== null && dockRef.current.contains(active);
+      const focusLost = active === null || active === document.body;
+      if (focusInDock || focusLost) scroller.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [actJobActive, pendingCheck, reducedMotion]);
+
+  // A failed send is brought into view under the same rule as the waiting
+  // block: only while the send is still being followed. The sign's failure
+  // state is computed by measureSign from DOM presence and visibility, so no
+  // separate "failed away" flag is needed here.
+  const lastActOutcomeEpochRef = useRef(actOutcomeEpoch);
+  useEffect(() => {
+    if (actOutcomeEpoch === lastActOutcomeEpochRef.current) return;
+    lastActOutcomeEpochRef.current = actOutcomeEpoch;
+    const wasFollowing = sendFollowingRef.current;
+    clearSendFollowState();
+    // Re-measure the sign so a new failure state is reflected immediately.
+    measureSignRef.current();
+    if (!wasFollowing) return;
+    const raf = requestAnimationFrame(() => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const box = queryActError(scroller.getRootNode());
+      if (!box) return;
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+        smooth: !reducedMotion,
+      });
+      box.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+        behavior: reducedMotion ? "auto" : "smooth",
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [actOutcomeEpoch, reducedMotion]);
+
+  // A job that is not an ordinary act send (regeneration, Roll, Back off)
+  // supersedes any unconsumed ordinary-send state, so a later arrival is
+  // classified by its own kind, never by a stale send.
+  const prevTurnJobActiveRef = useRef(turnJobActive);
+  useEffect(() => {
+    const rose = turnJobActive && !prevTurnJobActiveRef.current;
+    prevTurnJobActiveRef.current = turnJobActive;
+    if (rose && !actJobActive) {
+      clearSendFollowState();
+    }
+  }, [turnJobActive, actJobActive]);
 
   // Staged instant reveal framing: when the concealed staged card unfolds into
   // roll result + prose, its DOM height grows well beyond the card and the Roll
@@ -1262,6 +1974,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const raf = requestAnimationFrame(() => {
       const scroller = scrollRef.current;
       if (!scroller) return;
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
       scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
       measureScrollState();
       measureReadMarks();
@@ -1316,8 +2029,16 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     setSelectedPageKey(toLive ? null : target.key);
     setActiveTurnId(toLive ? (latestReaderTurn?.id ?? null) : (target.turns[0]?.id ?? null));
+    // Explicit page navigation cancels a followed send and applies the look
+    // turn instantly, like a jump.
+    sendFollowingRef.current = false;
+    pendingSendRevealRef.current = false;
+    lookInstantUntilRef.current = Date.now() + LOOK_INSTANT_WINDOW_MS;
     requestAnimationFrame(() => {
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      if (scrollRef.current) {
+        scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
+        scrollRef.current.scrollTop = 0;
+      }
       scrollRef.current?.focus({ preventScroll: true });
     });
     onAnnounce(pageNavigationAnnouncement(target, { toLive, reducedMotion }));
@@ -1344,11 +2065,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           const r = node.getBoundingClientRect();
           // Instant placement: focus with preventScroll must never race or
           // cancel a smooth glide and leave the chosen target off-screen.
+          scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
           scroller.scrollTo({
             top: Math.max(0, scroller.scrollTop + (r.top - sr.top) - 24),
             behavior: "auto",
           });
           setActiveTurnId(targetId);
+          lookInstantUntilRef.current = Date.now() + LOOK_INSTANT_WINDOW_MS;
         },
         focusArticle,
         safeToFocus: (() => {
@@ -1425,7 +2148,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, []);
 
   const handleIdeasToggleClick = () => {
-    setIdeasOpen((value) => !value);
+    setIdeasOpen((value) => {
+      const next = !value;
+      // Closing Ideas by player choice keeps them closed until the bar fully
+      // lowers (p=0 resets ideasClosedByPlayerRef). Opening clears the flag.
+      ideasClosedByPlayerRef.current = !next;
+      return next;
+    });
+    // The Ideas height change alters the full content height; the post-commit
+    // re-measure effect re-measures once the new DOM has rendered.
   };
   const recordsFailure = headTurnView ? recordsFailureNotice(headTurnView.notices) : null;
   const recordsRecoveryEligible = recordsRecoveryRegenerateEligible(headTurnView?.kind);
@@ -1459,7 +2190,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const preStagedTurn =
     isHeadInstantStaged && stagedTurnIndexInAll > 0 ? (allTurns[stagedTurnIndexInAll - 1] ?? null) : null;
   const currentLiveForUi = isLiveView ? (preStagedTurn ?? liveCurrentTurn ?? latestReaderTurn) : null;
-  const currentHourPart = currentLiveForUi?.scene.time.part ?? ambientTurn?.scene.time.part ?? "evening";
   const rail = useMemo(() => buildRailModel(pages, currentPage?.key ?? null), [pages, currentPage?.key]);
 
   // Named lines from Progress plus read-only public line summaries for labels.
@@ -1687,14 +2417,59 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     openDrawer({ kind: "branch", turnId }, trigger);
   };
 
-  const focusComposerAfterBranchRef = useRef(false);
+  const [focusComposerAfterBranch, setFocusComposerAfterBranch] = useState(false);
   useEffect(() => {
-    if (!liveActionReady || !focusComposerAfterBranchRef.current) return;
-    focusComposerAfterBranchRef.current = false;
+    if (!liveActionReady || !focusComposerAfterBranch) return;
+    setFocusComposerAfterBranch(false);
+    // Touch: open the bar to p=1 and focus the Say/Do group, never the
+    // textarea. Desktop keeps the existing textarea focus. Match the Continue
+    // draft pattern: scroll to the story end under the programmatic-scroll
+    // guard, then focus after the bar animation settles.
+    if (isPhoneLayout && isTouch) {
+      pinPhoneBarOpen();
+      requestAnimationFrame(() => {
+        const scroller = scrollRef.current;
+        if (scroller) {
+          scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+            smooth: !reducedMotion,
+          });
+          scroller.scrollTo({
+            top: scroller.scrollHeight,
+            behavior: reducedMotion ? "auto" : "smooth",
+          });
+        }
+        window.setTimeout(() => {
+          // The bar animates open over PHONE_BAR_ANIMATE_MS; the composer
+          // region stays inert until p crosses PHONE_BAR_OPEN_INERT_BELOW.
+          // Poll briefly for the inert to clear before focusing, falling back
+          // to the scroller so focus never drops to body.
+          let attempts = 0;
+          const tryFocus = () => {
+            const ig = intentGroupRef.current;
+            if (ig && canReceiveFocus(ig)) {
+              ig.focus({ preventScroll: true });
+              const rootNode = ig.getRootNode();
+              const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+              if (active === ig) return;
+            }
+            if (++attempts < 20) {
+              window.setTimeout(tryFocus, 100);
+            } else if (canReceiveFocus(scrollRef.current)) {
+              scrollRef.current.focus({ preventScroll: true });
+            }
+          };
+          tryFocus();
+        }, 60);
+      });
+      return;
+    }
+    if (isPhoneLayout) {
+      pinPhoneBarOpen();
+    }
     requestAnimationFrame(() => {
       textareaRef.current?.focus({ preventScroll: true });
     });
-  }, [liveActionReady]);
+  }, [liveActionReady, isPhoneLayout, isTouch, remeasurePhoneBar, focusComposerAfterBranch]);
 
   const runStartBranch = async (fromTurnId: string, name: string, fromLabel: string) => {
     if (lineActionBusyRef.current) return;
@@ -1722,7 +2497,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         if (seedMark) writeLineReadMark(campaignId, result.lineId, seedMark);
       }
       await onRefreshCampaignDetail();
-      focusComposerAfterBranchRef.current = true;
+      setFocusComposerAfterBranch(true);
       setSelectedPageKey(null);
       closeDrawer();
       const createdName = result.lines?.find((line) => line.id === result.lineId)?.name ?? name;
@@ -1757,12 +2532,45 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const chapterTurnedLocally = closingTurnId !== null && turnedClosingIds[closingTurnId] === true;
   const dockChapterClosed = isLiveChapterClosed && !chapterTurnedLocally;
 
-  const chainReadFlags = useMemo(() => readTurnFlagsForChain(allTurns, readMark), [allTurns, readMark]);
-  const latestTurnRead = useMemo(() => {
-    if (!latestReaderTurn) return true;
-    const index = allTurns.findIndex((turn) => turn.id === latestReaderTurn.id);
-    return index >= 0 ? chainReadFlags[index] === true : true;
-  }, [allTurns, chainReadFlags, latestReaderTurn]);
+  // The gradual phone bar applies only in this exact mode: phone layout, live
+  // page, action ready, no pending check, chapter not closed. Every phone-bar
+  // measure/layout path gates on the ref, so inline height/overflow/inert can
+  // never leak to desktop, earlier pages, pending checks, chapter-closed
+  // state or unmount.
+  const phoneBarModeActive = Boolean(
+    isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !dockChapterClosed,
+  );
+  phoneBarModeActiveRef.current = phoneBarModeActive;
+
+  // Cleans up inline styles whenever phone-bar mode stops applying, so a
+  // compact phone can never leave the desktop composer, an earlier-page
+  // page-bar or a chapter-closed dock at height 0 and inert.
+  useEffect(() => {
+    if (!phoneBarModeActive) {
+      clearPhoneBarInlineStyles();
+      setPhoneBarP(0);
+    }
+  }, [phoneBarModeActive, clearPhoneBarInlineStyles]);
+  useEffect(() => () => clearPhoneBarInlineStyles(), [clearPhoneBarInlineStyles]);
+
+  // A new Turn, page, layout or mode change resets the phone bar to follow
+  // mode and re-measures when the mode is active.
+  const latestTurnIdForPhone = latestReaderTurn?.id ?? null;
+  const pageKeyForPhone = currentPage?.key ?? null;
+  useEffect(() => {
+    phoneBarStateRef.current = initialPhoneBarState();
+    ideasClosedByPlayerRef.current = false;
+    scrollIntentRef.current = initialScrollIntentState();
+    if (phoneBarModeActiveRef.current) remeasurePhoneBar(false);
+  }, [latestTurnIdForPhone, pageKeyForPhone, isPhoneLayout, phoneBarModeActive, remeasurePhoneBar]);
+
+  // Derived interactability view of the gradual phone bar for hint context:
+  // the composer counts as visible when it is NOT inert (p >= 0.2), the strip
+  // when it is NOT inert (p <= 0.8). Mid-ramp both can be visible.
+  const phoneBarInert = phoneBarInertState(isPhoneLayout ? phoneBarP : 1);
+  const phoneComposerInteractive = isPhoneLayout ? !phoneBarInert.openInert : true;
+  const phoneStripInteractive = isPhoneLayout ? !phoneBarInert.stripInert : false;
+
   const lastReadContextTurn = useMemo(
     () => lastReadTurnExcluding(allTurns, readMark, latestReaderTurn?.id ?? null),
     [allTurns, readMark, latestReaderTurn?.id],
@@ -1810,7 +2618,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const isPlayTabNow = campaignTab === "play";
     const isLiveNow = isLiveView;
     const composerBarVisible = Boolean(
-      isLiveNow && liveActionReady && !dockChapterClosed && !(isPhoneLayout && !phoneDockOpen),
+      isLiveNow && liveActionReady && !dockChapterClosed && phoneComposerInteractive,
     );
     return {
       enabled: lookPrefs.hints,
@@ -1838,7 +2646,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         liveActionReady &&
         currentPage !== null &&
         !pendingCheck &&
-        !phoneDockOpen,
+        phoneStripInteractive,
       ),
       hereBarVisible: composerBarVisible,
       mastHereVisible: Boolean(isPlayTabNow && sceneBarTurn !== null),
@@ -1849,17 +2657,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       ideasOpen,
       ideasAuto: false,
       awayFromBottom,
-      readingEarlierTurn: Boolean(
-        isLiveNow &&
-        activeTurnId !== null &&
-        latestReaderTurn !== null &&
-        activeTurnId !== latestReaderTurn.id,
-      ),
+      readingEarlierTurn: Boolean(isLiveNow && readingEarlierTurns),
       wideRail: isWideRail,
     };
   }, [
     actJobActive,
-    activeTurnId,
     awayFromBottom,
     campaignTab,
     composerLocked,
@@ -1870,7 +2672,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     headTurnId,
     ideasOpen,
     isHeadInstantStaged,
-    latestReaderTurn,
     isLiveView,
     isPhoneLayout,
     isWideRail,
@@ -1879,10 +2680,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     liveActionReady,
     lookPrefs.hints,
     pendingCheck,
-    phoneDockOpen,
+    phoneComposerInteractive,
+    phoneStripInteractive,
     playerActCount,
     sceneRunCountForHints,
     readerLoading,
+    readingEarlierTurns,
     resolutionJobActive,
     returnCardOpen,
     sceneBarTurn,
@@ -1905,6 +2708,34 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => new Set<HintTargetKey>(visibleHintId ? hintTargetKeys(visibleHintId, hintContext) : []),
     [hintContext, visibleHintId],
   );
+
+  // Post-commit re-measure: Ideas and hint DOM changes land only after React
+  // commits them, so measuring in the click handlers reads stale heights.
+  // This effect runs after each commit and re-measures + re-lays out (with the
+  // designed animation) whenever the bar's content height inputs changed:
+  // Ideas open/closed (a new head resets it, which retriggers here), the Ideas
+  // control appearing, and hint show/hide/switch. Strip-opening Ideas and
+  // closing/reopening Ideas therefore cannot clip the panel or leave fullH
+  // stale, and showing or hiding a hint re-measures and animates.
+  const barContentPrevRef = useRef({
+    ideasOpen: false,
+    visibleHintId: null as string | null,
+    showIdeas: false,
+  });
+  useEffect(() => {
+    const prev = barContentPrevRef.current;
+    const next = { ideasOpen, visibleHintId, showIdeas };
+    barContentPrevRef.current = next;
+    if (!phoneBarModeActiveRef.current) return;
+    if (
+      prev.ideasOpen === next.ideasOpen &&
+      prev.visibleHintId === next.visibleHintId &&
+      prev.showIdeas === next.showIdeas
+    ) {
+      return;
+    }
+    remeasurePhoneBar(true);
+  });
 
   const dismissHint = (id: HintId) => {
     retireHint(id);
@@ -1994,12 +2825,48 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const handleSendAction = () => {
     if (canSend && liveActionReady) {
+      // Follow the send only at the real end or with the story end on screen,
+      // so the waiting block appears in view; a player rereading above the end
+      // is never moved.
+      const scroller = scrollRef.current;
+      if (scroller && isLiveView && campaignTab === "play") {
+        const sr = scroller.getBoundingClientRect();
+        const articles = scroller.querySelectorAll<HTMLElement>("article[data-turn-id]");
+        const lastArticle = articles.length > 0 ? articles[articles.length - 1] : null;
+        const follow = shouldFollowSend({
+          distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+          storyEndBottomPx: lastArticle ? lastArticle.getBoundingClientRect().bottom - sr.top : null,
+          scrollerClientHeight: scroller.clientHeight,
+        });
+        sendFollowingRef.current = follow;
+        sendFollowScrollTopRef.current = scroller.scrollTop;
+        pendingSendRevealRef.current = follow;
+      } else {
+        sendFollowingRef.current = false;
+        sendFollowScrollTopRef.current = null;
+        pendingSendRevealRef.current = false;
+      }
+      // Mark this arrival as an ordinary Say/Do send, followed or not, so it
+      // never falls back to the near-bottom proximity rule.
+      ordinarySendPendingRef.current = true;
       retireHint("turn");
+      // Sending lowers the phone bar to compact (the timer lives in the story,
+      // not on the strip) and animates the change.
+      if (isPhoneLayout) {
+        phoneBarStateRef.current = phoneBarReduce({
+          state: phoneBarStateRef.current,
+          event: { kind: "send" },
+        });
+        phoneBarTextareaFocusedRef.current = false;
+        layoutPhoneBar(true);
+      }
       onSend();
     }
   };
   const handleResolveAction = (kind: "roll" | "back_off", checkId: string) => {
     retireHint("check");
+    // A resolution supersedes any unconsumed ordinary-send state.
+    clearSendFollowState();
     onResolve(kind, checkId);
   };
   // Rail Due line follows the same safe scene context Turn as masthead/dock so
@@ -2222,9 +3089,70 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource),
     [artPlan, fetchedArtBySource],
   );
-  // Background art and its measured grade use the same safe scene context as
-  // the masthead: never a concealed staged instant or an unread return Turn.
-  const ambientPlace = placeArtForSafeSceneTurn(artByTurn, sceneBarTurn);
+  // Hour tone and the painting layer follow the Turn at the reading line
+  // (selectLookTurn); masthead, Here & Now and the dock keep sceneBarTurn.
+  // Changes settle so scrolling across a boundary does not flicker the
+  // palette; initial load, jumps and reduced motion apply instantly.
+  const lookTurn = useMemo(
+    () =>
+      selectLookTurn({
+        isLiveView,
+        instantStaged: isHeadInstantStaged,
+        instantPreStagedTurn: preStagedTurn,
+        readingLineTurn: ambientTurn,
+        readingLineIsUnreadLatest: Boolean(
+          latestLiveTurnHidden &&
+          ambientTurn !== null &&
+          latestReaderTurn !== null &&
+          ambientTurn.id === latestReaderTurn.id,
+        ),
+        latestTurnId: isLiveView ? (latestReaderTurn?.id ?? null) : null,
+        latestProjectedTurn:
+          isLiveView && correctionArtBinding !== null && latestReaderTurn !== null
+            ? (projectedSourceById.get(latestReaderTurn.id) ?? null)
+            : null,
+        sceneBarTurn,
+      }),
+    [
+      isLiveView,
+      isHeadInstantStaged,
+      preStagedTurn,
+      ambientTurn,
+      latestLiveTurnHidden,
+      latestReaderTurn,
+      correctionArtBinding,
+      projectedSourceById,
+      sceneBarTurn,
+    ],
+  );
+  const [appliedLookTurn, setAppliedLookTurn] = useState<ReaderTurnView | null>(lookTurn);
+  const appliedLookTurnRef = useRef<ReaderTurnView | null>(appliedLookTurn);
+  const lookInitialLoadRef = useRef(appliedLookTurn === null);
+  useEffect(() => {
+    if (appliedLookTurnRef.current === lookTurn) return;
+    const apply = () => {
+      appliedLookTurnRef.current = lookTurn;
+      setAppliedLookTurn(lookTurn);
+    };
+    if (
+      lookTurnChangeAppliesInstantly({
+        reducedMotion,
+        isInitialLoad: lookInitialLoadRef.current,
+        isAfterJump: Date.now() < lookInstantUntilRef.current,
+      })
+    ) {
+      lookInitialLoadRef.current = false;
+      apply();
+      return;
+    }
+    const timer = window.setTimeout(apply, LOOK_TURN_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [lookTurn, reducedMotion]);
+  const currentHourPart = appliedLookTurn?.scene.time.part ?? "evening";
+  // Background art and its measured grade follow the look Turn: never a
+  // concealed staged instant or an unread return Turn, and no painting keeps
+  // the neutral palette.
+  const ambientPlace = placeArtForSafeSceneTurn(artByTurn, appliedLookTurn);
   const [paintingMeasurement, setPaintingMeasurement] = useState<{
     assetId: string | null;
     url: string | null;
@@ -2666,6 +3594,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         0,
         Math.min(maxTop, scroller.scrollTop + (card.getBoundingClientRect().top - sr.top) - 14),
       );
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
       scroller.scrollTop = top;
       returnPrimaryBtnRef.current?.focus({ preventScroll: true });
       measureReadMarks();
@@ -2679,6 +3608,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     returnScrollCompRef.current = null;
     if (comp.nextEl.isConnected) {
       const after = comp.nextEl.getBoundingClientRect().top;
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
       comp.scroller.scrollTop += after - comp.beforeTop;
     }
     comp.scroller.focus({ preventScroll: true });
@@ -2726,6 +3656,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       requestAnimationFrame(() => {
         const scroller = scrollRef.current;
         if (!scroller) return;
+        scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+          smooth: !reducedMotion,
+        });
         scroller.scrollTo({
           top: scroller.scrollHeight,
           behavior: reducedMotion ? "auto" : "smooth",
@@ -2744,18 +3677,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
 
     if (act === "draft") {
-      if (isPhoneLayout) setPhoneDockOpen(true);
+      // Touch: open the bar to p=1 and focus the Say/Do group, never the
+      // textarea (no keyboard). Desktop keeps the existing textarea focus.
+      if (isPhoneLayout && isTouch) {
+        pinPhoneBarOpen();
+      }
       if (!isLiveView) setSelectedPageKey(null);
       onAnnounce("Draft in the box. Nothing has been sent.");
       requestAnimationFrame(() => {
         const scroller = scrollRef.current;
         if (scroller) {
+          scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+            smooth: !reducedMotion,
+          });
           scroller.scrollTo({
             top: scroller.scrollHeight,
             behavior: reducedMotion ? "auto" : "smooth",
           });
         }
         window.setTimeout(() => {
+          if (isPhoneLayout && isTouch) {
+            intentGroupRef.current?.focus({ preventScroll: true });
+            return;
+          }
           const ta = textareaRef.current;
           if (ta && !ta.disabled) {
             ta.focus({ preventScroll: true });
@@ -3579,11 +4523,18 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   (rootNode instanceof ShadowRoot
                     ? rootNode.querySelector<HTMLElement>('[data-testid="composer-text"]:not([disabled])')
                     : null);
-                if (target) target.focus();
-                else scrollRef.current?.focus();
+                if (target) {
+                  // Focus can scroll the target into view; that movement is
+                  // programmatic, never a deliberate upward gesture.
+                  scrollIntentRef.current = noteProgrammaticScroll(
+                    scrollIntentRef.current,
+                    performance.now(),
+                  );
+                  target.focus();
+                } else scrollRef.current?.focus();
               };
               if (!pendingCheck && !isHeadInstantStaged && isPhoneLayout) {
-                setPhoneDockOpen(true);
+                pinPhoneBarOpen();
                 requestAnimationFrame(focusTarget);
               } else {
                 focusTarget();
@@ -3680,6 +4631,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         {isPlayTab ? (
           <div
             className={`play-stage-wrap${!isLiveView ? " is-page-mode" : ""}${slimState.quiet && pendingCheck ? " quiet-table" : ""}${reducedMotion ? " reduce-motion" : ""}`}
+            ref={stageWrapRef}
             data-testid="play-turn"
           >
             <div className="quiet-scrim" aria-hidden="true" />
@@ -3860,11 +4812,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                   ...previous,
                                   [closingTurnId]: true,
                                 }));
-                                if (isPhoneLayout) setPhoneDockOpen(true);
-                                onAnnounce("Turned the page. Write your next action to continue.");
-                                requestAnimationFrame(() => {
-                                  textareaRef.current?.focus({ preventScroll: true });
-                                });
+                                // Touch: open the bar to p=1 and focus the Say/Do
+                                // group, never the textarea. Desktop keeps the box.
+                                if (isPhoneLayout && isTouch) {
+                                  pinPhoneBarOpen();
+                                  onAnnounce("Turned the page. Write your next action to continue.");
+                                  requestAnimationFrame(() => {
+                                    intentGroupRef.current?.focus({ preventScroll: true });
+                                  });
+                                } else {
+                                  if (isPhoneLayout) {
+                                    pinPhoneBarOpen();
+                                  }
+                                  onAnnounce("Turned the page. Write your next action to continue.");
+                                  requestAnimationFrame(() => {
+                                    textareaRef.current?.focus({ preventScroll: true });
+                                  });
+                                }
                               }}
                             >
                               {currentPage.chapterCard.storyEnd
@@ -3905,7 +4869,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             </p>
                           ) : null}
                           {actJobActive && pendingCheck === null ? (
-                            <div className="pending-turn status-block" data-testid="act-running">
+                            <div
+                              className="pending-turn status-block"
+                              data-testid="act-running"
+                              ref={waitingBlockRef}
+                              tabIndex={-1}
+                            >
                               {job ? (
                                 <WaitingDetails
                                   elapsedMs={elapsedMs}
@@ -4013,11 +4982,118 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                     onCancel={onCancelJob}
                   />
                 ) : null}
+
+                {/* Item 5: the sign. A quiet pill at the bottom edge of the
+                    visible story, above the fade, on the live page only. It
+                    never focuses the textarea. */}
+                {signView ? (
+                  <button
+                    type="button"
+                    className={`story-sign${signView.amber ? " is-amber" : ""}${signView.kind === "failed" ? " is-failed" : ""}${hintTargets.has("story-sign") ? " hint-point" : ""}`}
+                    data-testid="story-sign"
+                    data-sign-kind={signView.kind}
+                    onClick={() => {
+                      const scroller = scrollRef.current;
+                      if (!scroller) return;
+                      if (signView.kind === "latest") retireHint("reading");
+                      if (signView.target === "block") {
+                        // Writing or failure. On a compact phone the failure
+                        // block lives inside the collapsed composer, so open
+                        // the bar first to give it a real visible destination,
+                        // then wait for the opening animation to settle before
+                        // scrolling and focusing. Never focus the textarea.
+                        const barOpening = isPhoneLayout && signView.kind === "failed";
+                        if (barOpening) {
+                          pinPhoneBarOpen();
+                        }
+                        const rootNode = scroller.getRootNode();
+                        const findBlock = (): HTMLElement | null =>
+                          signView.kind === "failed" ? queryActError(rootNode) : waitingBlockRef.current;
+                        // Wait for the bar animation (240ms) to settle so the
+                        // scroll target is computed from the final layout;
+                        // reduced motion settles immediately.
+                        const settleMs = barOpening && !reducedMotion ? PHONE_BAR_ANIMATE_MS + 40 : 0;
+                        window.setTimeout(() => {
+                          const block = findBlock();
+                          if (!block) {
+                            measureSignRef.current();
+                            return;
+                          }
+                          // Instant placement, matching the turn-target branch and
+                          // jumpToTurnOnScreen: the focus below races a smooth
+                          // glide and can cancel it mid-flight, leaving the
+                          // block off-screen.
+                          scrollIntentRef.current = noteProgrammaticScroll(
+                            scrollIntentRef.current,
+                            performance.now(),
+                          );
+                          block.scrollIntoView({
+                            block: "nearest",
+                            inline: "nearest",
+                            behavior: "auto",
+                          });
+                          // Honest focus: the revealed Retry / Check again
+                          // button for a failure, the waiting block itself
+                          // (tabIndex -1) for writing, and the story scroller
+                          // as fallback — never the textarea. Verify the focus
+                          // actually moved.
+                          const focusTarget =
+                            signView.kind === "failed"
+                              ? (block.querySelector<HTMLElement>(
+                                  '[data-testid="act-retry"], [data-testid="act-check-again"]',
+                                ) ?? block)
+                              : block;
+                          const root = focusTarget.getRootNode();
+                          focusTarget.focus({ preventScroll: true });
+                          const active =
+                            root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+                          if (active !== focusTarget) {
+                            scroller.focus({ preventScroll: true });
+                          }
+                          // Re-measure once the scroll settles so the sign
+                          // clears when its target is revealed and never stays
+                          // stuck visible.
+                          window.setTimeout(() => measureSignRef.current(), 60);
+                        }, settleMs);
+                        return;
+                      }
+                      // Turn target: the unread arrived Turn, else the latest. Instant
+                      // placement, matching jumpToTurnOnScreen: a smooth glide
+                      // raced by the immediate focus({ preventScroll: true })
+                      // can be cancelled mid-flight and leave the first line
+                      // off the top, so the sign tap places the first line
+                      // instantly and then focuses.
+                      const targetId = unreadArrivedTurnIdRef.current ?? latestReaderTurn?.id ?? null;
+                      if (targetId) {
+                        const article = scroller.querySelector<HTMLElement>(
+                          `[data-turn-id="${CSS.escape(targetId)}"]`,
+                        );
+                        if (article) {
+                          const sr = scroller.getBoundingClientRect();
+                          const r = article.getBoundingClientRect();
+                          scrollIntentRef.current = noteProgrammaticScroll(
+                            scrollIntentRef.current,
+                            performance.now(),
+                          );
+                          scroller.scrollTo({
+                            top: Math.max(0, scroller.scrollTop + (r.top - sr.top) - 24),
+                            behavior: "auto",
+                          });
+                          setActiveTurnId(targetId);
+                          article.focus({ preventScroll: true });
+                          window.setTimeout(() => measureSignRef.current(), 60);
+                        }
+                      }
+                    }}
+                  >
+                    {signView.label}
+                  </button>
+                ) : null}
               </main>
             </div>
 
             <div
-              className={`dock${!isLiveView ? " is-page" : ""}${dockChapterClosed ? " chapter-closed" : ""}${pendingCheck && isLiveView && liveActionReady ? " is-check-pending" : ""}${isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !phoneDockOpen ? " tucked" : ""}`}
+              className={`dock${!isLiveView ? " is-page" : ""}${dockChapterClosed ? " chapter-closed" : ""}${pendingCheck && isLiveView && liveActionReady ? " is-check-pending" : ""}${isPhoneLayout && isLiveView && liveActionReady && !pendingCheck && !dockChapterClosed ? " phone-bar" : ""}`}
               ref={dockRef}
               role="region"
               aria-label="Write your turn"
@@ -4029,24 +5105,44 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 // Focusing a dock hint's Got it button never expands the phone dock
                 // or moves the target mid-tap. Only the write strip opens the dock.
                 if (target.closest(".hint-slot")) return;
-                if (target.closest(".composer-region")) setPhoneDockOpen(true);
+                // Focusing inside the composer region (other than the textarea,
+                // which has its own pin) opens the bar.
+                if (target.closest(".composer-region") && !(target instanceof HTMLTextAreaElement)) {
+                  pinPhoneBarOpen();
+                }
               }}
             >
               <div className="dock-inner">
+                {/* Phone: hint slot sits outside the traded height, directly
+                    above the strip. Desktop keeps it inside composer-region. */}
+                {isPhoneLayout && isLiveView && dockHintView ? (
+                  <div className="hint-slot" data-testid="hint-slot">
+                    <HintCard view={dockHintView} onGotIt={() => dismissHint(dockHintView.id)} />
+                  </div>
+                ) : null}
                 {isPhoneLayout && liveActionReady && isLiveView && currentPage !== null ? (
-                  <div className="dock-strip">
+                  <div className="dock-strip" ref={dockStripRef}>
                     <button
                       type="button"
                       className={`strip-write${hintTargets.has("dock-strip") ? " hint-point" : ""}`}
                       data-testid="dock-strip-write"
-                      disabled={!liveActionReady}
+                      disabled={!liveActionReady || (actJobActive && pendingCheck === null)}
                       ref={stripWriteRef}
                       onClick={() => {
-                        setPhoneDockOpen(true);
+                        // Tapping the strip opens the bar to p=1 with Ideas shown
+                        // (unless hidden in Look or closed by the player since the
+                        // bar last fully lowered). Focus goes to the Ideas toggle
+                        // (Here & Now when Ideas are hidden), never to the
+                        // textarea, so no keyboard opens.
+                        pinPhoneBarOpen();
+                        if (showIdeas && !ideasClosedByPlayerRef.current) {
+                          setIdeasOpen(true);
+                          // The post-commit re-measure effect re-measures once
+                          // the expanded Ideas panel has rendered.
+                        }
                         requestAnimationFrame(() => {
-                          if (textareaRef.current && !textareaRef.current.disabled) {
-                            textareaRef.current.focus({ preventScroll: true });
-                          }
+                          const focusTarget = showIdeas ? ideasToggleRef.current : hereBarRef.current;
+                          focusTarget?.focus({ preventScroll: true });
                         });
                       }}
                     >
@@ -4056,18 +5152,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           : campaignTitle}
                       </span>
                       <span className="strip-cta" data-testid="strip-cta">
-                        {composer.text.trim() ? "Continue" : "Write"}
+                        {actJobActive && pendingCheck === null
+                          ? "Write"
+                          : composer.text.trim()
+                            ? "Continue"
+                            : "Write"}
                       </span>
                     </button>
                   </div>
                 ) : null}
                 <section
                   className="composer-region"
+                  ref={composerRegionRef}
                   aria-label="Your action"
                   data-testid="composer"
                   data-reader-ready={liveActionReady ? "true" : "false"}
                 >
-                  {dockHintView ? (
+                  {!isPhoneLayout && dockHintView ? (
                     <div className="hint-slot" data-testid="hint-slot">
                       <HintCard view={dockHintView} onGotIt={() => dismissHint(dockHintView.id)} />
                     </div>
@@ -4210,6 +5311,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             <details className="ideas-box" data-testid="ideas" open={ideasOpen}>
                               <summary
                                 data-testid="ideas-toggle"
+                                ref={ideasToggleRef}
                                 className={`ideas-summary${hintTargets.has("ideas-toggle") ? " hint-point" : ""}`}
                                 aria-controls="tavola-ideas-panel"
                                 title="Ideas from the GM fill the box; nothing is sent"
@@ -4222,7 +5324,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                               </summary>
                             </details>
                           ) : null}
-                          <div className="intent-switch" role="group" aria-label="Kind of move">
+                          <div
+                            className="intent-switch"
+                            role="group"
+                            aria-label="Kind of move"
+                            ref={intentGroupRef}
+                            tabIndex={-1}
+                          >
                             <label className={`intent-option${composer.kind === "say" ? " is-active" : ""}`}>
                               <input
                                 type="radio"
@@ -4256,7 +5364,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                               aria-label="Collapse writing bar"
                               title="Collapse writing bar"
                               onClick={() => {
-                                setPhoneDockOpen(false);
+                                // Hide lowers the bar and keeps it down until the
+                                // player leaves the end and returns.
+                                phoneBarStateRef.current = phoneBarReduce({
+                                  state: phoneBarStateRef.current,
+                                  event: { kind: "hide" },
+                                });
+                                layoutPhoneBar(true);
                                 requestAnimationFrame(() => {
                                   stripWriteRef.current?.focus({ preventScroll: true });
                                 });
@@ -4299,6 +5413,25 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                       onClick={() => {
                                         retireHint("ideas");
                                         onFillChoice(suggestion);
+                                        // Announce the filled text so a screen
+                                        // reader player hears what the box now
+                                        // says; nothing is sent. Separate the
+                                        // filled text from the trailing
+                                        // sentence so an Idea without terminal
+                                        // punctuation never reads as a run-on.
+                                        const filledText = suggestion.text.trim();
+                                        const endsWithTerminal = /[.!?…]["'\u201D\u2019)]?\s*$/u.test(
+                                          filledText,
+                                        );
+                                        onAnnounce(
+                                          `The box now says: ${filledText}${endsWithTerminal ? "" : "."} Nothing is sent.`,
+                                        );
+                                        // Keep the bar open so the filled box
+                                        // shows; no textarea focus, so no
+                                        // keyboard opens.
+                                        if (isPhoneLayout) {
+                                          pinPhoneBarOpen();
+                                        }
                                       }}
                                     >
                                       <span className="idea-kind">{choiceKindLabel(suggestion.kind)}</span>
@@ -4381,6 +5514,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 ? `What does ${playerName.trim() || "your character"} say?`
                                 : `What does ${playerName.trim() || "your character"} do?`
                             }
+                            onFocus={() => {
+                              // On phones only, Ideas collapse when the box
+                              // gains focus, so the keyboard and Ideas do not
+                              // fill the screen together. The Ideas control
+                              // reopens them. Desktop behavior is unchanged.
+                              if (isPhoneLayout) setIdeasOpen(false);
+                              handleComposerFocus();
+                            }}
+                            onBlur={handleComposerBlur}
                             onChange={(event) => {
                               const text = event.target.value.slice(0, PROBE_LIMITS.actionTextMax);
                               onComposerChange((prev) => ({ ...prev, text }));
@@ -4488,25 +5630,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                       }
                     >
                       Notes
-                    </button>
-                  ) : null}
-                  {isLiveView ? (
-                    <button
-                      type="button"
-                      className={`rail-link${hintTargets.has("latest-turn") ? " hint-point" : ""}`}
-                      data-testid="latest-turn-button"
-                      onClick={() => {
-                        retireHint("reading");
-                        const scroller = scrollRef.current;
-                        if (!scroller) return;
-                        scroller.scrollTo({
-                          top: scroller.scrollHeight,
-                          behavior: reducedMotion ? "auto" : "smooth",
-                        });
-                        window.setTimeout(() => measureReadMarks(), reducedMotion ? 30 : 220);
-                      }}
-                    >
-                      {latestTurnJumpLabel(latestTurnRead)}
                     </button>
                   ) : null}
                 </div>

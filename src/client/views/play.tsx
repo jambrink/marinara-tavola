@@ -286,6 +286,20 @@ export function PlayView({
   const [pollError, setPollError] = useState<MappedError | null>(null);
   const [outcome, setOutcome] = useState<PlayOutcome | null>(null);
   const [actOutcome, setActOutcome] = useState<ActOutcome | null>(null);
+  // Increments on each new act failure so the reader can bring the failure
+  // block into view under the same rule as the waiting block. The epoch bumps
+  // only on a null → non-null transition, so call sites must clear
+  // (setActOutcome(null)) before setting a new failure; two failures set
+  // back-to-back without an intervening clear do not re-fire the reader's
+  // reveal effect.
+  const [actOutcomeEpoch, setActOutcomeEpoch] = useState(0);
+  const prevActOutcomeRef = useRef<ActOutcome | null>(null);
+  useEffect(() => {
+    if (prevActOutcomeRef.current === null && actOutcome !== null) {
+      setActOutcomeEpoch((value) => value + 1);
+    }
+    prevActOutcomeRef.current = actOutcome;
+  }, [actOutcome]);
   const [regenerateOutcome, setRegenerateOutcome] = useState<RegenerateOutcome | null>(null);
   const [regeneratePending, setRegeneratePending] = useState(false);
   const regeneratePendingLock = useRef({ pending: false });
@@ -2030,8 +2044,8 @@ export function PlayView({
       kind: filled.kind,
       text: filled.text.slice(0, PROBE_LIMITS.actionTextMax),
     });
-    const label = filled.kind === "say" ? "Say" : "Do";
-    onAnnounce(`Idea text filled the ${label} action.`);
+    // The filled text is announced once by the Ideas button that called this,
+    // so no second announcement here.
   };
 
   const elapsedMs = job ? elapsedMsForJob(job, nowMs, jobSyncedAt) : 0;
@@ -2553,6 +2567,7 @@ export function PlayView({
               }}
               onFillChoice={fillChoice}
               actOutcomeElement={renderActOutcome()}
+              actOutcomeEpoch={actOutcomeEpoch}
               regenerateProgressElement={regenerateProgressElement}
               playChecking={checking}
               onRefreshCampaignDetail={refreshDetail}

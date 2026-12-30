@@ -176,6 +176,100 @@ export async function runReaderReturnStep(ctx) {
       scroller.dispatchEvent(new Event("scroll"));
     }, mode);
 
+  // Real user wheel input at the story scroller center (the proven pattern:
+  // move the mouse over the scroller, then wheel). Deliberate scrolls only.
+  const wheelStory = async (dy, steps = 1) => {
+    const box = await element.evaluate((host) => {
+      const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+      if (!sc) return null;
+      const r = sc.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (!box) throw new Error("story scroller not found for wheel input");
+    await page.mouse.move(box.x, box.y);
+    for (let step = 0; step < steps; step += 1) {
+      await page.mouse.wheel(0, dy);
+      await delay(80);
+    }
+  };
+
+  const readStoryScrollTop = () =>
+    element.evaluate((host) => {
+      const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+      return sc ? sc.scrollTop : -1;
+    });
+
+  // Composer access on the gradual phone bar. At p > 0.8 the strip is inert
+  // and the composer is fully visible, so typing uses the composer directly;
+  // below that the strip is still active, so tap it to pin the bar open.
+  // Retries because follow-mode p can rise between the read and the tap (a
+  // hint claim grows the dock and pins the bar), which made a single
+  // read-then-click race hit the now-inert strip. No-op off the phone layout
+  // (no .dock-strip there).
+  const ensurePhoneComposerUsable = async (el) => {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const state = await el.evaluate((host) => {
+        const root = host.shadowRoot;
+        const dock = root?.querySelector(".play-ui .dock");
+        const strip = root?.querySelector(".dock-strip");
+        const composer = root?.querySelector(".composer-region");
+        if (!dock || !strip || !composer) return null;
+        return {
+          p: parseFloat(dock.getAttribute("data-p") ?? "1"),
+          stripInert: strip.inert === true,
+          composerInert: composer.inert === true,
+        };
+      });
+      if (!state) return;
+      if (!state.composerInert && state.p > 0.8) return; // composer fully open
+      if (!state.stripInert) {
+        const clicked = await el
+          .locator('[data-testid="dock-strip-write"]')
+          .click({ timeout: 2000 })
+          .then(() => true)
+          .catch(() => false);
+        if (clicked) {
+          await delay(300); // let the 240 ms open transition settle, then re-check
+          continue;
+        }
+      }
+      await delay(200);
+    }
+    throw new Error("phone composer could not be made usable");
+  };
+
+  // Here & Now sits at the top of the composer region, which stays usable
+  // while the composer is merely non-inert (p >= 0.2). Only pin the bar open
+  // when the composer is fully inert. Returns whether it pinned the bar so the
+  // caller can deliberately lower it again.
+  const ensureHereNowBarReachable = async (el) => {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const state = await el.evaluate((host) => {
+        const root = host.shadowRoot;
+        const dock = root?.querySelector(".play-ui .dock");
+        const strip = root?.querySelector(".dock-strip");
+        const composer = root?.querySelector(".composer-region");
+        if (!dock || !strip || !composer) return null;
+        return { stripInert: strip.inert === true, composerInert: composer.inert === true };
+      });
+      if (!state) return false; // no gradual bar on this layout
+      if (!state.composerInert) return false; // top of the composer is usable
+      if (!state.stripInert) {
+        const clicked = await el
+          .locator('[data-testid="dock-strip-write"]')
+          .click({ timeout: 2000 })
+          .then(() => true)
+          .catch(() => false);
+        if (clicked) {
+          await delay(300);
+          return true;
+        }
+      }
+      await delay(200);
+    }
+    throw new Error("Here & Now bar could not be made reachable");
+  };
+
   const readMarkFromStorage = async (lineIdValue) => {
     const state = await localJson(`tavola:read:v1:${campaignId}`);
     return state?.lines?.[lineIdValue] ?? null;
@@ -199,13 +293,10 @@ export async function runReaderReturnStep(ctx) {
       assert.equal(dockAllText.includes(bad), false, `${label}: full dock text hides ${bad}`);
       assert.equal(railDueText.includes(bad), false, `${label}: rail Due line hides ${bad}`);
     }
+    let pinnedPhoneBar = false;
     for (const triggerTestId of ["masthead-here-button", "here-now-bar"]) {
       if (triggerTestId === "here-now-bar") {
-        const dockClass = (await element.locator(".play-ui .dock").getAttribute("class")) ?? "";
-        if (dockClass.includes("tucked")) {
-          await element.locator('[data-testid="dock-strip-write"]').click();
-          await delay(150);
-        }
+        if (await ensureHereNowBarReachable(element)) pinnedPhoneBar = true;
       }
       await element.locator(`[data-testid="${triggerTestId}"]`).click();
       await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -233,6 +324,21 @@ export async function runReaderReturnStep(ctx) {
       }
       await page.keyboard.press("Escape");
       await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+    }
+    // Deliberately lower a bar this helper pinned open, so later geometry
+    // assertions run against the compact bar rather than a pinned-open one.
+    if (pinnedPhoneBar) {
+      const collapse = element.locator('[data-testid="dock-collapse"]');
+      if ((await collapse.count()) > 0) {
+        const barP = await element.evaluate((host) => {
+          const dock = host.shadowRoot?.querySelector(".play-ui .dock");
+          return dock ? parseFloat(dock.getAttribute("data-p") ?? "0") : 0;
+        });
+        if (barP > 0.05) {
+          await collapse.click();
+          await delay(300);
+        }
+      }
     }
   };
 
@@ -640,6 +746,23 @@ export async function runReaderReturnStep(ctx) {
       "read mark persisted at anchor Turn before leaving",
     );
 
+    // This remount auto-opens Welcome back because the API-created anchor Turn
+    // is the unread latest Turn over a read anchor. Close it so the writing
+    // sign below is not suppressed by the open card; the dismissal is wiped
+    // later by the corrupt-visit-storage recovery, so the unread-return card
+    // still opens on the next remount.
+    {
+      const anchorCard = element.locator('[data-testid="welcome-back-card"]');
+      await anchorCard.waitFor({ state: "visible", timeout: 15_000 });
+      assert.equal(
+        await anchorCard.getAttribute("data-unread"),
+        "true",
+        "anchor remount auto-opens Welcome back over the unread anchor Turn",
+      );
+      await element.locator('[data-testid="welcome-back-close"]').click();
+      await anchorCard.waitFor({ state: "detached", timeout: 5_000 });
+    }
+
     const UNREAD_PERSON = "Corwin Larkspur";
     const UNREAD_LOCATION = "Thornwick Glasshouse";
     const UNREAD_RECAP_PHRASE = "Coral Lantern flown with Corwin Larkspur";
@@ -688,6 +811,116 @@ export async function runReaderReturnStep(ctx) {
       15_000,
       "Narrator reply held while player leaves during writing",
     );
+
+    // Writing sign timer (item 5, one timer home). Real wheel input moves the
+    // waiting block out of view; the sign then carries the advancing m:ss
+    // timer while the block shows none. Wheeling back until the block is
+    // visible returns the timer home to the block and the sign stops
+    // carrying it. The strip never carries a timer. The check does not
+    // depend on send-follow revealing the block first.
+    {
+      const sign = element.locator('[data-testid="story-sign"]');
+      const waitingBlockVisible = () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          const block = root?.querySelector('[data-testid="act-running"]');
+          if (!sc || !block) return null;
+          const sr = sc.getBoundingClientRect();
+          const br = block.getBoundingClientRect();
+          return br.height > 0 && br.top < sr.bottom - 20 && br.bottom > sr.top + 20;
+        });
+      const signDiagnostics = () =>
+        element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          const block = root?.querySelector('[data-testid="act-running"]');
+          const signEl = root?.querySelector('[data-testid="story-sign"]');
+          const dock = root?.querySelector(".play-ui .dock");
+          if (!sc) return { missing: "scroller" };
+          const sr = sc.getBoundingClientRect();
+          const br = block ? block.getBoundingClientRect() : null;
+          return {
+            scrollTop: Math.round(sc.scrollTop),
+            distFromBottom: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight),
+            scrollerHeight: Math.round(sr.height),
+            blockPresent: Boolean(block),
+            blockTop: br ? Math.round(br.top - sr.top) : null,
+            blockHeight: br ? Math.round(br.height) : null,
+            signPresent: Boolean(signEl),
+            signKind: signEl ? signEl.getAttribute("data-sign-kind") : null,
+            signLabel: signEl ? (signEl.textContent ?? "") : null,
+            dockP: dock ? dock.getAttribute("data-p") : null,
+          };
+        });
+      const scrollTopBefore = await readStoryScrollTop();
+      await wheelStory(-360, 5);
+      const scrollTopAfter = await readStoryScrollTop();
+      assert.ok(
+        scrollTopAfter < scrollTopBefore - 200,
+        `real wheel input moved the story scroller up (${scrollTopBefore} -> ${scrollTopAfter})`,
+      );
+      let writingSignSeen = false;
+      const writingDeadline = Date.now() + 10_000;
+      while (Date.now() < writingDeadline) {
+        if ((await sign.count()) > 0) {
+          const label = (await sign.textContent()) ?? "";
+          if (/Writing the story · \d+:\d{2} ↓/u.test(label)) {
+            writingSignSeen = true;
+            break;
+          }
+        }
+        await delay(200);
+      }
+      assert.ok(
+        writingSignSeen,
+        `writing sign carries the m:ss timer once the waiting block is out of view: ${JSON.stringify(await signDiagnostics())}`,
+      );
+      assert.equal(
+        await sign.getAttribute("data-sign-kind"),
+        "writing",
+        "out-of-view waiting block raises the writing sign kind",
+      );
+      const firstTimerLabel = (await sign.textContent()) ?? "";
+      await delay(2300);
+      const secondTimerLabel = (await sign.textContent()) ?? "";
+      assert.notEqual(
+        firstTimerLabel,
+        secondTimerLabel,
+        `writing sign timer advances while stationary: ${firstTimerLabel} -> ${secondTimerLabel}`,
+      );
+      assert.equal(
+        await waitingBlockVisible(),
+        false,
+        "one timer home: the waiting block is out of view while the sign carries the timer",
+      );
+      const stripCta = element.locator('[data-testid="strip-cta"]');
+      if ((await stripCta.count()) > 0) {
+        const stripText = (await stripCta.first().textContent()) ?? "";
+        assert.equal(/\d+:\d{2}/u.test(stripText), false, "the strip never carries the writing timer");
+      }
+      // One timer home, other direction: wheel back down until the waiting
+      // block is visible again; the sign must stop carrying the timer.
+      let blockVisibleAgain = false;
+      for (let downStep = 0; downStep < 14 && !blockVisibleAgain; downStep += 1) {
+        await wheelStory(360, 1);
+        blockVisibleAgain = (await waitingBlockVisible()) === true;
+      }
+      assert.ok(
+        blockVisibleAgain,
+        `wheeling back down reveals the waiting block: ${JSON.stringify(await signDiagnostics())}`,
+      );
+      await waitForCondition(
+        async () => {
+          const current = element.locator('[data-testid="story-sign"]');
+          if ((await current.count()) === 0) return true;
+          return (await current.getAttribute("data-sign-kind")) !== "writing";
+        },
+        10_000,
+        "one timer home: the sign stops carrying the timer once the block is visible",
+      );
+    }
+
     await browserProof.backToCampaigns(page);
     assert.equal(await element.locator('[data-testid="campaign-list"]').isVisible(), true);
 
@@ -732,9 +965,13 @@ export async function runReaderReturnStep(ctx) {
     for (const forbidden of [UNREAD_PERSON, UNREAD_LOCATION, UNREAD_RECAP_PHRASE, UNREAD_FACT_PHRASE]) {
       assert.equal(((await card.textContent()) ?? "").includes(forbidden), false, `no leak of ${forbidden}`);
     }
-    assert.match(
-      (await element.locator('[data-testid="latest-turn-button"]').textContent()) ?? "",
-      /New turn \u2193/u,
+    // The sign hides under Welcome back: it must be absent while the card is
+    // open, then appear as "New turn ↓" after the card closes and the reader
+    // moves to an older reading position.
+    assert.equal(
+      await element.locator('[data-testid="story-sign"]').count(),
+      0,
+      "story sign is absent while Welcome back is open",
     );
     assert.equal(
       await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid")),
@@ -870,6 +1107,88 @@ export async function runReaderReturnStep(ctx) {
     await page.keyboard.press("Escape");
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
+    // Unread-return sign acceptance after the Welcome back sequence, on a
+    // fresh remount (this reload remounted Play, so the in-memory arrival
+    // marker is gone): the unread latest Turn still offers New turn once the
+    // reader moves to an older position with real wheel input. A visible
+    // target needs no sign, so first confirm no sign while the framed first
+    // line is on screen, then scroll up, assert the amber New turn sign,
+    // activate it, and verify the new Turn's first line is the destination
+    // and the sign disappears.
+    {
+      const sign = element.locator('[data-testid="story-sign"]');
+      const framedFirstLineVisible = await element.evaluate((host, turnIdValue) => {
+        const root = host.shadowRoot;
+        const sc = root?.querySelector('[data-testid="story-scroll"]');
+        const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+        if (!sc || !art) return null;
+        const sr = sc.getBoundingClientRect();
+        const ar = art.getBoundingClientRect();
+        return ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40;
+      }, unreadTurnId);
+      if (framedFirstLineVisible === true) {
+        assert.equal(await sign.count(), 0, "no New turn sign while the unread target first line is visible");
+      }
+      const storyScrollerTopBefore = await readStoryScrollTop();
+      await wheelStory(-360, 6);
+      assert.ok(
+        (await readStoryScrollTop()) < storyScrollerTopBefore - 200,
+        "real wheel input moved the story scroller to an older reading position",
+      );
+      await waitForCondition(
+        async () => {
+          if ((await sign.count()) === 0) return false;
+          return ((await sign.textContent()) ?? "").includes("New turn");
+        },
+        10_000,
+        "rereading an older position after remount shows the New turn sign",
+      );
+      assert.equal(
+        await sign.getAttribute("data-sign-kind"),
+        "new-turn",
+        "unread return sign is the new-turn kind",
+      );
+      const signClass = (await sign.getAttribute("class")) ?? "";
+      assert.ok(signClass.includes("is-amber"), `New turn sign is amber: ${signClass}`);
+      await capture("cp5-return-unread-sign-new-turn-1440.png", ['[data-testid="story-sign"]']);
+      await sign.click();
+      await waitForCondition(
+        async () => (await element.locator('[data-testid="story-sign"]').count()) === 0,
+        10_000,
+        "New turn sign clears once the arrived Turn first line is the destination",
+      );
+      // The destination rule is the product's own: the arrived Turn's first
+      // line is inside the scroller viewport above the bottom fade (the same
+      // rule that clears the sign). A short head article clamps at the page
+      // end, so the first line can rest mid-viewport; that is still the
+      // destination.
+      const firstLineVisibleNow = () =>
+        element.evaluate((host, turnIdValue) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+          if (!sc || !art) return null;
+          const sr = sc.getBoundingClientRect();
+          const ar = art.getBoundingClientRect();
+          return {
+            visible: ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40,
+            delta: Math.round(ar.top - sr.top),
+            scrollerHeight: Math.round(sr.height),
+            artHeight: Math.round(ar.height),
+          };
+        }, unreadTurnId);
+      await waitForCondition(
+        async () => (await firstLineVisibleNow())?.visible === true,
+        10_000,
+        `New turn activation brings the arrived Turn first line into view: ${JSON.stringify(await firstLineVisibleNow())}`,
+      );
+      const destinationGeometry = await firstLineVisibleNow();
+      assert.ok(
+        destinationGeometry?.visible === true,
+        `New turn destination shows the arrived first line: ${JSON.stringify(destinationGeometry)}`,
+      );
+    }
+
     // Corrupt localStorage keys reload safely.
     await page.evaluate((cid) => {
       localStorage.setItem(`tavola:read:v1:${cid}`, "{corrupt-read");
@@ -973,6 +1292,145 @@ export async function runReaderReturnStep(ctx) {
       "Continue draft focuses composer",
     );
 
+    // Touch Continue draft (item 4 focus site): in a real hasTouch phone
+    // context, the browser-restart draft fixture opens the bar to p = 1 and
+    // focuses the Say/Do group — never the textarea — with the draft kept.
+    // Desktop keeps the textarea focus asserted above.
+    {
+      const touchContext = await ctx.browser.newContext({
+        viewport: { width: 390, height: 700 },
+        hasTouch: true,
+        serviceWorkers: "block",
+      });
+      try {
+        const touchPage = await touchContext.newPage();
+        const touchElement = touchPage.locator("marinara-capability-tavola").first();
+        const touchDraftText = "Touch draft kept through Continue draft";
+        // The Engine mobile shell opens its chat sidebar as an overlay that
+        // covers the home tabs, and pointer clicks are hit-tested against it.
+        // Open Tavola by keyboard activation (focus + Enter), which is not
+        // pointer hit-tested, then close the overlay over the Tavola view.
+        const openTavolaByKeyboard = async () => {
+          const tab = touchPage.locator('button[data-home-package-id="tavola"]').first();
+          await tab.waitFor({ state: "attached", timeout: 60_000 });
+          await browserProof.dismissAppBanners(touchPage);
+          await browserProof.dismissSeasonalGreeting(touchPage);
+          if ((await touchElement.count()) === 0) {
+            await tab.focus();
+            await touchPage.keyboard.press("Enter");
+          }
+          await touchElement.waitFor({ state: "attached", timeout: 30_000 });
+          await touchElement.getByRole("heading", { name: "Tavola", level: 1 }).waitFor({ timeout: 30_000 });
+        };
+        await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+        await browserProof.dismissOnboarding(touchPage);
+        await delay(800);
+        await closeReleaseAnnouncement(touchPage);
+        await openTavolaByKeyboard();
+        await browserProof.waitForTavolaScreen(touchPage);
+        await browserProof.closeMobileSidebar(touchPage);
+        await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+        await browserProof.closeMobileSidebar(touchPage);
+        await waitForCondition(
+          async () =>
+            (await touchElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+          20_000,
+          "touch context Play reader ready",
+        );
+        // Create a read anchor at the current head, then a draft at the head
+        // slot, mirroring the desktop browser-restart draft fixture.
+        await touchElement.evaluate((host) => {
+          const scroller = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+          if (!scroller) throw new Error("touch story scroller missing");
+          scroller.scrollTop = scroller.scrollHeight;
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+        const touchLineId = (await readCampaignDetail(ctx, campaignId)).progress?.activeLineId;
+        assert.ok(touchLineId, "touch context active line id");
+        const touchHeadId = (await readCampaignDetail(ctx, campaignId)).progress?.headTurnId;
+        await waitForCondition(
+          async () => {
+            const state = await touchPage.evaluate((storageKey) => {
+              const raw = window.localStorage.getItem(storageKey);
+              return raw ? JSON.parse(raw) : null;
+            }, `tavola:read:v1:${campaignId}`);
+            return state?.lines?.[touchLineId]?.turnId === touchHeadId;
+          },
+          10_000,
+          "touch context read anchor mark persisted at head",
+        );
+        await ensurePhoneComposerUsable(touchElement);
+        await touchElement.locator('[data-testid="composer-text"]').fill(touchDraftText);
+        await waitForCondition(
+          async () =>
+            (await touchElement.locator('[data-testid="composer-text"]').inputValue()) === touchDraftText,
+          5_000,
+          "touch draft text in composer before restart",
+        );
+        // Browser restart: clear sessionStorage on pagehide (localStorage kept).
+        await touchPage.evaluate(() => {
+          window.addEventListener("pagehide", () => sessionStorage.clear());
+        });
+        await touchPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+        await openTavolaByKeyboard();
+        await browserProof.waitForTavolaScreen(touchPage);
+        await browserProof.closeMobileSidebar(touchPage);
+        await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+        await browserProof.closeMobileSidebar(touchPage);
+        const touchCard = touchElement.locator('[data-testid="welcome-back-card"]');
+        await touchCard.waitFor({ state: "visible", timeout: 15_000 });
+        await touchElement.locator('[data-testid="welcome-back-draft"]').waitFor({ state: "visible" });
+        assert.ok(
+          ((await touchElement.locator('[data-testid="welcome-back-draft"]').textContent()) ?? "").includes(
+            touchDraftText,
+          ),
+          "touch restart card shows the preserved draft",
+        );
+        assert.equal(
+          ((await touchCard.textContent()) ?? "").includes("New turn"),
+          false,
+          "touch restart card shows no New turn block for a read latest Turn",
+        );
+        await touchElement.locator('[data-testid="welcome-back-continue-draft"]').click();
+        await touchCard.waitFor({ state: "detached", timeout: 5_000 });
+        await waitForCondition(
+          async () =>
+            (await touchElement.evaluate((host) => {
+              const dock = host.shadowRoot?.querySelector(".play-ui .dock");
+              return dock ? parseFloat(dock.getAttribute("data-p") ?? "0") : 0;
+            })) >= 0.99,
+          5_000,
+          "touch Continue draft opens the bar to p = 1",
+        );
+        await waitForCondition(
+          async () =>
+            await touchElement.evaluate((host) => {
+              const active = host.shadowRoot?.activeElement;
+              return Boolean(active && active.classList && active.classList.contains("intent-switch"));
+            }),
+          5_000,
+          "touch Continue draft focuses the Say/Do group",
+        );
+        assert.notEqual(
+          await touchElement.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid")),
+          "composer-text",
+          "touch Continue draft never focuses the textarea",
+        );
+        assert.equal(
+          await touchElement.locator('[data-testid="composer-text"]').inputValue(),
+          touchDraftText,
+          "touch Continue draft preserves the draft text",
+        );
+        await touchPage.screenshot({
+          path: path.join(ctx.evidenceDir, "cp5-touch-continue-draft-390x700.png"),
+          fullPage: false,
+        });
+        screenshots.push("cp5-touch-continue-draft-390x700.png");
+      } finally {
+        await touchContext.close().catch(() => undefined);
+      }
+    }
+
     // Create second named line sharing this head Turn via Here & Now branch form.
     await element.locator('[data-testid="here-now-bar"]').click();
     await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -995,15 +1453,58 @@ export async function runReaderReturnStep(ctx) {
       "new line at same head starts with its own empty draft",
     );
 
-    // Fresh line branched at an already-read head: before any scroll, Story so
-    // far shows that read recap unlocked and the jump label is Latest turn.
+    // Fresh line branched at an already-read head: a visible read target needs
+    // no sign, so move to an older reading position with real wheel input
+    // first. The sign then offers Latest turn; activating it returns to the
+    // latest Turn's first line and clears the sign.
+    const branchScrollTopBefore = await readStoryScrollTop();
+    await wheelStory(-360, 6);
+    assert.ok(
+      (await readStoryScrollTop()) < branchScrollTopBefore - 200,
+      "real wheel input moved the branched-line reader to an older position",
+    );
     await waitForCondition(
-      async () =>
-        ((await element.locator('[data-testid="latest-turn-button"]').textContent()) ?? "").includes(
-          "Latest turn",
-        ),
+      async () => {
+        const sign = element.locator('[data-testid="story-sign"]');
+        if ((await sign.count()) === 0) return false;
+        return ((await sign.textContent()) ?? "").includes("Latest turn");
+      },
       10_000,
-      "fresh line at read branch head shows Latest turn label before scroll",
+      "rereading an older position on a fresh branched line shows Latest turn",
+    );
+    assert.equal(
+      await element.locator('[data-testid="story-sign"]').getAttribute("data-sign-kind"),
+      "latest",
+      "branched-line reread sign is the Latest turn kind",
+    );
+    await element.locator('[data-testid="story-sign"]').click();
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="story-sign"]').count()) === 0,
+      10_000,
+      "Latest turn sign clears once the latest first line is the destination",
+    );
+    // Destination rule is the product's own: the latest Turn's first line is
+    // inside the scroller viewport above the bottom fade (the rule that
+    // clears the sign). A short head article clamps at the page end.
+    const latestFirstLineVisible = () =>
+      element.evaluate((host, turnIdValue) => {
+        const root = host.shadowRoot;
+        const sc = root?.querySelector('[data-testid="story-scroll"]');
+        const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+        if (!sc || !art) return null;
+        const sr = sc.getBoundingClientRect();
+        const ar = art.getBoundingClientRect();
+        return {
+          visible: ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40,
+          delta: Math.round(ar.top - sr.top),
+          scrollerHeight: Math.round(sr.height),
+          artHeight: Math.round(ar.height),
+        };
+      }, headBeforeRestart);
+    await waitForCondition(
+      async () => (await latestFirstLineVisible())?.visible === true,
+      10_000,
+      `Latest turn activation brings the latest first line into view: ${JSON.stringify(await latestFirstLineVisible())}`,
     );
     await element.locator('[data-testid="story-so-far-button"]').click();
     await element
@@ -1591,16 +2092,7 @@ export async function runReaderReturnStep(ctx) {
       facts: [{ op: "add", text: "Juniper Vale carries a marmalade compass.", kind: "clue" }],
     });
     provider.holdNarratorCalls();
-    const dockClassNow = (await element.locator(".play-ui .dock").getAttribute("class")) ?? "";
-    if (dockClassNow.includes("tucked")) {
-      await element.locator('[data-testid="dock-strip-write"]').click();
-      await waitForCondition(
-        async () =>
-          !((await element.locator(".play-ui .dock").getAttribute("class")) ?? "").includes("tucked"),
-        5_000,
-        "phone dock expanded before typing",
-      );
-    }
+    await ensurePhoneComposerUsable(element);
     await element.locator('[data-testid="composer-text"]').fill("Walk down to the lantern jetty.");
     await waitForCondition(
       async () =>
@@ -1651,6 +2143,10 @@ export async function runReaderReturnStep(ctx) {
     await ensurePlayForCampaign();
     await card.waitFor({ state: "visible", timeout: 15_000 });
     assert.equal(await card.getAttribute("data-unread"), "true");
+    const naturalDockPAtCardOpen = await element.evaluate((host) => {
+      const dock = host.shadowRoot?.querySelector(".play-ui .dock");
+      return dock ? parseFloat(dock.getAttribute("data-p") ?? "1") : 1;
+    });
     const phoneCardBox = await card.boundingBox();
     assert.ok(phoneCardBox && phoneCardBox.x >= 0 && phoneCardBox.x + phoneCardBox.width <= 390.5);
     const phoneCardText = (await card.textContent()) ?? "";
@@ -1708,6 +2204,7 @@ export async function runReaderReturnStep(ctx) {
       const hitInCard = Boolean(hit && (hit === readBtn || readBtn.contains(hit)));
       return {
         viewport: { width: window.innerWidth, height: window.innerHeight },
+        dockP: parseFloat(dock.getAttribute("data-p") ?? "1"),
         dockTop: dockRect.top,
         fadeHeight: fadeH,
         fadeTop,
@@ -1725,6 +2222,7 @@ export async function runReaderReturnStep(ctx) {
         hitInReadButton: hitInCard,
       };
     });
+    phoneReturnGeometry.naturalDockPAtCardOpen = naturalDockPAtCardOpen;
     writeFileSync(
       path.join(ctx.evidenceDir, "cp5-phone-welcome-back-geometry.json"),
       JSON.stringify(phoneReturnGeometry, null, 2),
@@ -1796,6 +2294,87 @@ export async function runReaderReturnStep(ctx) {
     }
     await page.keyboard.press("Escape");
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+    // Phone failure sign (item 5): a failed send while rereading mid-story
+    // leaves the failure block inside the collapsed composer, so the sign
+    // offers "The turn was not written ↓". Activating it opens the bar first
+    // and reveals a visible Retry control, focusing it — never the textarea.
+    {
+      const sign = element.locator('[data-testid="story-sign"]');
+      const failScrollTopBefore = await readStoryScrollTop();
+      await wheelStory(-360, 5);
+      assert.ok(
+        (await readStoryScrollTop()) < failScrollTopBefore - 200,
+        "real wheel input moved the phone reader mid-story before the failure send",
+      );
+      await ensurePhoneComposerUsable(element);
+      custom.enabled = true;
+      custom.failNarratorOnce = true;
+      custom.prose = "The jetty lantern gutters and the page stays blank.";
+      custom.records = makeCustomRecords({
+        recap: "The jetty lantern gutters.",
+        location: "Lantern Jetty Phone Pier",
+        present: ["player"],
+      });
+      await element.locator('[data-testid="composer-text"]').fill("Cup the lantern against the wind.");
+      const failSendPromise = page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === "POST" &&
+          /\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(new URL(candidate.url()).pathname),
+        { timeout: 30_000 },
+      );
+      void failSendPromise.catch(() => undefined);
+      await element.locator('[data-testid="composer-send"]').click();
+      const failSendResp = await failSendPromise;
+      assert.equal(failSendResp.status(), 202);
+      await waitForCondition(
+        async () => {
+          if ((await sign.count()) === 0) return false;
+          return ((await sign.textContent()) ?? "").includes("The turn was not written");
+        },
+        30_000,
+        "phone failure sign appears while the failure block sits in the collapsed composer",
+      );
+      assert.equal(
+        await sign.getAttribute("data-sign-kind"),
+        "failed",
+        "phone out-of-view failure raises the failed sign kind",
+      );
+      await capture("cp5-phone-390x700-failure-sign.png", ['[data-testid="story-sign"]']);
+      await sign.click();
+      await element.locator('[data-testid="act-retry"]').waitFor({ state: "visible", timeout: 10_000 });
+      await waitForCondition(
+        async () =>
+          (await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid"))) ===
+          "act-retry",
+        10_000,
+        "failure sign activation focuses the revealed Retry control",
+      );
+      assert.equal(
+        await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid")),
+        "act-retry",
+        "failure sign reveals Retry with focus, never the textarea",
+      );
+      assert.notEqual(
+        await element.evaluate((host) => host.shadowRoot?.activeElement?.getAttribute("data-testid")),
+        "composer-text",
+        "failure sign activation never focuses the textarea",
+      );
+      // The failed sign gives way once the failure block is visible; an unread
+      // latest Turn may then legitimately offer New turn instead.
+      await waitForCondition(
+        async () => {
+          const current = element.locator('[data-testid="story-sign"]');
+          if ((await current.count()) === 0) return true;
+          return (await current.getAttribute("data-sign-kind")) !== "failed";
+        },
+        10_000,
+        "failure sign clears once the failure block is visible",
+      );
+      custom.enabled = false;
+      custom.failNarratorOnce = false;
+    }
+
     await page.setViewportSize({ width: 1440, height: 900 });
 
     assert.deepEqual(pageErrors, [], `no page errors during CP5 browser proof: ${pageErrors.join("; ")}`);

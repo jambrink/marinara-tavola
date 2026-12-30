@@ -1592,8 +1592,12 @@ test("play styles scale font sizes with root rem and never dim turn opacity", ()
     "desktop forced Roll CTA has bounded rem width",
   );
   assert.ok(
-    PLAY_STYLES.includes(".play-ui .dock.tucked form#tavola-action-form"),
-    "phone tucked dock CSS hides form deliberately",
+    PLAY_STYLES.includes(".play-ui .dock.phone-bar .composer-region"),
+    "phone bar CSS trades composer height deliberately",
+  );
+  assert.ok(
+    PLAY_STYLES.includes(".play-ui .dock.phone-bar .dock-strip"),
+    "phone bar CSS shows the Write strip",
   );
 });
 

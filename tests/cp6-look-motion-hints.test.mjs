@@ -4,7 +4,14 @@ import { readFileSync } from "node:fs";
 
 import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { manifestMeta } from "../src/manifest-meta.mjs";
-import { THEME_STORAGE_KEY } from "../src/client/reader/tone.ts";
+import { THEME_STORAGE_KEY, deriveHourTone } from "../src/client/reader/tone.ts";
+import { placeArtForSafeSceneTurn } from "../src/client/art/turn-art-source.ts";
+import {
+  LOOK_TURN_SETTLE_MS,
+  STAGE_READING_LINE_RATIO,
+  lookTurnChangeAppliesInstantly,
+  selectLookTurn,
+} from "../src/client/pure.ts";
 import { readHostUiStore } from "../src/client/props.ts";
 import {
   REDUCED_MOTION_MEDIA_QUERY,
@@ -473,10 +480,10 @@ test("Ideas Look preference has an honest summary visibility effect and click-on
 
   // Summary click toggles panel open state ONLY and never writes ideasHidden.
   const toggleStart = readerSource.indexOf("const handleIdeasToggleClick = () => {");
-  const toggleEnd = readerSource.indexOf("};", toggleStart) + 2;
+  const toggleEnd = readerSource.indexOf("const recordsFailure", toggleStart);
   assert.ok(toggleStart >= 0 && toggleEnd > toggleStart);
   const toggleBlock = readerSource.slice(toggleStart, toggleEnd);
-  assert.ok(toggleBlock.includes("setIdeasOpen((value) => !value)"));
+  assert.ok(toggleBlock.includes("setIdeasOpen("), "summary click toggles Ideas open state");
   assert.equal(toggleBlock.includes("patchLookPreferences"), false, "summary click never writes ideasHidden");
   assert.equal(toggleBlock.includes("patchLookPrefs"), false);
 
@@ -863,7 +870,8 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.ok(readerSource.includes("useReducedMotion(lookPrefs.motion)"));
   assert.ok(readerSource.includes("overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen"));
   // Staged instant hints: staged instant suppresses hint claiming/display and scene count.
-  assert.ok(readerSource.includes("!isHeadInstantStaged &&\n        liveActionReady"));
+  const normalizedReaderSource = readerSource.replace(/\r\n/g, "\n");
+  assert.ok(normalizedReaderSource.includes("!isHeadInstantStaged &&\n        liveActionReady"));
   assert.ok(readerSource.includes("entry.id !== latestInstantHeadTurnId"));
   assert.ok(
     readerSource.includes("// Staged instant reveal framing:"),
@@ -969,16 +977,16 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   const baseHintSlotAt = stylesSource.indexOf(
     ".play-ui .hint-slot { max-height: 30vh; overflow-y: auto; overscroll-behavior: contain;",
   );
-  const budgetCardAt = stylesSource.indexOf(".play-ui .dock.tucked .hint-slot > .first-note");
+  const budgetCardAt = stylesSource.indexOf(".play-ui .dock.phone-bar .hint-slot > .first-note");
   assert.ok(
     baseHintSlotAt > 0 && budgetCardAt > baseHintSlotAt,
-    "phone tucked hint-card budget rule follows r20 hint-slot base rule",
+    "phone bar hint-card budget rule follows r20 hint-slot base rule",
   );
   assert.ok(
     stylesSource.includes(
       "max-height: calc(166px - 2.5rem); overflow-y: auto; overscroll-behavior: contain;",
     ),
-    "tucked hint card max-height budget scales down with larger root font and scrolls internally",
+    "phone bar hint card max-height budget scales down with larger root font and scrolls internally",
   );
 
   // 200% phone proof must measure real viewport intersection and never pass
@@ -1260,4 +1268,178 @@ test("More chunks of Chapter 1 never trigger Chapters hint; real distinct chapte
     true,
     "actual second chapter enables chapters hint",
   );
+});
+
+test("hour tone and painting follow the look turn across morning, evening, and place boundaries", () => {
+  // Three Turns: a morning scene at the quay, an evening scene at the
+  // glasshouse, and an unread latest Turn at the tower.
+  const morning = { id: "turn-1", storyPoint: 1, scene: { time: { day: 1, part: "morning" } } };
+  const evening = { id: "turn-2", storyPoint: 2, scene: { time: { day: 1, part: "evening" } } };
+  const latest = { id: "turn-3", storyPoint: 3, scene: { time: { day: 2, part: "night" } } };
+  const quayArt = { assetId: "art:quay", url: "/art/quay.png", width: 768, height: 960 };
+  const glasshouseArt = { assetId: "art:glasshouse", url: "/art/glasshouse.png", width: 768, height: 960 };
+  const artByTurn = {
+    "turn-1": { turnId: "turn-1", placeKey: "lantern quay", place: quayArt, portraits: {} },
+    "turn-2": { turnId: "turn-2", placeKey: "thornwick glasshouse", place: glasshouseArt, portraits: {} },
+    "turn-3": { turnId: "turn-3", placeKey: "tower", place: null, portraits: {} },
+  };
+  const base = {
+    isLiveView: true,
+    instantStaged: false,
+    instantPreStagedTurn: null,
+    latestTurnId: latest.id,
+    latestProjectedTurn: null,
+  };
+
+  // Reading line on the morning Turn: morning light and the quay painting.
+  const morningLook = selectLookTurn({
+    ...base,
+    readingLineTurn: morning,
+    readingLineIsUnreadLatest: false,
+    sceneBarTurn: latest,
+  });
+  assert.equal(morningLook, morning);
+  const morningTone = deriveHourTone("dark", morningLook.scene.time.part, { paint: "off" });
+  const eveningTone = deriveHourTone("dark", "evening", { paint: "off" });
+  assert.notDeepEqual(morningTone.vars, eveningTone.vars, "morning and evening hours differ");
+  assert.equal(placeArtForSafeSceneTurn(artByTurn, morningLook), quayArt);
+
+  // Scrolling forward to the evening Turn brings its light and its painting.
+  const eveningLook = selectLookTurn({
+    ...base,
+    readingLineTurn: evening,
+    readingLineIsUnreadLatest: false,
+    sceneBarTurn: latest,
+  });
+  assert.equal(eveningLook, evening);
+  assert.deepEqual(
+    deriveHourTone("dark", eveningLook.scene.time.part, { paint: "off" }).vars,
+    eveningTone.vars,
+  );
+  assert.equal(placeArtForSafeSceneTurn(artByTurn, eveningLook), glasshouseArt);
+
+  // The reading line on the unread latest falls back to the last read Turn, so
+  // the unread Turn's hour and place never leak into the palette.
+  const unreadLook = selectLookTurn({
+    ...base,
+    readingLineTurn: latest,
+    readingLineIsUnreadLatest: true,
+    sceneBarTurn: evening,
+  });
+  assert.equal(unreadLook, evening);
+  assert.equal(placeArtForSafeSceneTurn(artByTurn, unreadLook), glasshouseArt);
+
+  // A place with no painting keeps the neutral palette: no place art and no
+  // painting layer from the tone.
+  const towerLook = selectLookTurn({
+    ...base,
+    readingLineTurn: { id: "turn-4", storyPoint: 4, scene: { time: { day: 2, part: "afternoon" } } },
+    readingLineIsUnreadLatest: false,
+    sceneBarTurn: latest,
+  });
+  assert.equal(placeArtForSafeSceneTurn(artByTurn, towerLook), null);
+  const neutralTone = deriveHourTone("dark", "afternoon", { grade: null, paint: "off" });
+  assert.equal(neutralTone.paintingLayer, null, "no measured grade means no painting layer");
+});
+
+test("look turn changes settle, but load, jumps, and reduced motion apply instantly", () => {
+  assert.equal(LOOK_TURN_SETTLE_MS, 180);
+  assert.equal(STAGE_READING_LINE_RATIO, 0.35);
+  assert.equal(
+    lookTurnChangeAppliesInstantly({ reducedMotion: false, isInitialLoad: false, isAfterJump: false }),
+    false,
+    "ordinary scroll changes settle",
+  );
+  assert.equal(
+    lookTurnChangeAppliesInstantly({ reducedMotion: true, isInitialLoad: false, isAfterJump: false }),
+    true,
+  );
+  assert.equal(
+    lookTurnChangeAppliesInstantly({ reducedMotion: false, isInitialLoad: true, isAfterJump: false }),
+    true,
+  );
+  assert.equal(
+    lookTurnChangeAppliesInstantly({ reducedMotion: false, isInitialLoad: false, isAfterJump: true }),
+    true,
+  );
+
+  // Component wiring: the hour tone and painting layer use the settled look
+  // turn, masthead and dock keep the scene bar Turn, and the reading line is
+  // measured against the stage.
+  const readerSource = readSource("../src/client/views/play-reader.tsx");
+  assert.ok(readerSource.includes("selectLookTurn({"), "play-reader selects the look Turn purely");
+  assert.ok(
+    readerSource.includes('const currentHourPart = appliedLookTurn?.scene.time.part ?? "evening";'),
+    "hour tone follows the settled look Turn",
+  );
+  assert.ok(
+    readerSource.includes("placeArtForSafeSceneTurn(artByTurn, appliedLookTurn)"),
+    "painting layer follows the settled look Turn",
+  );
+  assert.ok(readerSource.includes("lookTurnChangeAppliesInstantly({"), "settle rule is wired");
+  assert.ok(readerSource.includes("window.setTimeout(apply, LOOK_TURN_SETTLE_MS)"));
+  assert.ok(
+    readerSource.includes("stageRect.top + stageRect.height * STAGE_READING_LINE_RATIO"),
+    "reading line measured against the stage",
+  );
+  assert.ok(
+    readerSource.includes("preferredTurn: currentLiveForUi ?? ambientTurn ?? latestReaderTurn"),
+    "masthead and dock keep the scene bar Turn",
+  );
+});
+
+test("send reveal wiring: follow thresholds, nearest block above the fade, focus to story, commit gate", () => {
+  const readerSource = readSource("../src/client/views/play-reader.tsx");
+  const playSource = readSource("../src/client/views/play.tsx");
+  const stylesSource = readSource("../src/client/play-styles.ts");
+
+  // The follow decision is captured at send from real scroll measurements.
+  assert.ok(readerSource.includes("shouldFollowSend({"), "send captures the follow decision");
+  assert.ok(readerSource.includes("sendFollowCancelledByScroll({"), "upward scroll cancels following");
+
+  // The waiting block reveal uses block nearest and moves focus to the story.
+  const revealStart = readerSource.indexOf("// Send reveal:");
+  const revealEnd = readerSource.indexOf("// A failed send is brought into view", revealStart);
+  assert.ok(revealStart >= 0 && revealEnd > revealStart);
+  const revealBlock = readerSource.slice(revealStart, revealEnd);
+  assert.ok(revealBlock.includes('block: "nearest"'), "waiting block scrolls in with block nearest");
+  assert.ok(revealBlock.includes("waitingBlockRef.current"), "reveal targets the waiting block");
+  assert.ok(revealBlock.includes("scroller.focus({ preventScroll: true })"), "focus moves to the story");
+
+  // The scroller keeps at least 48px of bottom scroll padding above the fade.
+  const scrollRule = stylesSource.match(/\.play-ui \.scroll \{[^}]*\}/u);
+  assert.ok(scrollRule, "scroll rule exists");
+  const padding = scrollRule[0].match(/scroll-padding-bottom:\s*(\d+)px/u);
+  assert.ok(padding, "scroll rule sets scroll-padding-bottom");
+  assert.ok(Number(padding[1]) >= 48, "bottom scroll padding keeps the block above the fade");
+
+  // Arrival framing distinguishes ordinary Say/Do sends from other arrivals:
+  // the commit gate uses the pure rule, the composer send marks its arrival
+  // (followed or not), and drawer/Welcome back guards still apply.
+  const arrivalStart = readerSource.indexOf(
+    "if (previousLatestIdRef.current !== lastTurn.id && isLiveView) {",
+  );
+  const arrivalEnd = readerSource.indexOf("// Send reveal:", arrivalStart);
+  assert.ok(arrivalStart >= 0 && arrivalEnd > arrivalStart);
+  const arrivalBlock = readerSource.slice(arrivalStart, arrivalEnd);
+  assert.ok(arrivalBlock.includes("shouldFrameArrival({"), "commit gate uses the pure arrival rule");
+  assert.ok(
+    arrivalBlock.includes("ordinarySendArrival: ordinarySendPendingRef.current"),
+    "ordinary-send arrivals are distinguished explicitly",
+  );
+  assert.ok(
+    arrivalBlock.includes("stillFollowing: sendFollowingRef.current"),
+    "ordinary sends frame only while still following",
+  );
+  assert.ok(arrivalBlock.includes("distFromBottom:"), "other arrivals keep the proximity measurement");
+  assert.ok(
+    arrivalBlock.includes("if (frame && !drawerOpen && !returnCardOpen) {"),
+    "drawer and Welcome back guards still suppress framing",
+  );
+  assert.ok(
+    readerSource.includes("ordinarySendPendingRef.current = true;"),
+    "every ordinary composer send marks its arrival, followed or not",
+  );
+  assert.ok(readerSource.includes("actOutcomeEpoch"), "failure epoch reaches the reader");
+  assert.ok(playSource.includes("actOutcomeEpoch={actOutcomeEpoch}"), "play.tsx passes the epoch");
 });

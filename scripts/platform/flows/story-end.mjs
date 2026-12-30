@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import {
   SCRIPTED_CHAPTER_PLAN,
@@ -9,11 +10,13 @@ import {
   SCRIPTED_STORY_CLOSE_HOW,
   SCRIPTED_STORY_PLAN,
 } from "../scripted-provider.mjs";
+import { delay } from "../support.mjs";
 import {
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
+  openActiveCampaign,
   readCampaignPlans,
   waitForCampaignDetail,
   waitForCondition,
@@ -21,6 +24,17 @@ import {
 
 const CAMPAIGN_TITLE = "The Lantern Ledger Ending";
 const MAX_ACTS = 90;
+
+async function closeReleaseAnnouncement(page) {
+  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
+  if ((await dialog.count()) === 0) return false;
+  if (!(await dialog.isVisible().catch(() => false))) return false;
+  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
+  if ((await gotIt.count()) > 0) await gotIt.click();
+  else await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+  return true;
+}
 
 async function readGmTurn(ctx, campaignId, turnId, label) {
   const response = await ctx.api(
@@ -310,6 +324,135 @@ export async function runStoryEndStep(ctx) {
     "Story 1 complete. Your next action starts a new story.",
     "World tab shows the story-end line",
   );
+
+  // Touch focus proof for Turn the page (item 4 focus site): in a real
+  // hasTouch 390x700 context on the same campaign, activating the visible
+  // turn-page button at the story-end chapter card opens the phone bar to
+  // p = 1 and focuses the Say/Do group, never the textarea. The desktop
+  // flow below keeps its own Turn the page + Story Plan path unchanged.
+  const touchTurnPage = { checks: [], screenshot: null };
+  {
+    const touchContext = await ctx.browser.newContext({
+      viewport: { width: 390, height: 700 },
+      hasTouch: true,
+      serviceWorkers: "block",
+    });
+    try {
+      const touchPage = await touchContext.newPage();
+      const touchElement = touchPage.locator("marinara-capability-tavola").first();
+
+      // The Engine mobile shell opens its chat sidebar as an overlay that
+      // covers the home tabs, and pointer clicks are hit-tested against it.
+      // Open Tavola by keyboard activation (focus + Enter), which is not
+      // pointer hit-tested, then close the overlay over the Tavola view.
+      const openTavolaByKeyboard = async () => {
+        const tab = touchPage.locator('button[data-home-package-id="tavola"]').first();
+        await tab.waitFor({ state: "attached", timeout: 60_000 });
+        await browserProof.dismissAppBanners(touchPage);
+        await browserProof.dismissSeasonalGreeting(touchPage);
+        if ((await touchElement.count()) === 0) {
+          await tab.focus();
+          await touchPage.keyboard.press("Enter");
+        }
+        await touchElement.waitFor({ state: "attached", timeout: 30_000 });
+        await touchElement.getByRole("heading", { name: "Tavola", level: 1 }).waitFor({ timeout: 30_000 });
+      };
+
+      await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await browserProof.dismissOnboarding(touchPage);
+      await delay(800);
+      await closeReleaseAnnouncement(touchPage);
+      await openTavolaByKeyboard();
+      await browserProof.waitForTavolaScreen(touchPage);
+      await browserProof.closeMobileSidebar(touchPage);
+      await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+      await browserProof.closeMobileSidebar(touchPage);
+      await waitForCondition(
+        async () =>
+          (await touchElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+        20_000,
+        "touch context story-end reader ready",
+      );
+
+      const readDockP = () =>
+        touchElement.evaluate((host) => {
+          const dock = host.shadowRoot?.querySelector(".play-ui .dock");
+          return dock ? parseFloat(dock.getAttribute("data-p") ?? "1") : 1;
+        });
+      const readActiveInfo = () =>
+        touchElement.evaluate((host) => {
+          const root = host.shadowRoot;
+          const active = root?.activeElement;
+          return {
+            testId: active?.getAttribute?.("data-testid") ?? null,
+            className: active?.className ?? null,
+            isIntentGroup: Boolean(active?.classList?.contains("intent-switch")),
+            isTextarea: active?.getAttribute?.("data-testid") === "composer-text",
+          };
+        });
+
+      const callsBeforeTouch = provider.totalCalls();
+      const turnPageBtn = touchElement.locator('[data-testid="turn-page-button"]');
+      await turnPageBtn.waitFor({ state: "visible", timeout: 15_000 });
+      touchTurnPage.checks.push({ name: "touch-turn-page-available", value: true });
+
+      // Blur first so we can prove the activation itself moves focus.
+      await touchElement.evaluate((host) => {
+        const active = host.shadowRoot?.activeElement;
+        if (active instanceof HTMLElement) active.blur();
+      });
+      await delay(200);
+      await turnPageBtn.click();
+
+      await waitForCondition(
+        async () => (await readDockP()) >= 0.99,
+        8_000,
+        "touch bar open at p=1 after Turn the page",
+      );
+      await waitForCondition(
+        async () => (await readActiveInfo()).isIntentGroup,
+        8_000,
+        "touch Say/Do group focused after Turn the page",
+      );
+      const afterTurnPage = await readActiveInfo();
+      assert.equal(afterTurnPage.isIntentGroup, true, "Say/Do group focused after Turn the page on touch");
+      assert.equal(afterTurnPage.isTextarea, false, "textarea NOT focused after Turn the page on touch");
+      const pAfterTurnPage = await readDockP();
+      assert.ok(pAfterTurnPage >= 0.99, `bar at p=1 after Turn the page on touch (p=${pAfterTurnPage})`);
+
+      // The draft stays empty: no text was entered in this fresh context.
+      const composerText = await touchElement.locator('[data-testid="composer-text"]').inputValue();
+      assert.equal(composerText, "", "touch composer draft stays empty after Turn the page");
+
+      // Zero model calls and no horizontal overflow.
+      assert.equal(provider.totalCalls(), callsBeforeTouch, "touch Turn the page made zero model calls");
+      const overflow = await browserProof.measureTavolaOverflow(touchPage);
+      assert.equal(overflow.ok, true, `no horizontal overflow in touch context: ${JSON.stringify(overflow)}`);
+
+      touchTurnPage.checks.push({
+        name: "touch-after-turn-page",
+        value: {
+          p: pAfterTurnPage,
+          focus: afterTurnPage,
+          draftEmpty: composerText === "",
+          noOverflow: overflow.ok,
+          zeroModelCalls: provider.totalCalls() === callsBeforeTouch,
+        },
+      });
+
+      const shotName = "platform-finite-story-touch-turn-page-390x700.png";
+      await browserProof.captureTavolaScreenshot(
+        touchPage,
+        path.join(ctx.evidenceDir, shotName),
+        ".play-ui",
+        { block: "center" },
+      );
+      touchTurnPage.screenshot = shotName;
+    } finally {
+      await touchContext.close().catch(() => undefined);
+    }
+  }
+
   await element.locator('[data-testid="tab-play"]').click();
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   const turnPageAfterWorld = element.locator('[data-testid="turn-page-button"]');
@@ -541,7 +684,7 @@ export async function runStoryEndStep(ctx) {
   assert.equal(provider.callsForScenario("storyPlan").length, 1, "the campaign ran one Story Plan");
 
   return {
-    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
+    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. A hasTouch 390x700 context activated Turn the page at the story-end card: the bar opened to p=1, the Say/Do group took focus, the textarea did not, the draft stayed empty, and there was no horizontal overflow. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     storyEnd: {
@@ -554,6 +697,7 @@ export async function runStoryEndStep(ctx) {
         id: pressure.id,
         status: pressure.status,
       })),
+      touchTurnPage,
     },
     newStory: {
       turnId: storyPlanAct.turnId,

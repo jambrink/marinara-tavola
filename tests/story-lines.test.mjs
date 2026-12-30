@@ -738,7 +738,10 @@ test("client line, branch, and bookmark pure helpers derive from real data and e
 test("CP4 reader markup and styles pin sticky margin, inline Ideas row, fixed bookmark label, and r20 page-turn copy", () => {
   assert.match(PLAY_STYLES, /\.play-ui \.turn-notes \{[^}]*align-self: stretch;/u);
   assert.match(PLAY_STYLES, /\.play-ui \.turn-notes-inner \{ position: sticky; top: 22px; \}/u);
-  assert.ok(PLAY_STYLES.includes("padding: 16px var(--gutter) 64px"), "bottom padding on stream kept");
+  assert.ok(
+    PLAY_STYLES.includes("padding: 16px var(--gutter) 48px"),
+    "bottom padding on stream kept at the approved 48px",
+  );
   assert.match(PLAY_STYLES, /\.play-ui \.turn-meta-sep \{[^}]*margin-right: 6px;/u);
   assert.match(PLAY_STYLES, /\.play-ui \.turn-meta-right \{[^}]*text-transform: none;/u);
   assert.equal(/font-size:\s*[^;{}]*\dpx/u.test(PLAY_STYLES), false, "no px font sizes in play styles");

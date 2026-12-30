@@ -221,9 +221,12 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
   await closeModalIfOpen(page, "art-lightbox", "art-lightbox-close");
   await closeModalIfOpen(page, "play-drawer", "drawer-close");
 
-  // If the phone dock is tucked, its first button strip untucks it.
-  const dockClass = (await element.locator(".play-ui .dock").first().getAttribute("class")) ?? "";
-  if (dockClass.includes("tucked")) {
+  // If the phone dock is compact (p < 0.5), its Write strip opens it.
+  const dockP = await element.evaluate((host) => {
+    const dock = host.shadowRoot?.querySelector(".play-ui .dock");
+    return dock ? parseFloat(dock.getAttribute("data-p") ?? "1") : 1;
+  });
+  if (dockP < 0.5) {
     const writeStrip = element.locator('[data-testid="dock-strip-write"]');
     if (
       (await writeStrip.count()) > 0 &&
@@ -2086,6 +2089,11 @@ export async function runCp7ArtProof(ctx) {
         face.scrollIntoView({ block: "center", behavior: "instant" });
       });
       await delay(250);
+      // Whole-root overflow check at 200% host text: the product CSS keeps
+      // every control (including the phone composer .compose-right controls:
+      // Ideas, Say/Do, Hide) inside the viewport at large host text, so the
+      // independent whole-root measureTavolaOverflow assertion applies here
+      // as everywhere else.
       const overflowZoom = await browserProof.measureTavolaOverflow(page);
       assert.equal(
         overflowZoom.ok,
