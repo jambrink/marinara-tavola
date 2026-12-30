@@ -215,6 +215,14 @@ export async function dismissAppBanners(page) {
     let dismissed = 0;
     for (let attempt = 0; attempt < 8; attempt += 1) {
       if ((await host.count()) === 0 || !(await host.isVisible().catch(() => false))) return dismissed;
+      // The seasonal greeting modal can open over the banner while onboarding
+      // completes and settings sync (the December window). Its backdrop
+      // intercepts pointer events, so dismiss a visible greeting before
+      // clicking the banner control instead of retrying against the backdrop.
+      const greeting = page.locator(SEASONAL_GREETING_MODAL_SELECTOR).first();
+      if ((await greeting.count()) > 0 && (await greeting.isVisible().catch(() => false))) {
+        await dismissSeasonalGreeting(page);
+      }
       const dismiss = host.getByRole("button", { name: "Dismiss", exact: true }).first();
       if ((await dismiss.count()) === 0 || !(await dismiss.isVisible().catch(() => false))) {
         const text = ((await host.innerText().catch(() => "")) ?? "")
