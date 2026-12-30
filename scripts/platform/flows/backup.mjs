@@ -18,11 +18,14 @@ import {
   ensureScriptedProviderAndConnection,
   findKeysDeep,
   readCampaignDetail,
-  resetTavolaSettingsDefaults,
+  restoreTavolaSettings,
+  snapshotTavolaSettings,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
 import { runCp9BackupZipProof } from "./cp9-backup-zip.mjs";
+import { buildBackupSourceFixture } from "./fixtures.mjs";
+import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
 function previousSaveVersionBackup(envelope) {
   const older = structuredClone(envelope);
@@ -69,33 +72,58 @@ function betaTwoFormat4Backup(envelope) {
   return older;
 }
 
+// Backup exercises the global-defaults behavior on import (the defaults-fill
+// import). It snapshots the prior settings values and revision up front and
+// restores the exact prior values in a finally block, even when the flow
+// fails mid-write, so no other flow ever inherits the defaults this proof
+// writes.
 export async function runBackupStep(ctx) {
-  // The full run backs up the history campaign. The focused settings run omits
-  // the history step, so it falls back to the story campaign and reads its
-  // live head instead of the opening turn.
-  const historySource = ctx.flowResults.history;
-  const storyResult = ctx.flowResults.story;
-  const source =
-    historySource ??
-    (storyResult
-      ? {
-          campaignId: storyResult.campaignId,
-          campaignTitle: storyResult.campaignTitle,
-          pitch: { typed: storyResult.opening?.pitch?.rendered },
-          opening: { turnId: null, requestId: null },
-          savePoint: null,
-        }
-      : null);
-  assert.ok(source?.campaignId && source?.campaignTitle, "a source campaign is available for backup");
-  await resetTavolaSettingsDefaults(ctx);
+  const settingsSnapshot = await snapshotTavolaSettings(ctx);
+  try {
+    return await runBackupStepBody(ctx);
+  } finally {
+    await restoreTavolaSettings(ctx, settingsSnapshot);
+  }
+}
+
+export async function runBackupStepBody(ctx) {
+  // The export/import source is an independent fixture campaign imported
+  // through the real API, not another flow's campaign. It carries the typed
+  // Story pitch, character traits, four turns with world time, an opening
+  // plan call, positive prompt metrics with a raw output, one pitch history
+  // row, one save point, and a Main line.
   const connection = await ensureScriptedProviderAndConnection(ctx);
+  const sourceFixture = await ctx.phase(
+    "fixture-import",
+    "Import the independent backup source fixture campaign",
+    async () => {
+      const built = buildBackupSourceFixture();
+      const imported = await importFixtureEnvelope(ctx, built.envelope, {
+        label: "backup source fixture",
+        connectionIds: {
+          narratorConnectionId: connection.id,
+          recordsConnectionId: connection.id,
+          planConnectionId: connection.id,
+        },
+      });
+      return { imported, meta: built.meta };
+    },
+  );
+  ctx.assertions?.record("backup.fixture_import", "pass");
+  const source = {
+    campaignId: sourceFixture.imported.campaignId,
+    campaignTitle: sourceFixture.meta.title,
+    pitch: { typed: sourceFixture.meta.pitch },
+    opening: { turnId: null, requestId: null },
+    savePoint: sourceFixture.meta.savePoint,
+  };
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
   const provider = ctx.scriptedProvider;
 
-  // The head the backup must reproduce: the history campaign rests on its
-  // opening turn; the fallback story campaign rests on its live head.
+  // The head the backup must reproduce: the fixture source rests on its live
+  // head, which is also its save-point turn.
   let sourceHeadTurnId = source.opening?.turnId ?? null;
   let sourceHeadRequestId = source.opening?.requestId ?? null;
   if (!sourceHeadTurnId || !sourceHeadRequestId) {
@@ -539,6 +567,23 @@ export async function runBackupStep(ctx) {
     source.campaignTitle,
     "campaign list shows the imported campaign title",
   );
+
+  // Duplicate-title coverage: the source and the imported copy share one
+  // title, so the list shows two rows with it. Every open in this flow goes
+  // through the row's data-campaign-id and asserts the loaded detail id, so
+  // the duplicate title cannot misdirect navigation.
+  const titlesAfterImport = await browserProof.listTitlesViaUi(page);
+  assert.equal(
+    titlesAfterImport.filter((title) => title === source.campaignTitle).length,
+    2,
+    "source and imported copy share one title (duplicate titles listed)",
+  );
+  const sourceRowAfterImport = element.locator(
+    `[data-testid="campaign-row"][data-campaign-id="${source.campaignId}"]`,
+  );
+  await sourceRowAfterImport.waitFor({ state: "visible", timeout: 20_000 });
+  assert.notEqual(source.campaignId, importedCampaignId, "duplicate-title rows carry distinct campaign ids");
+
   await ui.capture("platform-backup-imported.png", '[data-testid="import-success"]', {
     block: "center",
     mustBeVisible: ['[data-testid="import-success"]'],

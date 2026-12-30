@@ -1,6 +1,7 @@
 {
   "flow": "responsive",
   "required": [
+    "responsive.fixture_import",
     "responsive.phone_bar",
     "responsive.visual_shell",
     "responsive.cp4_lines_bookmarks",

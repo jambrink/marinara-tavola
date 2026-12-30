@@ -16,7 +16,6 @@ import {
   openActiveCampaign,
   readCampaignPlans,
   readGmTurn,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -57,7 +56,9 @@ export async function runBeta9Step(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
-  await resetTavolaSettingsDefaults(ctx);
+  // No global-defaults reset: this flow picks its Narrator connection
+  // explicitly in Setup, and the flows that exercise global defaults restore
+  // their prior values in a finally block.
   await browserProof.newCampaignViaUi(page);
   await browserProof.fillSetupFields(page, {
     title: CAMPAIGN_TITLE,
@@ -484,7 +485,7 @@ export async function runBeta9Step(ctx) {
   // Reload and confirm both corrected values persist in the views.
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
-  await openActiveCampaign(page, CAMPAIGN_TITLE);
+  await openActiveCampaign(page, campaignId);
   await browserProof.openCampaignTab(page, "world");
   const correctedDueLine = `Due: ${PROMISE_TEXT} (day 3, night)`;
   assert.equal(

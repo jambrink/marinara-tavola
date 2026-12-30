@@ -15,7 +15,6 @@ import {
   parseStoredData,
   readCampaignDetail,
   readStoredDocument,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -437,7 +436,9 @@ export async function runCp7ArtProof(ctx) {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
     await browserProof.backToCampaigns(page);
-    await resetTavolaSettingsDefaults(ctx);
+    // No global-defaults reset: this flow picks its connections explicitly in
+    // Setup, and the flows that exercise global defaults restore their prior
+    // values in a finally block.
     await browserProof.newCampaignViaUi(page);
 
     const costCopy = (
@@ -708,7 +709,7 @@ export async function runCp7ArtProof(ctx) {
     // Settings deleted owner state: link Bram to a card, delete the library card, reload Settings.
     const openSettingsFresh = async () => {
       await browserProof.reloadTavola(page);
-      await openActiveCampaign(page, CAMPAIGN_TITLE);
+      await openActiveCampaign(page, campaignId);
       await browserProof.openCampaignTab(page, "settings");
       await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
       await element.locator('[data-testid="settings-art-player-owner"]:not([disabled])').waitFor({
@@ -963,7 +964,7 @@ export async function runCp7ArtProof(ctx) {
     });
 
     await browserProof.backToCampaigns(page);
-    await resetTavolaSettingsDefaults(ctx);
+    // No global-defaults reset: the Narrator connection is picked explicitly.
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: "The Solo Quay Watch",
@@ -1016,7 +1017,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Back to main campaign Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
     watchConsole = true;
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () =>
         (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
@@ -1217,7 +1218,7 @@ export async function runCp7ArtProof(ctx) {
     // Full reload clears the renderer in-memory image cache as well as component state.
     const freshPlay = async () => {
       await browserProof.reloadTavola(page);
-      await openActiveCampaign(page, CAMPAIGN_TITLE);
+      await openActiveCampaign(page, campaignId);
       await waitForCondition(
         async () =>
           (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
@@ -1710,7 +1711,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Write line B Turn at same normalized place on the other line via UI (line B already active).
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
       20_000,
@@ -1753,7 +1754,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Play shows scene heading painting banner for line B and no portrait assignment from line A for npc:1 on line B.
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
       20_000,
@@ -1857,7 +1858,7 @@ export async function runCp7ArtProof(ctx) {
     });
 
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () =>
         (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
@@ -2279,7 +2280,7 @@ export async function runCp7ArtProof(ctx) {
     provider.clearSpeakerReply();
 
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () =>
         (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
@@ -2352,7 +2353,7 @@ export async function runCp7ArtProof(ctx) {
     );
 
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () =>
         (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
@@ -2506,7 +2507,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Real Tavola UI inside admin-secret-only browser context: linked and place images render.
     await openFreshEngineTavola(adminPage, ctx.engineBase);
-    await openActiveCampaign(adminPage, CAMPAIGN_TITLE);
+    await openActiveCampaign(adminPage, campaignId);
     const adminElement = adminPage.locator("marinara-capability-tavola").first();
     await adminElement.locator('[data-testid="scene-art-feature"] img').waitFor({
       state: "attached",

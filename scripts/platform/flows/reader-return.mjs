@@ -11,7 +11,6 @@ import {
   openActiveCampaign,
   readCampaignDetail,
   readCampaignPlans,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -417,7 +416,7 @@ export async function runReaderReturnStep(ctx) {
   const openCp5Campaign = async () => {
     const isNarrow = () => (page.viewportSize()?.width ?? 1440) <= 860;
     if (isNarrow()) await browserProof.closeMobileSidebar(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     if (isNarrow()) await browserProof.closeMobileSidebar(page);
   };
 
@@ -477,7 +476,9 @@ export async function runReaderReturnStep(ctx) {
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
     await browserProof.backToCampaigns(page);
-    await resetTavolaSettingsDefaults(ctx);
+    // No global-defaults reset: this flow picks its Narrator connection
+    // explicitly in Setup, and the flows that exercise global defaults restore
+    // their prior values in a finally block.
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: CAMPAIGN_TITLE,
@@ -1685,7 +1686,7 @@ export async function runReaderReturnStep(ctx) {
         await openTavolaByKeyboard();
         await browserProof.waitForTavolaScreen(touchPage);
         await browserProof.closeMobileSidebar(touchPage);
-        await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+        await openActiveCampaign(touchPage, campaignId);
         await browserProof.closeMobileSidebar(touchPage);
         await waitForCondition(
           async () =>
@@ -1731,7 +1732,7 @@ export async function runReaderReturnStep(ctx) {
         await openTavolaByKeyboard();
         await browserProof.waitForTavolaScreen(touchPage);
         await browserProof.closeMobileSidebar(touchPage);
-        await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+        await openActiveCampaign(touchPage, campaignId);
         await browserProof.closeMobileSidebar(touchPage);
         const touchCard = touchElement.locator('[data-testid="welcome-back-card"]');
         await touchCard.waitFor({ state: "visible", timeout: 15_000 });

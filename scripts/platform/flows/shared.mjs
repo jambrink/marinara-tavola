@@ -86,6 +86,49 @@ export async function resetTavolaSettingsDefaults(ctx) {
   return after.json;
 }
 
+// Snapshots the current Tavola settings values and revision so a flow that
+// exercises global-defaults behavior can restore the exact prior values in a
+// finally block, even when the flow under test fails mid-write. The snapshot
+// is plain data; restoring it never depends on module-level mutable state.
+export async function snapshotTavolaSettings(ctx) {
+  const read = await ctx.api("/api/tavola/settings");
+  assert.equal(read.status, 200, `settings snapshot read: ${read.status}`);
+  return {
+    settings: { ...(read.json?.settings ?? DEFAULT_TAVOLA_SETTINGS) },
+    revision: read.json?.revision ?? null,
+  };
+}
+
+// Restores values captured by snapshotTavolaSettings. The settings API has no
+// delete route, so restoration writes the prior values back through CAS
+// against the current revision: the values return to the exact prior state
+// even though the revision itself moves forward. Retries the CAS write when
+// another writer moved the revision between read and write.
+export async function restoreTavolaSettings(ctx, snapshot) {
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const read = await ctx.api("/api/tavola/settings");
+    assert.equal(read.status, 200, `settings read before restore: ${read.status}`);
+    const write = await ctx.api("/api/tavola/settings", {
+      method: "PUT",
+      body: { ...snapshot.settings, expectedRevision: read.json?.revision ?? null },
+    });
+    lastStatus = write.status;
+    if (write.status === 200) {
+      const after = await ctx.api("/api/tavola/settings");
+      assert.equal(after.status, 200, "settings read after restore");
+      assert.deepEqual(
+        after.json?.settings,
+        snapshot.settings,
+        "restored settings match the snapshot values",
+      );
+      return after.json;
+    }
+    assert.equal(write.status, 409, `settings restore write: ${write.status} ${JSON.stringify(write.json)}`);
+  }
+  throw new Error(`settings restore kept conflicting after retries (last status ${lastStatus})`);
+}
+
 export async function readCampaignPlans(ctx, campaignId) {
   const response = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/plans`);
   assert.equal(response.status, 200, `campaign plans status: ${response.status}`);
@@ -221,10 +264,12 @@ export function createUiHelpers(ctx, page) {
   return { element, capture, setNarrow, setWide, textOf, waitEnabled, screenshotChecks, screenshots };
 }
 
-export async function openActiveCampaign(page, title) {
+// Opens a campaign by its durable id and asserts it lands in Play. Ordinary
+// navigation never goes by title; see openCampaignViaUi in browser-proof.mjs.
+export async function openActiveCampaign(page, campaignId) {
   await browserProof.backToCampaigns(page);
-  const opened = await browserProof.openCampaignViaUi(page, title);
-  assert.equal(opened.screen, "play", `${title} opens in Play`);
+  const opened = await browserProof.openCampaignViaUi(page, campaignId);
+  assert.equal(opened.screen, "play", `${campaignId} opens in Play`);
   await browserProof.waitForPlay(page);
   return opened;
 }

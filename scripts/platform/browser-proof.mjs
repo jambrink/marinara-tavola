@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -349,7 +350,46 @@ export async function createCampaignViaUi(page, fields) {
   return { status: response.status(), body };
 }
 
-export async function openCampaignViaUi(page, title) {
+// Opens a campaign by its durable campaign id, never by title: titles can
+// repeat across flows, and ordinary navigation must not depend on list order.
+// The row is located through its data-campaign-id attribute, and the loaded
+// detail response is asserted to name the same id, so a wrong-campaign open
+// fails here instead of misaligning later Turn-id assertions. Title-based
+// lookup stays available only through openCampaignByTitleViaUi for the one
+// proof whose subject is title display itself.
+export async function openCampaignViaUi(page, campaignId) {
+  const element = tavolaElement(page);
+  await waitForList(page);
+  const row = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
+  await row.waitFor({ state: "visible", timeout: 20_000 });
+  const action = row.locator('[data-testid="campaign-action"]');
+  const label = (await action.getAttribute("aria-label")) ?? "";
+  const detailPath = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`;
+  const [detailResponse] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "GET" && new URL(candidate.url()).pathname === detailPath,
+      { timeout: 30_000 },
+    ),
+    action.click(),
+  ]);
+  assert.equal(
+    detailResponse.status(),
+    200,
+    `campaign detail load for ${campaignId} returned HTTP ${detailResponse.status()}`,
+  );
+  if (label.startsWith("Resume setup")) {
+    await waitForSetup(page);
+    return { screen: "setup", label, campaignId };
+  }
+  await waitForPlay(page);
+  return { screen: "play", label, campaignId };
+}
+
+// Title-based opening exists only for proofs whose subject is title display
+// or duplicate-title behavior. Every ordinary navigation uses
+// openCampaignViaUi with a campaign id.
+export async function openCampaignByTitleViaUi(page, title) {
   const element = tavolaElement(page);
   await waitForList(page);
   const rows = element.locator('[data-testid="campaign-row"]');

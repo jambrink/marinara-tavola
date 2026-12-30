@@ -18,6 +18,8 @@ import {
 } from "../scripts/platform/harness/evidence.mjs";
 import { createBrowserRegistry, createPageTails } from "../scripts/platform/harness/failure.mjs";
 import { boundedJoin, createProgress, createStepWatchdog } from "../scripts/platform/harness/progress.mjs";
+import { parseRequestedStepIds, resolveStepSelection } from "../scripts/platform/harness/steps.mjs";
+import { restoreTavolaSettings, snapshotTavolaSettings } from "../scripts/platform/flows/shared.mjs";
 import { summaryMarkdown } from "../scripts/platform/harness/summary.mjs";
 
 // --- Assertion recorder ---
@@ -737,4 +739,160 @@ test("summary keeps environment and cleanup facts", () => {
   assert.match(md, /engineStopped: true/u);
   assert.match(md, /## Evidence files/u);
   assert.match(md, /platform-artifacts\.json/u);
+});
+
+// --- Step selection with prerequisite resolution ---
+
+test("parseRequestedStepIds trims, drops empties, and keeps order", () => {
+  assert.deepEqual(parseRequestedStepIds(" backup , ,history,,"), ["backup", "history"]);
+  assert.deepEqual(parseRequestedStepIds(""), []);
+  assert.deepEqual(parseRequestedStepIds(undefined), []);
+  assert.deepEqual(parseRequestedStepIds(null), []);
+});
+
+const SELECTION_STEPS = [
+  { id: "catalog", requires: [] },
+  { id: "install", requires: ["catalog"] },
+  { id: "setup", requires: ["catalog", "install"] },
+  { id: "backup", requires: ["catalog", "install"] },
+  { id: "responsive", requires: ["catalog", "install"] },
+];
+
+test("resolveStepSelection expands prerequisites exactly once in canonical order", () => {
+  const resolved = resolveStepSelection(["backup"], SELECTION_STEPS);
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "backup"],
+  );
+});
+
+test("resolveStepSelection does not duplicate an explicitly listed prerequisite", () => {
+  const resolved = resolveStepSelection(["install", "backup", "catalog"], SELECTION_STEPS);
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "backup"],
+  );
+});
+
+test("resolveStepSelection resolves transitive prerequisites", () => {
+  const steps = [
+    { id: "a", requires: [] },
+    { id: "b", requires: ["a"] },
+    { id: "c", requires: ["b"] },
+  ];
+  assert.deepEqual(
+    resolveStepSelection(["c"], steps).map((step) => step.id),
+    ["a", "b", "c"],
+  );
+});
+
+test("resolveStepSelection keeps canonical order regardless of request order", () => {
+  const resolved = resolveStepSelection(["responsive", "setup"], SELECTION_STEPS);
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "setup", "responsive"],
+  );
+});
+
+test("resolveStepSelection fails clearly on unknown ids", () => {
+  assert.throws(
+    () => resolveStepSelection(["backup", "nope"], SELECTION_STEPS),
+    /Unknown platform steps: nope/u,
+  );
+  assert.throws(
+    () => resolveStepSelection(["nope", "alsonope"], SELECTION_STEPS),
+    /Unknown platform steps: nope, alsonope/u,
+  );
+});
+
+// --- Settings snapshot and restoration ---
+
+function fakeSettingsCtx(initial) {
+  const state = {
+    settings: { ...initial.settings },
+    revision: initial.revision,
+    writes: 0,
+    conflicts: 0,
+  };
+  const ctx = {
+    api: async (apiPath, options) => {
+      assert.equal(apiPath, "/api/tavola/settings");
+      if (!options || options.method === undefined) {
+        return { status: 200, json: { settings: { ...state.settings }, revision: state.revision } };
+      }
+      assert.equal(options.method, "PUT");
+      const body = options.body;
+      if (body.expectedRevision !== state.revision) {
+        state.conflicts += 1;
+        return { status: 409, json: { revision: state.revision } };
+      }
+      const { expectedRevision: _omit, ...settings } = body;
+      state.settings = settings;
+      state.revision = (state.revision ?? 0) + 1;
+      state.writes += 1;
+      return { status: 200, json: { settings: { ...state.settings }, revision: state.revision } };
+    },
+  };
+  return { ctx, state };
+}
+
+const NULL_DEFAULTS = {
+  narratorConnectionId: null,
+  planConnectionId: null,
+  recordsConnectionId: null,
+  speakerConnectionId: null,
+  imageConnectionId: null,
+  storeRawModelOutput: true,
+  paintAutomatically: true,
+  portraits: "one",
+};
+
+test("snapshotTavolaSettings captures values and revision", async () => {
+  const { ctx } = fakeSettingsCtx({ settings: NULL_DEFAULTS, revision: null });
+  const snapshot = await snapshotTavolaSettings(ctx);
+  assert.deepEqual(snapshot.settings, NULL_DEFAULTS);
+  assert.equal(snapshot.revision, null);
+});
+
+test("restoreTavolaSettings returns the exact prior values after the flow wrote defaults", async () => {
+  const { ctx, state } = fakeSettingsCtx({ settings: NULL_DEFAULTS, revision: null });
+  const snapshot = await snapshotTavolaSettings(ctx);
+  // The flow under test writes global defaults (revision moves forward).
+  await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: { ...NULL_DEFAULTS, narratorConnectionId: "conn-1", expectedRevision: state.revision },
+  });
+  assert.equal(state.settings.narratorConnectionId, "conn-1");
+  // The finally-block restore returns the exact prior values.
+  await restoreTavolaSettings(ctx, snapshot);
+  assert.deepEqual(state.settings, NULL_DEFAULTS);
+});
+
+test("restoreTavolaSettings retries the CAS write when another writer conflicts", async () => {
+  const { ctx, state } = fakeSettingsCtx({ settings: NULL_DEFAULTS, revision: 3 });
+  const snapshot = await snapshotTavolaSettings(ctx);
+  // A conflicting writer moves the revision between the restore read and write.
+  const originalApi = ctx.api;
+  let reads = 0;
+  ctx.api = async (apiPath, options) => {
+    if (options?.method === "PUT" && reads === 0) {
+      reads += 1;
+      state.revision += 1;
+    }
+    return originalApi(apiPath, options);
+  };
+  await restoreTavolaSettings(ctx, snapshot);
+  assert.deepEqual(state.settings, snapshot.settings);
+  assert.ok(state.conflicts >= 1, "a conflict occurred and was retried");
+});
+
+test("restoreTavolaSettings fails clearly after repeated conflicts", async () => {
+  const { ctx, state } = fakeSettingsCtx({ settings: NULL_DEFAULTS, revision: 1 });
+  const snapshot = await snapshotTavolaSettings(ctx);
+  const originalApi = ctx.api;
+  ctx.api = async (apiPath, options) => {
+    if (options?.method === "PUT") state.revision += 1;
+    return originalApi(apiPath, options);
+  };
+  await assert.rejects(() => restoreTavolaSettings(ctx, snapshot), /kept conflicting/u);
 });

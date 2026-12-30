@@ -14,8 +14,6 @@ import {
   waitForCondition,
 } from "./shared.mjs";
 
-const CAMPAIGN_TITLE = "The CP7 Lantern Art Proof";
-
 export function isExpectedCp8ConsoleError(text, phase) {
   if (text === "Failed to load resource: net::ERR_CONNECTION_REFUSED") {
     return phase === "engine-restart" || phase === "restart-heartbeat";
@@ -162,12 +160,12 @@ async function startHeldPaint(page, element) {
   await element.locator('[data-testid="paint-requesting"]').waitFor({ state: "visible", timeout: 10_000 });
 }
 
-async function restartAndReopen(ctx, page, setConsolePhase) {
+async function restartAndReopen(ctx, page, setConsolePhase, campaignId) {
   setConsolePhase("engine-restart");
   try {
     await restartEngine(ctx.engineBase, ctx.engineProcess);
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
   } finally {
     setConsolePhase("watched");
   }
@@ -274,7 +272,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await browserProof.dismissOnboarding(page);
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
 
     // Select the existing local image model through the real shared picker.
     await browserProof.openCampaignTab(page, "settings");
@@ -548,7 +546,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     });
     assert.equal(correction.status, 200, `exact-place correction HTTP ${correction.status}`);
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     assert.equal(
       await currentPlaceAssetId(ctx, campaignId),
       null,
@@ -637,7 +635,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await element.locator('[data-testid="paint-dialog"]').waitFor({ state: "detached", timeout: 10_000 });
     assert.deepEqual(await callSummary(page), beforeReviewClose, "review close makes no generation call");
     results.closeDuringReview = { closed: true, generationCalls: 0 };
-    await restartAndReopen(ctx, page, setConsolePhase);
+    await restartAndReopen(ctx, page, setConsolePhase, campaignId);
 
     // Close, Escape, and Art Off all reach the same explicit discard decision
     // for one held paid request. Confirmed discard stops heartbeat and the late
@@ -697,7 +695,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       localStorage.setItem("tavola:prefs:v1", next);
       window.dispatchEvent(new StorageEvent("storage", { key: "tavola:prefs:v1", newValue: next }));
     });
-    await restartAndReopen(ctx, page, setConsolePhase);
+    await restartAndReopen(ctx, page, setConsolePhase, campaignId);
     await openHere(page, element);
     await element.locator(`[data-testid="paint-person-${personId}"]`).click();
     const differentTargetTitle = await element.locator('[data-testid="paint-dialog"] h2').textContent();
@@ -722,7 +720,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     });
     assert.equal(cleared.status, 200, "clear image connection for preflight copy check");
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     const beforeNoConnection = await callSummary(page);
     await openPlacePaint(element);
     await element
@@ -742,7 +740,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     });
     assert.equal(restored.status, 200, "restore image connection after preflight copy check");
     await browserProof.reloadTavola(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     results.noConnectionPreflight = true;
 
     // Stock 2.5.4 preview ignores overrides. That mismatch no longer blocks the
@@ -792,7 +790,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       oldAssetRetained: true,
       chargeAndDiscardDisclosed: true,
     };
-    await restartAndReopen(ctx, page, setConsolePhase);
+    await restartAndReopen(ctx, page, setConsolePhase, campaignId);
 
     // Provider failure retains old art and never retries automatically.
     const beforeProviderFailure = await callSummary(page);

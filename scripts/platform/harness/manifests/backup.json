@@ -1,6 +1,7 @@
 {
   "flow": "backup",
   "required": [
+    "backup.fixture_import",
     "backup.export_format",
     "backup.format_refusal",
     "backup.import_remap",

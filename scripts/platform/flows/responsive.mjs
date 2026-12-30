@@ -7,19 +7,21 @@ import { makeTestPng } from "../../lib/png-fixture.mjs";
 import {
   createUiHelpers,
   ensureBrowserPage,
+  ensureScriptedProviderAndConnection,
   grantClipboardPermissions,
   openActiveCampaign,
   phoneProseVisibility,
   readCampaignDetail,
   readClipboardText,
   shellFitSnapshot,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
 import { runCp6LookMotionHintsProof } from "./cp6-look-hints.mjs";
 import { runCp7ArtProof } from "./cp7-art.mjs";
 import { runCp8ArtGenerationProof } from "./cp8-art-generation.mjs";
+import { buildFiniteLinesFixture, buildStoryLayoutFixture } from "./fixtures.mjs";
+import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
 async function closeReleaseAnnouncement(page) {
   const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
@@ -398,9 +400,11 @@ async function clickLiveLineChip(element, chip, expectedName, label) {
   await chip.click();
 }
 
-async function runCp4StoryLinesProof(ctx, page, captureOn) {
-  const finite = ctx.flowResults.finite_story;
-  assert.ok(finite?.campaignId && finite?.campaignTitle, "finite_story campaign available for CP4 checks");
+async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
+  assert.ok(
+    finite?.campaignId && finite?.campaignTitle,
+    "finite-lines fixture campaign available for CP4 checks",
+  );
   const campaignId = finite.campaignId;
   const element = page.locator("marinara-capability-tavola").first();
   const provider = ctx.scriptedProvider;
@@ -410,7 +414,7 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await delay(200);
   await browserProof.reloadTavola(page);
-  await openActiveCampaign(page, finite.campaignTitle);
+  await openActiveCampaign(page, finite.campaignId);
   await waitForCondition(
     async () => (await element.locator(".play-ui .recap .chap-btn").count()) >= 2,
     15_000,
@@ -515,7 +519,7 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
 
   await browserProof.reloadTavola(page);
-  await openActiveCampaign(page, finite.campaignTitle);
+  await openActiveCampaign(page, finite.campaignId);
   const bmAfterReload = element.locator(bmSelector);
   await bmAfterReload.waitFor({ state: "attached", timeout: 15_000 });
   await waitForCondition(
@@ -1692,11 +1696,14 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
 // or place. Runs on the main page (whose scroll handling the other proofs
 // exercise); the Engine's sw.js is unregistered first so page.route
 // interception sees the art GET requests.
-async function runLookTurnFollowProof(ctx, page, element, captureOn) {
+async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampaign) {
   const evidence = { checks: [], screenshots: [] };
-  const storyCampaignId = ctx.flowResults.story?.campaignId;
-  const storyTitle = ctx.flowResults.story?.campaignTitle;
-  assert.ok(storyCampaignId && storyTitle, "story campaign available for look-turn follow proof");
+  const storyCampaignId = storyCampaign.campaignId;
+  const storyTitle = storyCampaign.campaignTitle;
+  assert.ok(
+    storyCampaignId && storyTitle,
+    "story-layout fixture campaign available for look-turn follow proof",
+  );
   const provider = ctx.scriptedProvider;
 
   const fakeAssetId = "fa4e0000-0000-4000-8000-000000000001";
@@ -1734,7 +1741,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn) {
     });
 
   // Open the story campaign on the main page.
-  await openActiveCampaign(page, storyTitle);
+  await openActiveCampaign(page, storyCampaignId);
   const vpNow = page.viewportSize();
   if (vpNow && vpNow.width <= 860) {
     await browserProof.closeMobileSidebar(page).catch(() => undefined);
@@ -1833,7 +1840,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn) {
     if (vpAfterReload && vpAfterReload.width <= 860) {
       await browserProof.closeMobileSidebar(page).catch(() => undefined);
     }
-    await openActiveCampaign(page, storyTitle);
+    await openActiveCampaign(page, storyCampaignId);
     const vpAfterOpen = page.viewportSize();
     if (vpAfterOpen && vpAfterOpen.width <= 860) {
       await browserProof.closeMobileSidebar(page).catch(() => undefined);
@@ -2080,12 +2087,11 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn) {
 // a chapter-closed card with the composer hidden). Uses the existing
 // finite-story earlier-page fixture. Desktop textarea-focus assertions stay
 // in the CP4 flow.
-async function runTouchFocusSitesProof(ctx, captureOn) {
+async function runTouchFocusSitesProof(ctx, captureOn, finite) {
   const evidence = { checks: [], screenshots: [] };
-  const finite = ctx.flowResults.finite_story;
   assert.ok(
     finite?.campaignId && finite?.campaignTitle,
-    "finite_story campaign available for touch focus proof",
+    "finite-lines fixture campaign available for touch focus proof",
   );
   const provider = ctx.scriptedProvider;
 
@@ -2118,7 +2124,7 @@ async function runTouchFocusSitesProof(ctx, captureOn) {
     await openTavolaByKeyboard();
     await browserProof.waitForTavolaScreen(touchPage);
     await browserProof.closeMobileSidebar(touchPage);
-    await openActiveCampaign(touchPage, finite.campaignTitle);
+    await openActiveCampaign(touchPage, finite.campaignId);
     await browserProof.closeMobileSidebar(touchPage);
     await waitForCondition(
       async () => (await touchElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
@@ -2298,17 +2304,53 @@ async function runTouchFocusSitesProof(ctx, captureOn) {
 }
 
 export async function runResponsiveStep(ctx) {
-  const storyTitle = ctx.flowResults.story?.campaignTitle;
-  assert.ok(
-    typeof storyTitle === "string" && storyTitle.length > 0,
-    "story campaign title is available for the Play check",
-  );
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider is available for the responsive step");
-  await resetTavolaSettingsDefaults(ctx);
+  const connection = await ensureScriptedProviderAndConnection(ctx);
+
+  // The layout proofs run on two independent fixture campaigns imported
+  // through the real API, not on other flows' campaigns. The story-layout
+  // fixture carries four turns with distinct clock parts and locations; the
+  // finite-lines fixture carries two chapters with a chapter card and a Main
+  // line. Both get explicit role connection ids at import.
+  const storyFixture = await ctx.phase(
+    "fixture-import-story",
+    "Import the independent story-layout fixture campaign",
+    async () => {
+      const built = buildStoryLayoutFixture();
+      const imported = await importFixtureEnvelope(ctx, built.envelope, {
+        label: "story-layout fixture",
+        connectionIds: {
+          narratorConnectionId: connection.id,
+          recordsConnectionId: connection.id,
+          planConnectionId: connection.id,
+        },
+      });
+      return { campaignId: imported.campaignId, campaignTitle: built.meta.title };
+    },
+  );
+  ctx.assertions?.record("responsive.fixture_import", "pass");
+  const finiteFixture = await ctx.phase(
+    "fixture-import-finite",
+    "Import the independent finite-lines fixture campaign",
+    async () => {
+      const built = buildFiniteLinesFixture();
+      const imported = await importFixtureEnvelope(ctx, built.envelope, {
+        label: "finite-lines fixture",
+        connectionIds: {
+          narratorConnectionId: connection.id,
+          recordsConnectionId: connection.id,
+          planConnectionId: connection.id,
+        },
+      });
+      return { campaignId: imported.campaignId, campaignTitle: built.meta.title };
+    },
+  );
+  const storyCampaignId = storyFixture.campaignId;
+  const storyTitle = storyFixture.campaignTitle;
   await grantClipboardPermissions(ctx);
   await page.mouse.move(2, 2);
   const screenshotChecks = [];
@@ -2346,7 +2388,7 @@ export async function runResponsiveStep(ctx) {
       }),
     );
   });
-  const openedStory = await browserProof.openCampaignViaUi(page, storyTitle);
+  const openedStory = await browserProof.openCampaignViaUi(page, storyCampaignId);
   assert.equal(openedStory.screen, "play", `${storyTitle} opens in Play`);
   await browserProof.waitForPlay(page);
   await ui.setNarrow();
@@ -2426,8 +2468,6 @@ export async function runResponsiveStep(ctx) {
   assert.equal(skipAfterDrawer.allHaveInertAncestor, false, "skip links not inert after drawer close");
 
   // Here & Now opens from current reader data with no fake art/initials.
-  const storyCampaignId = ctx.flowResults.story?.campaignId;
-  assert.ok(typeof storyCampaignId === "string", "story campaign id for Here & Now check");
   const storyHeadBefore = await readCampaignDetail(ctx, storyCampaignId);
   await element.locator('[data-testid="here-now-bar"]').click();
   await element.locator('[data-testid="here-now-panel"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -2898,12 +2938,15 @@ export async function runResponsiveStep(ctx) {
 
   // Earlier chapter page navigation, computed chapter announcement in reduced motion,
   // per-turn Here & Now on earlier pages, and head preservation.
-  const finiteResult = ctx.flowResults.finite_story;
-  assert.ok(finiteResult?.campaignId && finiteResult?.campaignTitle, "finite_story campaign available");
+  const finiteResult = finiteFixture;
+  assert.ok(
+    finiteResult?.campaignId && finiteResult?.campaignTitle,
+    "finite-lines fixture campaign available",
+  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await delay(200);
-  await openActiveCampaign(page, finiteResult.campaignTitle);
+  await openActiveCampaign(page, finiteResult.campaignId);
   await waitForCondition(
     async () => (await element.locator(".play-ui .recap .chap-btn").count()) >= 2,
     15_000,
@@ -3144,7 +3187,7 @@ export async function runResponsiveStep(ctx) {
       }
     });
     assert.equal(hostFontSizeBefore, 17, "default host text size is 17");
-    const openedBaselineZoom = await browserProof.openCampaignViaUi(zoomPage, storyTitle);
+    const openedBaselineZoom = await browserProof.openCampaignViaUi(zoomPage, storyCampaignId);
     assert.equal(openedBaselineZoom.screen, "play", "baseline story campaign opens in Play at 100%");
     await browserProof.closeMobileSidebar(zoomPage);
     await zoomPage.setViewportSize({ width: 390, height: 844 });
@@ -3188,7 +3231,7 @@ export async function runResponsiveStep(ctx) {
     await browserProof.closeMobileSidebar(zoomPage);
     const rootFontSize = await zoomPage.evaluate(() => getComputedStyle(document.documentElement).fontSize);
     assert.equal(rootFontSize, "34px", "200% host text size sets the root font size to 34px");
-    const opened = await browserProof.openCampaignViaUi(zoomPage, storyTitle);
+    const opened = await browserProof.openCampaignViaUi(zoomPage, storyCampaignId);
     assert.equal(opened.screen, "play", "story campaign opens in Play at 200% text");
     await browserProof.closeMobileSidebar(zoomPage);
     await zoomPage.setViewportSize({ width: 390, height: 844 });
@@ -3382,14 +3425,14 @@ export async function runResponsiveStep(ctx) {
   }
 
   // Item 6: hour colours and painting background follow the reading-line Turn.
-  const lookTurnProof = await runLookTurnFollowProof(ctx, page, element, captureOn);
+  const lookTurnProof = await runLookTurnFollowProof(ctx, page, element, captureOn, storyFixture);
   screenshots.push(...lookTurnProof.screenshots);
 
   // Item 4: remaining touch focus sites (after branch, Turn the page).
-  const touchFocusProof = await runTouchFocusSitesProof(ctx, captureOn);
+  const touchFocusProof = await runTouchFocusSitesProof(ctx, captureOn, finiteFixture);
   screenshots.push(...touchFocusProof.screenshots);
 
-  const cp4LinesBookmarks = await runCp4StoryLinesProof(ctx, page, captureOn);
+  const cp4LinesBookmarks = await runCp4StoryLinesProof(ctx, page, captureOn, finiteFixture);
   const cp6Proof = await runCp6LookMotionHintsProof(ctx);
   screenshots.push(...cp6Proof.screenshots);
 

@@ -36,6 +36,7 @@ import {
   createStepWatchdog,
   DEFAULT_STEP_TIMEOUT_MS,
 } from "./harness/progress.mjs";
+import { parseRequestedStepIds, resolveStepSelection } from "./harness/steps.mjs";
 import { summaryMarkdown } from "./harness/summary.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import {
@@ -64,76 +65,85 @@ import {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+// Every flow that drives the installed package in a browser declares the
+// minimal catalog/install preparation as its prerequisite, so a focused
+// TAVOLA_PLATFORM_STEPS run on a fresh Engine resolves exactly that
+// preparation once, then the selected flows, with no unrelated steps.
+const INSTALLED_PREREQUISITES = ["catalog", "install"];
+
 const FLOW_STEPS = [
-  { id: "catalog", title: "Catalog serves the built Tavola entry", run: runCatalogStep },
+  { id: "catalog", title: "Catalog serves the built Tavola entry", run: runCatalogStep, requires: [] },
   {
     id: "install",
     title: "Install, uninstall, and reinstall Tavola through the Engine API",
     run: runInstallStep,
+    requires: ["catalog"],
   },
   {
     id: "setup",
     title:
       "Browser Setup: Guided setup, Planning default, Records picker, Debug, Edit setup, Pitch review, stale New pitch, Pitch history, and draft save",
     run: runSetupStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "story",
     title:
       "Scripted provider: Pitch, Plan, opening phases, Ideas, Leads, Records failure, five-tier checks, and GM notes",
     run: runStoryStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "history",
     title:
       "Scripted provider: typed pitch, regenerate with a copied check, History GM prompt sizes, budgets, cuts, pitch history, and save points",
     run: runHistoryStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "backup",
     title: `Scripted provider: format ${SAVE_VERSION} backup export, format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 refusal, hidden import, remap, and play`,
     run: runBackupStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "beta9",
     title: "Scripted provider: World Due line, People knows list, and no-model corrections",
     run: runBeta9Step,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "finite_story",
     title: "Scripted provider: finite story end, chapter cards, Story Plan, and a new story",
     run: runStoryEndStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "reader_return",
     title: "Read state, lazy-loaded cross-chapter Find, safe Welcome back, and per-line drafts",
     run: runReaderReturnStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "roll_bands",
     title:
       "Deterministic roll-band fixture: four real Roll paths with computed styles, hit testing, clipboard, and Dark/Light rendering",
     run: runRollBandsStep,
+    requires: INSTALLED_PREREQUISITES,
   },
   {
     id: "responsive",
     title:
       "Play at 390 CSS px and 200% text, and CP4 bookmarks, Marked, named lines, and earlier-page branch",
     run: runResponsiveStep,
+    requires: INSTALLED_PREREQUISITES,
   },
 ];
 
 function selectedFlowSteps() {
-  const requested = (process.env.TAVOLA_PLATFORM_STEPS ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const requested = parseRequestedStepIds(process.env.TAVOLA_PLATFORM_STEPS);
   if (requested.length === 0) return FLOW_STEPS;
-  const wanted = new Set(requested);
-  const known = new Set(FLOW_STEPS.map((step) => step.id));
-  const unknown = [...wanted].filter((id) => !known.has(id));
-  if (unknown.length > 0) throw new Error(`Unknown platform steps: ${unknown.join(", ")}`);
-  return FLOW_STEPS.filter((step) => wanted.has(step.id));
+  return resolveStepSelection(requested, FLOW_STEPS);
 }
 
 function stepTimeoutMs(stepId) {

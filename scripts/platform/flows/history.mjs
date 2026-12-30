@@ -23,10 +23,11 @@ import {
   openActiveCampaign,
   readGmTurn,
   readRawCampaignSeed,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
+import { buildPitchHistoryFixture } from "./fixtures.mjs";
+import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
 // History checks turn metadata and GM turn blocks on normal turn views. Story also checks world snapshot internals.
 const HIDDEN_TURN_KEYS = [
@@ -143,7 +144,9 @@ export async function runHistoryStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
-  await resetTavolaSettingsDefaults(ctx);
+  // No global-defaults reset: this flow picks its Narrator connection
+  // explicitly in Setup, and the flows that exercise global defaults restore
+  // their prior values in a finally block.
   await browserProof.newCampaignViaUi(page);
 
   const campaignTitle = "The Lantern Tower History";
@@ -1021,18 +1024,27 @@ export async function runHistoryStep(ctx) {
     "History marked the loaded save point head as current",
   );
 
-  // The story campaign shows its model-written pitch history in GM notes.
-  const storyCampaignId = ctx.flowResults.story?.campaignId;
-  const storyCampaignTitle = ctx.flowResults.story?.campaignTitle;
-  assert.ok(
-    typeof storyCampaignId === "string" && storyCampaignId.length > 0,
-    "story campaign id is available for GM pitch history",
+  // The imported fixture campaign shows its stored pitch history in GM notes.
+  // The GM pitch-history row and the Menu navigation acceptance run on an
+  // independent fixture campaign imported through the real API, not on another
+  // flow's campaign. The fixture carries one pitch history version whose pitch
+  // equals the saved opening plan, empty notes (rendered as "First pitch"),
+  // the scripted model name, and a stored raw output.
+  const pitchFixture = await ctx.phase(
+    "fixture-import",
+    "Import the independent pitch-history fixture campaign",
+    async () => {
+      const built = buildPitchHistoryFixture();
+      const imported = await importFixtureEnvelope(ctx, built.envelope, {
+        label: "pitch-history fixture",
+        connectionIds: { narratorConnectionId: connection.id },
+      });
+      return { campaignId: imported.campaignId, title: built.meta.title, pitch: built.meta.pitch };
+    },
   );
-  assert.ok(
-    typeof storyCampaignTitle === "string" && storyCampaignTitle.length > 0,
-    "story campaign title is available for GM pitch history",
-  );
-  await openActiveCampaign(page, storyCampaignTitle);
+  ctx.assertions?.record("history.fixture_import", "pass");
+  const storyCampaignId = pitchFixture.campaignId;
+  await openActiveCampaign(page, storyCampaignId);
   await browserProof.openCampaignTab(page, "people");
   const storyGmToggle = element.locator('[data-testid="gm-notes-toggle"]');
   if ((await storyGmToggle.getAttribute("aria-pressed")) !== "true") {
@@ -1078,11 +1090,11 @@ export async function runHistoryStep(ctx) {
   const storyPitchHistory = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(storyCampaignId)}/plans`,
   );
-  assert.equal(storyPitchHistory.status, 200, "story plans route status for pitch history");
+  assert.equal(storyPitchHistory.status, 200, "fixture plans route status for pitch history");
   assert.equal(
     storyPitchHistory.json?.pitchHistory?.length,
     1,
-    "story campaign stores one pitch history row",
+    "fixture campaign stores one pitch history row",
   );
   assert.equal(
     storyPitchHistory.json.pitchHistory[0].pitch,
@@ -1090,8 +1102,8 @@ export async function runHistoryStep(ctx) {
     "GM pitch history shows the stored pitch text",
   );
 
-  // ---- Menu navigation acceptance (desktop, story campaign) ----
-  // The story campaign is open in the Records people section with GM notes on.
+  // ---- Menu navigation acceptance (desktop, fixture campaign) ----
+  // The fixture campaign is open in the Records people section with GM notes on.
   const callsBeforeMenuAcceptance = provider.totalCalls();
 
   // Every Records inner section opens from the switch and keeps GM data on.
@@ -1244,7 +1256,7 @@ export async function runHistoryStep(ctx) {
   await element.locator('[data-testid="menu-panel"]').waitFor({ state: "visible", timeout: 10_000 });
   await element.locator('[data-testid="menu-campaigns"]').click();
   await browserProof.waitForList(page);
-  await openActiveCampaign(page, storyCampaignTitle);
+  await openActiveCampaign(page, storyCampaignId);
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
     await element.locator('[data-testid="composer-text"]').inputValue(),
@@ -1274,7 +1286,7 @@ export async function runHistoryStep(ctx) {
 
   return {
     summary:
-      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes, estimated prompt token limits per attempt, prompt cuts, and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls. GM notes on the story campaign showed its model-written pitch history row with the opening pitch marker and raw output.",
+      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes, estimated prompt token limits per attempt, prompt cuts, and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls. GM notes on the imported fixture campaign showed its stored pitch history row with the opening pitch marker, first-pitch notes, the scripted model name, and raw output.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,

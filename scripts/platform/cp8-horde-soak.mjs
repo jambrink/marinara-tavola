@@ -631,7 +631,7 @@ async function main() {
     await browserProof.dismissOnboarding(page);
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
-    await openActiveCampaign(page, "CP8 Horde isolated art");
+    await openActiveCampaign(page, campaignId);
 
     // The saved image connection and model were selected through the Engine
     // connection API above. No UI picker is needed for this soak.
@@ -651,7 +651,7 @@ async function main() {
       // without waiting or making any generation request.
       await restartEngine(engineBase, engineProcess);
       await browserProof.reloadTavola(page);
-      await openActiveCampaign(page, "CP8 Horde isolated art");
+      await openActiveCampaign(page, campaignId);
     } else if (report.originalPortrait.status !== "passed") {
       // No abandon route exists. Waiting for the known reservation deadline is
       // required before the independent place reservation can replace it.

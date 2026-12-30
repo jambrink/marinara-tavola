@@ -1,6 +1,7 @@
 {
   "flow": "history",
   "required": [
+    "history.fixture_import",
     "history.typed_pitch_opening",
     "history.save_point",
     "history.regeneration",

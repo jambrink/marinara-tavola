@@ -791,7 +791,10 @@ test("held-request discard disables prompt review after the restart", () => {
     "utf8",
   );
   const reviewClose = source.indexOf("results.closeDuringReview =");
-  const restart = source.indexOf("await restartAndReopen(ctx, page, setConsolePhase);", reviewClose);
+  const restart = source.indexOf(
+    "await restartAndReopen(ctx, page, setConsolePhase, campaignId);",
+    reviewClose,
+  );
   const heldPaint = source.indexOf("await startHeldPaint(page, element);", restart);
   const reviewReset = source.indexOf("await setReview(page, false);", restart);
   assert.ok(reviewClose > 0 && restart > reviewClose && heldPaint > restart);
@@ -813,7 +816,7 @@ test("connection preflight reloads campaign detail after direct API changes", ()
   const reloadsBetween = (start, end) => {
     const reload = source.indexOf("await browserProof.reloadTavola(page);", start);
     if (reload <= start) return false;
-    const reopen = source.indexOf("await openActiveCampaign(page, CAMPAIGN_TITLE);", reload);
+    const reopen = source.indexOf("await openActiveCampaign(page, campaignId);", reload);
     return reopen > reload && reopen < end;
   };
   assert.ok(cleared > 0 && beforeNoConnection > cleared && restored > beforeNoConnection);

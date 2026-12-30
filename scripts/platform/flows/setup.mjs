@@ -7,7 +7,8 @@ import {
   createUiHelpers,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
-  resetTavolaSettingsDefaults,
+  restoreTavolaSettings,
+  snapshotTavolaSettings,
   waitForCondition,
 } from "./shared.mjs";
 
@@ -23,7 +24,21 @@ function expectedPitchRendered(source) {
   });
 }
 
+// Setup exercises the global-defaults behavior (Save as Tavola default, the
+// Tavola settings screen, multi-role default writes). It snapshots the prior
+// settings values and revision up front and restores the exact prior values
+// in a finally block, even when the flow fails mid-write, so no other flow
+// ever inherits the defaults this proof writes.
 export async function runSetupStep(ctx) {
+  const settingsSnapshot = await snapshotTavolaSettings(ctx);
+  try {
+    return await runSetupStepBody(ctx);
+  } finally {
+    await restoreTavolaSettings(ctx, settingsSnapshot);
+  }
+}
+
+export async function runSetupStepBody(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
@@ -615,7 +630,7 @@ export async function runSetupStep(ctx) {
   const titles = await browserProof.listTitlesViaUi(page);
   assert.ok(titles.includes(fields.title), "saved pitch draft is listed");
 
-  const opened = await browserProof.openCampaignViaUi(page, fields.title);
+  const opened = await browserProof.openCampaignViaUi(page, campaign.id);
   assert.equal(opened.screen, "setup", "draft campaign opens in Setup");
   assert.match(opened.label, /^Resume setup: /u, "draft row action label");
   assert.equal(
@@ -1008,7 +1023,7 @@ export async function runSetupStep(ctx) {
     null,
     "campaign keeps its own Speaker Off",
   );
-  const openedExisting = await browserProof.openCampaignViaUi(page, campaign.title);
+  const openedExisting = await browserProof.openCampaignViaUi(page, campaign.id);
   assert.equal(openedExisting.screen, "setup", "existing campaign opens in Setup");
   assert.equal(
     await element.locator('[data-testid="setup-narrator-from-defaults"]').count(),
@@ -1214,8 +1229,8 @@ export async function runSetupStep(ctx) {
     multiImageRowId,
     "settings Image default",
   );
-  // Restore the built-in baseline so later flows start from a known state.
-  await resetTavolaSettingsDefaults(ctx);
+  // The wrapper restores the prior settings values in a finally block; no
+  // baseline reset here, so this flow never writes state later flows inherit.
 
   // Record high-level required assertion outcomes. Each ID corresponds to a
   // major proof area verified by the assertions above; reaching this point

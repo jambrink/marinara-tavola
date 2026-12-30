@@ -47,7 +47,6 @@ import {
   readClipboardText,
   readGmTurn,
   readRawCampaignSeed,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -163,7 +162,9 @@ export async function runStoryStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
-  await resetTavolaSettingsDefaults(ctx);
+  // No global-defaults reset: this flow picks its Narrator connection
+  // explicitly in Setup, and the flows that exercise global defaults restore
+  // their prior values in a finally block.
   await browserProof.newCampaignViaUi(page);
 
   const openingTitle = "The Lantern Tide";
@@ -614,7 +615,7 @@ export async function runStoryStep(ctx) {
   ).trim();
   assert.equal(activeRecap, openingRecap, "campaign row keeps the same recap after restart");
 
-  await openActiveCampaign(page, openingTitle);
+  await openActiveCampaign(page, campaignId);
 
   // Act 1: one Say Turn with Check decision, Narrator, and Records calls plus recoverable notices.
   const callsBeforeAct1 = provider.totalCalls();
@@ -3503,9 +3504,9 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
   const evidence = {};
 
   // A fresh campaign keeps speaker call expectations isolated from the main
-  // story campaign. Speaker labels stay Off by default.
+  // story campaign. Speaker labels stay Off by default. No global-defaults
+  // reset: the Narrator connection is picked explicitly in Setup below.
   await browserProof.backToCampaigns(page);
-  await resetTavolaSettingsDefaults(ctx);
   await browserProof.newCampaignViaUi(page);
   const speakerTitle = "Speaker Proof";
   await browserProof.fillSetupFields(page, {

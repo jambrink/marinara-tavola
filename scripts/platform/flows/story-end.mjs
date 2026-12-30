@@ -18,7 +18,6 @@ import {
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
   readCampaignPlans,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -56,7 +55,9 @@ export async function runStoryEndStep(ctx) {
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);
-  await resetTavolaSettingsDefaults(ctx);
+  // No global-defaults reset: this flow picks its Narrator connection
+  // explicitly in Setup, and the flows that exercise global defaults restore
+  // their prior values in a finally block.
   await browserProof.newCampaignViaUi(page);
   await browserProof.fillSetupFields(page, {
     title: CAMPAIGN_TITLE,
@@ -367,7 +368,7 @@ export async function runStoryEndStep(ctx) {
       await openTavolaByKeyboard();
       await browserProof.waitForTavolaScreen(touchPage);
       await browserProof.closeMobileSidebar(touchPage);
-      await openActiveCampaign(touchPage, CAMPAIGN_TITLE);
+      await openActiveCampaign(touchPage, campaignId);
       await browserProof.closeMobileSidebar(touchPage);
       await waitForCondition(
         async () =>

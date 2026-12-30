@@ -10,7 +10,6 @@ import {
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
-  resetTavolaSettingsDefaults,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -276,7 +275,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
   const openCp6Campaign = async () => {
     if ((page.viewportSize()?.width ?? 1440) <= 860) await browserProof.closeMobileSidebar(page);
-    await openActiveCampaign(page, CAMPAIGN_TITLE);
+    await openActiveCampaign(page, campaignId);
     await waitForCondition(
       async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
       20_000,
@@ -298,7 +297,9 @@ export async function runCp6LookMotionHintsProof(ctx) {
     originalEngineUiRaw = await readStorageRaw(page, "marinara-engine-ui");
 
     await browserProof.backToCampaigns(page);
-    await resetTavolaSettingsDefaults(ctx);
+    // No global-defaults reset: this flow picks its Narrator connection
+    // explicitly in Setup, and the flows that exercise global defaults restore
+    // their prior values in a finally block.
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: CAMPAIGN_TITLE,
@@ -1978,7 +1979,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await pPage.setViewportSize({ width: 1440, height: 900 });
       await delay(300);
       await browserProof.backToCampaigns(pPage);
-      await resetTavolaSettingsDefaults(ctx);
+      // No global-defaults reset: the Narrator connection is picked explicitly.
       await browserProof.newCampaignViaUi(pPage);
       await browserProof.fillSetupFields(pPage, {
         title: "CP6 Phone First Turn Harbor",
@@ -2010,7 +2011,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await pPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.ensureTavolaOpen(pPage);
       await browserProof.waitForTavolaScreen(pPage);
-      await openActiveCampaign(pPage, "CP6 Phone First Turn Harbor");
+      await openActiveCampaign(pPage, pCampaignId);
       await waitForCondition(
         async () => (await pElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
         20_000,
@@ -2592,7 +2593,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await closeReleaseAnnouncement(tab2);
       await browserProof.ensureTavolaOpen(tab2);
       await browserProof.waitForTavolaScreen(tab2);
-      await openActiveCampaign(tab2, CAMPAIGN_TITLE);
+      await openActiveCampaign(tab2, campaignId);
       await waitForCondition(
         async () =>
           (await tab2Element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
@@ -2674,7 +2675,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await tab2.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.ensureTavolaOpen(tab2);
       await browserProof.waitForTavolaScreen(tab2);
-      await openActiveCampaign(tab2, CAMPAIGN_TITLE);
+      await openActiveCampaign(tab2, campaignId);
       await waitForCondition(
         async () =>
           (await tab2Element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
@@ -2810,7 +2811,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await closeReleaseAnnouncement(cPage);
       await browserProof.ensureTavolaOpen(cPage);
       await browserProof.waitForTavolaScreen(cPage);
-      await openActiveCampaign(cPage, CAMPAIGN_TITLE);
+      await openActiveCampaign(cPage, campaignId);
       await waitForCondition(
         async () => (await cElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
         20_000,
@@ -2877,7 +2878,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       routeMode = "two-chapters";
       await cPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.ensureTavolaOpen(cPage);
-      await openActiveCampaign(cPage, CAMPAIGN_TITLE);
+      await openActiveCampaign(cPage, campaignId);
       await waitForCondition(
         async () => (await cElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
         20_000,
