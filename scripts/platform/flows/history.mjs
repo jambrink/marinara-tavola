@@ -1088,6 +1088,176 @@ export async function runHistoryStep(ctx) {
     "GM pitch history shows the stored pitch text",
   );
 
+  // ---- Menu navigation acceptance (desktop, story campaign) ----
+  // The story campaign is open in the Records people section with GM notes on.
+  const callsBeforeMenuAcceptance = provider.totalCalls();
+
+  // Every Records inner section opens from the switch and keeps GM data on.
+  for (const section of ["quests", "world", "facts", "people"]) {
+    await element.locator(`[data-testid="records-${section}"]`).click();
+    await element
+      .locator(`[data-testid="campaign-${section}"]`)
+      .waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(
+      await element.locator(`[data-testid="records-${section}"]`).getAttribute("aria-pressed"),
+      "true",
+      `Records ${section} switch is pressed`,
+    );
+    assert.equal(
+      await element.locator('[data-testid="gm-notes-toggle"]').getAttribute("aria-pressed"),
+      "true",
+      `GM notes stay on in Records ${section}`,
+    );
+  }
+
+  // Back to the story returns to the play view.
+  await element.locator('[data-testid="subview-back"]').click();
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+  const storyScroller = element.locator('[data-testid="story-scroll"]');
+  await storyScroller.waitFor({ state: "visible", timeout: 15_000 });
+
+  // Focus a control inside the story without moving the reading position,
+  // then park the reading position at a non-top, non-bottom offset.
+  const headCopyButton = element.locator('[data-testid="copy-turn-button"]');
+  await headCopyButton.evaluate((node) => node.focus({ preventScroll: true }));
+  assert.equal(
+    await headCopyButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "story control focused before leaving for a subview",
+  );
+  const parkedTarget = await storyScroller.evaluate((node) => {
+    const max = node.scrollHeight - node.clientHeight;
+    return Math.round(max / 2);
+  });
+  assert.ok(parkedTarget > 0, "story scroller has a scrollable range");
+  await storyScroller.evaluate((node, target) => {
+    node.scrollTop = target;
+  }, parkedTarget);
+  await waitForCondition(
+    async () => (await storyScroller.evaluate((node) => node.scrollTop)) > 0,
+    5_000,
+    "reading position parked off the top",
+  );
+  const parked = await storyScroller.evaluate((node) => ({
+    actual: node.scrollTop,
+    max: node.scrollHeight - node.clientHeight,
+  }));
+  assert.ok(
+    parked.actual > 0 && parked.actual < parked.max,
+    `reading position parked mid-story: ${JSON.stringify(parked)}`,
+  );
+
+  // Menu > History opens the History subview with no model call.
+  await element.locator('[data-testid="menu-button"]').click();
+  await element.locator('[data-testid="menu-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="menu-history"]').click();
+  await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 10_000 });
+
+  // Back to the story restores the parked reading position and the focused
+  // story control.
+  await element.locator('[data-testid="subview-back"]').click();
+  await storyScroller.waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => Math.abs((await storyScroller.evaluate((node) => node.scrollTop)) - parked.actual) <= 2,
+    5_000,
+    "Back to the story restores the reading position",
+  );
+  assert.equal(
+    await headCopyButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Back to the story restores focus to the story control",
+  );
+
+  // Records inner-section changes do not disturb the captured return state:
+  // park again, open Records, switch sections, then Back restores the same
+  // position.
+  const parkedAgainTarget = await storyScroller.evaluate((node) => {
+    const max = node.scrollHeight - node.clientHeight;
+    return Math.round(max / 3);
+  });
+  await storyScroller.evaluate((node, target) => {
+    node.scrollTop = target;
+  }, parkedAgainTarget);
+  await waitForCondition(
+    async () => (await storyScroller.evaluate((node) => node.scrollTop)) > 0,
+    5_000,
+    "reading position parked again off the top",
+  );
+  const parkedAgain = await storyScroller.evaluate((node) => ({ actual: node.scrollTop }));
+  await element.locator('[data-testid="menu-button"]').click();
+  await element.locator('[data-testid="menu-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="menu-records"]').click();
+  await element.locator('[data-testid="records-switch"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="records-world"]').click();
+  await element.locator('[data-testid="campaign-world"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="records-facts"]').click();
+  await element.locator('[data-testid="campaign-facts"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="subview-back"]').click();
+  await storyScroller.waitFor({ state: "visible", timeout: 15_000 });
+  await waitForCondition(
+    async () => Math.abs((await storyScroller.evaluate((node) => node.scrollTop)) - parkedAgain.actual) <= 2,
+    5_000,
+    "Back to the story after Records section switches restores the reading position",
+  );
+
+  // Menu > Campaign settings opens the settings subview and Back returns.
+  await element.locator('[data-testid="menu-button"]').click();
+  await element.locator('[data-testid="menu-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="menu-settings"]').click();
+  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="subview-back"]').click();
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+
+  // Menu keyboard route: Enter opens the drawer, initial focus lands inside,
+  // Tab wraps inside the drawer, Escape closes and restores focus to Menu.
+  const menuButton = element.locator('[data-testid="menu-button"]');
+  await menuButton.focus();
+  await page.keyboard.press("Enter");
+  const menuDrawer = element.locator('[data-testid="play-drawer"]');
+  await menuDrawer.waitFor({ state: "visible", timeout: 10_000 });
+  const drawerContainsFocus = () =>
+    menuDrawer.evaluate((node) => {
+      const root = node.getRootNode();
+      const active = root?.activeElement;
+      return Boolean(active && node.contains(active));
+    });
+  assert.equal(await drawerContainsFocus(), true, "Menu drawer contains focus after keyboard open");
+  for (let index = 0; index < 8; index += 1) {
+    await page.keyboard.press("Tab");
+    assert.equal(await drawerContainsFocus(), true, `Menu drawer keeps focus contained on Tab ${index + 1}`);
+  }
+  await page.keyboard.press("Escape");
+  await menuDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    await menuButton.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Menu Escape restores focus to the Menu button",
+  );
+
+  // All campaigns keeps the composer draft: type, leave through Menu > All
+  // campaigns, reopen the campaign, and the draft text is still there.
+  const draftText = "Draft kept across All campaigns navigation";
+  await element.locator('[data-testid="composer-text"]').fill(draftText);
+  await element.locator('[data-testid="menu-button"]').click();
+  await element.locator('[data-testid="menu-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="menu-campaigns"]').click();
+  await browserProof.waitForList(page);
+  await openActiveCampaign(page, storyCampaignTitle);
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(
+    await element.locator('[data-testid="composer-text"]').inputValue(),
+    draftText,
+    "All campaigns keeps the composer draft",
+  );
+  // Clear the draft so later steps see a clean composer.
+  await element.locator('[data-testid="composer-text"]').fill("");
+
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeMenuAcceptance,
+    "Menu navigation and Records section switches made no model calls",
+  );
+
   const providerSummary = provider.summary();
   return {
     summary:

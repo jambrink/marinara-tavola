@@ -505,6 +505,100 @@ export async function runStoryStep(ctx) {
   await ui.capture("platform-story-opening-390.png", '[data-testid="story"]', { block: "center" });
   await ui.setWide();
 
+  // Point-of-use Correct: the Here & Now drawer offers Correct for the scene,
+  // each quest and fact it shows, and each known person. Every route opens the
+  // matching CorrectionForm in a drawer with the intended record loaded and
+  // zero model calls. Targets derive from the reader API's Here & Now
+  // projection for the head Turn, the same data the drawer renders. This runs
+  // at the opening head, where the scripted fixture has a present known
+  // person, an active quest, and an active clue fact.
+  const detailForPointOfUse = await waitForCampaignDetail(ctx, campaignId, () => true, "point-of-use head");
+  const pointHeadTurnId = detailForPointOfUse.progress?.headTurnId;
+  const pointReaderResp = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
+  assert.equal(pointReaderResp.status, 200, "reader API for point-of-use targets");
+  const pointReaderTurn = (pointReaderResp.json?.turns ?? []).find((entry) => entry.id === pointHeadTurnId);
+  assert.ok(pointReaderTurn, "head turn is in the reader page for point-of-use targets");
+  const pointQuest = pointReaderTurn.hereNow?.quests?.[0] ?? null;
+  const pointPerson = (pointReaderTurn.hereNow?.people ?? []).find((entry) => entry.known === true) ?? null;
+  const pointFact =
+    (pointReaderTurn.hereNow?.learned ?? []).find((entry) =>
+      ["clue", "injury", "condition", "promise", "debt"].includes(entry.kind),
+    ) ?? null;
+  assert.ok(pointQuest?.id, "point-of-use quest exists in Here & Now");
+  assert.ok(pointPerson?.id, "point-of-use known person exists in Here & Now");
+  assert.ok(pointFact?.id, "point-of-use correctable fact exists in Here & Now");
+  const pointQuestTestId = String(pointQuest.id).replace(/:/gu, "-");
+  const pointFactTestId = String(pointFact.id).replace(/:/gu, "-");
+  const pointNpcTestId = String(pointPerson.id).replace(/:/gu, "-");
+  const callsBeforePointOfUse = provider.totalCalls();
+  const openHereNow = async () => {
+    await element.locator('[data-testid="masthead-here-button"]').click();
+    const panel = element.locator('[data-testid="here-now-panel"]');
+    await panel.waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(
+      await panel.getAttribute("data-turn-id"),
+      pointHeadTurnId,
+      "Here & Now opens on the live head turn for point-of-use Correct",
+    );
+  };
+  const closeDrawerWithEscape = async () => {
+    await page.keyboard.press("Escape");
+    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+  };
+
+  await openHereNow();
+  await element.locator('[data-testid="correct-scene"]').click();
+  await element
+    .locator('[data-testid="correction-drawer-scene"]')
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator('[data-testid="correction-field-scene-location"]').inputValue(),
+    pointReaderTurn.scene.location,
+    "point-of-use scene Correct loads the scene form",
+  );
+  await closeDrawerWithEscape();
+
+  await openHereNow();
+  await element.locator(`[data-testid="correct-quest-${pointQuest.id}"]`).click();
+  await element
+    .locator(`[data-testid="correction-drawer-${pointQuestTestId}"]`)
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator(`[data-testid="correction-field-${pointQuestTestId}-title"]`).inputValue(),
+    pointQuest.title,
+    "point-of-use quest Correct loads the quest form",
+  );
+  await closeDrawerWithEscape();
+
+  await openHereNow();
+  await element.locator(`[data-testid="correct-fact-${pointFact.id}"]`).first().click();
+  await element
+    .locator(`[data-testid="correction-drawer-${pointFactTestId}"]`)
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator(`[data-testid="correction-field-${pointFactTestId}-text"]`).inputValue(),
+    pointFact.text,
+    "point-of-use fact Correct loads the fact form",
+  );
+  await closeDrawerWithEscape();
+
+  await openHereNow();
+  await element.locator(`[data-testid="correct-person-${pointPerson.id}"]`).first().click();
+  await element
+    .locator(`[data-testid="correction-drawer-${pointNpcTestId}"]`)
+    .waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator(`[data-testid="correction-field-${pointNpcTestId}-name"]`).inputValue(),
+    pointPerson.name,
+    "point-of-use person Correct loads the person form",
+  );
+  await closeDrawerWithEscape();
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforePointOfUse,
+    "point-of-use Correct routes made no model calls",
+  );
+
   await browserProof.backToCampaigns(page);
   const activeRow = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
   await activeRow.waitFor({ state: "visible", timeout: 15_000 });
@@ -1513,10 +1607,40 @@ export async function runStoryStep(ctx) {
     true,
     "Records failure Correct link received keyboard focus",
   );
+  // The binding design opens the matching CorrectionForm in a drawer, not a
+  // Records section. Derive the intended target the same way the client does:
+  // the first record of the first section that has records (People first).
+  const detailBeforeCorrect = await waitForCampaignDetail(ctx, campaignId, () => true, "current head");
+  const intendedNpc = detailBeforeCorrect.headTurn?.stateAfter?.npcs?.[0] ?? null;
+  assert.ok(intendedNpc?.id, "Records failure head snapshot has an NPC to correct");
+  const intendedTestId = String(intendedNpc.id).replace(/:/gu, "-");
   await page.keyboard.press("Enter");
-  await element.locator('[data-testid="campaign-people"]').waitFor({ state: "visible", timeout: 10_000 });
+  const correctionDrawerForm = element.locator(`[data-testid="correction-drawer-${intendedTestId}"]`);
+  await correctionDrawerForm.waitFor({ state: "visible", timeout: 10_000 });
+  assert.equal(
+    await element.locator(`[data-testid="correction-field-${intendedTestId}-name"]`).inputValue(),
+    intendedNpc.name,
+    "Records failure Correct opens the matching form with the intended record loaded",
+  );
+  assert.equal(
+    await element.locator('[data-testid="campaign-people"]').count(),
+    0,
+    "Records failure Correct opens a drawer, not a Records section",
+  );
   assert.equal(provider.totalCalls(), callsBeforeCorrectLink, "Records failure Correct link made no call");
-  await browserProof.openCampaignTab(page, "play");
+  // Escape closes the drawer and returns focus to the Correct link that opened it.
+  await page.keyboard.press("Escape");
+  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    await correctLink.evaluate((node) => node.getRootNode()?.activeElement === node),
+    true,
+    "Records failure Correct drawer Escape restores focus to the Correct link",
+  );
+  assert.equal(
+    provider.totalCalls(),
+    callsBeforeCorrectLink,
+    "Records failure Correct drawer close made no call",
+  );
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // First check flow: decided check, labeled panel, no pre-roll leak, then Roll with the keyboard.

@@ -258,6 +258,12 @@ export async function waitForTavolaScreen(page) {
 
 export async function backToCampaigns(page) {
   const element = tavolaElement(page);
+  // After a reload the play screen passes through a loading fallback that
+  // renders its own Back to Campaigns button; that button unmounts when the
+  // shell or an error state replaces the fallback, so wait out any in-flight
+  // load before choosing a navigation path.
+  await waitForTextClear(page, "Loading campaign.");
+  await waitForTextClear(page, "Loading campaigns.");
   const list = element.locator('[data-testid="campaigns-screen"]');
   if (
     (await list.count()) > 0 &&
@@ -269,9 +275,34 @@ export async function backToCampaigns(page) {
     await waitForList(page);
     return;
   }
+  // Setup and the non-shell play fallback keep a Back to Campaigns button.
   const back = element.getByRole("button", { name: "Back to Campaigns", exact: true }).first();
-  await back.waitFor({ state: "visible", timeout: 20_000 });
-  await back.click();
+  if (await back.isVisible().catch(() => false)) {
+    await back.click();
+    await waitForList(page);
+    return;
+  }
+  // Lost-head recovery lists All campaigns directly, without the masthead.
+  const recoveryCampaigns = element.locator('[data-testid="menu-campaigns"]');
+  if (
+    await recoveryCampaigns
+      .first()
+      .isVisible()
+      .catch(() => false)
+  ) {
+    await recoveryCampaigns.first().click();
+    await waitForList(page);
+    return;
+  }
+  // The play shell leaves through the masthead Menu > All campaigns. The
+  // masthead stays mounted in every subview, so this works from History,
+  // Records, and Campaign settings too.
+  const menuButton = element.locator('[data-testid="menu-button"]');
+  await menuButton.waitFor({ state: "visible", timeout: 20_000 });
+  await menuButton.click();
+  const allCampaigns = element.locator('[data-testid="play-drawer"] [data-testid="menu-campaigns"]');
+  await allCampaigns.waitFor({ state: "visible", timeout: 15_000 });
+  await allCampaigns.click();
   await waitForList(page);
 }
 
@@ -1177,6 +1208,22 @@ export async function captureTavolaScreenshot(page, filePath, selector, options 
   await delay(200);
   await page.screenshot({ path: filePath, fullPage: false });
   return check;
+}
+
+// Waits until a drawer's opening slide-in animation has finished, so overflow
+// measurements see the drawer at its resting position instead of mid-animation.
+export async function waitForDrawerSettled(page, testId) {
+  await page.waitForFunction(
+    (id) => {
+      const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+      const element = root?.querySelector(`[data-testid="${id}"]`);
+      if (!element) return false;
+      const transform = getComputedStyle(element).transform;
+      return transform === "none" || transform === "matrix(1, 0, 0, 1, 0, 0)";
+    },
+    testId,
+    { timeout: 5_000 },
+  );
 }
 
 // Checks the document and every element inside the Tavola shadow root for

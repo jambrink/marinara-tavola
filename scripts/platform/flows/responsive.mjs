@@ -1093,11 +1093,29 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     // 8 real wheel steps up: p must be monotonically non-increasing and the
     // sequence must contain intermediate values (not only 0/1).
     const upSequence = [];
+    const upGeometry = [];
     for (let i = 0; i < 8; i += 1) {
       await wheelStory(-40);
       upSequence.push(await readDockP());
+      upGeometry.push(
+        await element.evaluate((host) => {
+          const root = host.shadowRoot;
+          const sc = root?.querySelector('[data-testid="story-scroll"]');
+          const dock = root?.querySelector(".play-ui .dock");
+          const stream = sc?.querySelector(".stream");
+          const last = stream?.lastElementChild;
+          return {
+            scrollTop: sc ? Math.round(sc.scrollTop) : null,
+            clientHeight: sc?.clientHeight ?? null,
+            dockH: dock ? Math.round(dock.getBoundingClientRect().height) : null,
+            endY: last instanceof HTMLElement ? Math.round(last.getBoundingClientRect().bottom) : null,
+            p: dock?.getAttribute("data-p") ?? null,
+          };
+        }),
+      );
     }
     evidence.checks.push({ name: `p-up-sequence-${tag}`, value: upSequence });
+    evidence.checks.push({ name: `p-up-geometry-${tag}`, value: upGeometry });
     for (let i = 1; i < upSequence.length; i += 1) {
       assert.ok(
         upSequence[i] <= upSequence[i - 1] + 0.001,
@@ -2266,6 +2284,8 @@ export async function runResponsiveStep(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
+  const provider = ctx.scriptedProvider;
+  assert.ok(provider, "scripted provider is available for the responsive step");
   await grantClipboardPermissions(ctx);
   await page.mouse.move(2, 2);
   const screenshotChecks = [];
@@ -2282,7 +2302,30 @@ export async function runResponsiveStep(ctx) {
     return check;
   };
 
-  await openActiveCampaign(page, storyTitle);
+  // Leave any mounted play view first: a mounted reader persists its in-memory
+  // hint state back to storage, which would overwrite a seed written now.
+  await browserProof.backToCampaigns(page);
+  // Retire every first-run hint in this browser context before the campaign
+  // mounts. The wheel monotonicity check below measures scroll-driven p in a
+  // hint-stable state: by design a hint showing or hiding re-measures the
+  // compact bar height and animates, which moves p independently of scroll.
+  // First-run hints are orthogonal onboarding (covered by the CP6 hint proof
+  // in its own browser context), so this step seeds the returning-player state
+  // where every hint is retired. The wheel asserts below are unchanged: 8 real
+  // wheel steps each way at both viewport sizes.
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "tavola:hints:v1",
+      JSON.stringify({
+        retiredIds: ["check", "turn", "here", "scenes", "chapters", "records", "ideas", "reading"],
+        turnId: null,
+        hintId: null,
+      }),
+    );
+  });
+  const openedStory = await browserProof.openCampaignViaUi(page, storyTitle);
+  assert.equal(openedStory.screen, "play", `${storyTitle} opens in Play`);
+  await browserProof.waitForPlay(page);
   await ui.setNarrow();
   const normal = await inspectPlayScreen(page, "Play at 390 CSS px");
   await captureOn(page, "final-390-play.png", '[data-testid="composer"]', {
@@ -2377,6 +2420,62 @@ export async function runResponsiveStep(ctx) {
   );
   await page.keyboard.press("Escape");
   await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+
+  // Menu drawer at 390 CSS px: keyboard open, Tab containment, Escape restore,
+  // Records destination and Back to the story, no horizontal overflow, and no
+  // model calls for any of it.
+  const callsBeforeMenu390 = provider.totalCalls();
+  const menuButton390 = element.locator('[data-testid="menu-button"]');
+  await menuButton390.focus();
+  await page.keyboard.press("Enter");
+  await playDrawer.waitFor({ state: "visible", timeout: 10_000 });
+  const menuPanel390 = element.locator('[data-testid="menu-panel"]');
+  await menuPanel390.waitFor({ state: "visible", timeout: 10_000 });
+  for (let press = 0; press < 8; press += 1) {
+    await page.keyboard.press("Tab");
+    const ok = await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const dialog = root.querySelector('[data-testid="play-drawer"]');
+      const active = root.activeElement;
+      return Boolean(dialog && active && dialog.contains(active) && active.getClientRects().length > 0);
+    });
+    assert.equal(ok, true, `Menu drawer at 390px Tab press ${press + 1} stays on visible controls`);
+  }
+  await browserProof.waitForDrawerSettled(page, "play-drawer");
+  const overflowMenu390 = await browserProof.measureTavolaOverflow(page);
+  assert.equal(
+    overflowMenu390.ok,
+    true,
+    `Menu drawer at 390px has no horizontal overflow: ${JSON.stringify(overflowMenu390)}`,
+  );
+  await page.keyboard.press("Escape");
+  await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
+  assert.equal(
+    await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      return root.activeElement?.getAttribute("data-testid") === "menu-button";
+    }),
+    true,
+    "Escape from Menu drawer at 390px restores focus to the Menu button",
+  );
+
+  // Menu > Records at 390px opens the Records subview with its section switch;
+  // Back to the story returns to the play view without overflow.
+  await menuButton390.click();
+  await menuPanel390.waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="menu-records"]').click();
+  await element.locator('[data-testid="records-switch"]').waitFor({ state: "visible", timeout: 10_000 });
+  await element.locator('[data-testid="records-world"]').click();
+  await element.locator('[data-testid="campaign-world"]').waitFor({ state: "visible", timeout: 10_000 });
+  const overflowRecords390 = await browserProof.measureTavolaOverflow(page);
+  assert.equal(
+    overflowRecords390.ok,
+    true,
+    `Records subview at 390px has no horizontal overflow: ${JSON.stringify(overflowRecords390)}`,
+  );
+  await element.locator('[data-testid="subview-back"]').click();
+  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+  assert.equal(provider.totalCalls(), callsBeforeMenu390, "Menu navigation at 390px made no model calls");
 
   // Scene-heading time mouse target vs Turn time keyboard target.
   const sceneTimeTarget = element.locator(".play-ui .scene-time-link").first();
@@ -3105,6 +3204,31 @@ export async function runResponsiveStep(ctx) {
       true,
       `200% expanded no overflow: ${JSON.stringify(overflowAt200Expanded)}`,
     );
+
+    // The Menu drawer and the Records subview stay inside the viewport at 200%
+    // text on a 390px phone.
+    const zoomShell = zoomPage.locator("marinara-capability-tavola").first();
+    const zoomMenuButton = zoomShell.locator('[data-testid="menu-button"]');
+    await zoomMenuButton.click();
+    const zoomMenuPanel = zoomShell.locator('[data-testid="menu-panel"]');
+    await zoomMenuPanel.waitFor({ state: "visible", timeout: 10_000 });
+    await browserProof.waitForDrawerSettled(zoomPage, "play-drawer");
+    const overflowAt200Menu = await browserProof.measureTavolaOverflow(zoomPage);
+    assert.equal(
+      overflowAt200Menu.ok,
+      true,
+      `200% Menu drawer no overflow: ${JSON.stringify(overflowAt200Menu)}`,
+    );
+    await zoomShell.locator('[data-testid="menu-records"]').click();
+    await zoomShell.locator('[data-testid="records-switch"]').waitFor({ state: "visible", timeout: 10_000 });
+    const overflowAt200Records = await browserProof.measureTavolaOverflow(zoomPage);
+    assert.equal(
+      overflowAt200Records.ok,
+      true,
+      `200% Records subview no overflow: ${JSON.stringify(overflowAt200Records)}`,
+    );
+    await zoomShell.locator('[data-testid="subview-back"]').click();
+    await zoomShell.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
 
     const zoomCheck = await inspectPlayScreen(zoomPage, "Play at 200% text and 390 CSS px");
     await captureOn(zoomPage, "final-390-zoom200-play.png", '[data-testid="composer"]', {
