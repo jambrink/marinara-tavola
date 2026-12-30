@@ -353,6 +353,31 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   await importedRow.waitFor({ state: "visible", timeout: 20_000 });
   await importedRow.locator('[data-testid="campaign-action"]').click();
   await browserProof.waitForPlay(page);
+  // A restored head Turn that is an unrevealed instant check shows its Roll
+  // card first and holds back prose and art. The reveal list is device-local
+  // and keyed by Turn id, so the remapped copy stages again. Reveal it like a
+  // player; the reveal is client-only and makes no provider call.
+  await waitForCondition(
+    async () =>
+      (await element.locator('[data-testid="instant-check-card"]').count()) > 0 ||
+      (await element.locator('[data-testid="story"]').count()) > 0,
+    20_000,
+    "imported Play shows the story or a staged Roll card",
+  );
+  if ((await element.locator('[data-testid="instant-check-card"]').count()) > 0) {
+    const stagedRoll = element.locator('[data-testid="instant-check-roll"]');
+    await waitForCondition(
+      async () => ((await stagedRoll.count()) > 0 ? await stagedRoll.isEnabled().catch(() => false) : false),
+      15_000,
+      "staged Roll enabled on the imported campaign",
+    );
+    await stagedRoll.click();
+    await element
+      .locator('[data-testid="instant-check-card"]')
+      .waitFor({ state: "detached", timeout: 15_000 });
+    await element.locator('[data-testid="roll-result"]').waitFor({ state: "visible", timeout: 10_000 });
+    results.stagedHeadReveal = true;
+  }
   await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 20_000 });
   await waitForCondition(
     async () =>
