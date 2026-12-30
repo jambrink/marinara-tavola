@@ -602,7 +602,10 @@ export async function selectSetupRoleConnectionViaUi(page, role, connectionName)
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
   const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
-  await row.waitFor({ state: "visible", timeout: 20_000 });
+  await row.waitFor({ state: "visible", timeout: 20_000 }).catch(async (error) => {
+    const text = await dialog.evaluate((node) => (node.textContent ?? "").slice(0, 1000));
+    throw new Error(`${copy.label} picker row ${connectionName} not found: ${text}`, { cause: error });
+  });
   const modelPromise = waitForConnectionModel(page);
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
@@ -627,7 +630,10 @@ export async function selectSetupImageConnectionViaUi(page, connectionName) {
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
   const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
-  await row.waitFor({ state: "visible", timeout: 20_000 });
+  await row.waitFor({ state: "visible", timeout: 20_000 }).catch(async (error) => {
+    const text = await dialog.evaluate((node) => (node.textContent ?? "").slice(0, 1000));
+    throw new Error(`Image picker row ${connectionName} not found: ${text}`, { cause: error });
+  });
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
   const value = element.locator('[data-testid="setup-art-connection-value"]');

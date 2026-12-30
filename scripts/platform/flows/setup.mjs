@@ -30,6 +30,44 @@ export async function runSetupStep(ctx) {
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider is available for Setup");
+
+  // The image-kind picker lists image generation connections and reads its
+  // list when the host page loads, so create a dedicated local image
+  // connection (never called by this proof) before the first page load.
+  const multiImageAccountRes = await ctx.api("/api/connection-accounts", {
+    method: "POST",
+    body: {
+      name: "Setup Multi Image Account",
+      provider: "custom",
+      baseUrl: provider.baseUrl,
+      apiKey: "setup-multi-local-key",
+      model: "setup-multi-placeholder-chat",
+      treatAsLocalEndpoint: true,
+    },
+  });
+  assert.ok(
+    multiImageAccountRes.status === 200 || multiImageAccountRes.status === 201,
+    `multi image account HTTP ${multiImageAccountRes.status}`,
+  );
+  const multiImageAccountId = multiImageAccountRes.json?.account?.id;
+  assert.ok(typeof multiImageAccountId === "string", "multi image account id");
+  const multiImageRowRes = await ctx.api("/api/connections", {
+    method: "POST",
+    body: {
+      name: "Setup Multi Image Model",
+      provider: "image_generation",
+      imageGenerationSource: "openai",
+      baseUrl: provider.baseUrl,
+      model: "setup-multi-image-model",
+      accountId: multiImageAccountId,
+    },
+  });
+  assert.ok(
+    multiImageRowRes.status === 200 || multiImageRowRes.status === 201,
+    `multi image row HTTP ${multiImageRowRes.status}`,
+  );
+  const multiImageRowId = multiImageRowRes.json?.id;
+  assert.ok(typeof multiImageRowId === "string", "multi image row id");
   const mounted = await (async () => {
     await browserProof.openHomeAndTavola(page, ctx.engineBase);
     return element.evaluate((node) => Boolean(node.shadowRoot && node.shadowRoot.querySelector(".tavola")));
@@ -1014,42 +1052,6 @@ export async function runSetupStep(ctx) {
   ]) {
     assert.equal(multiBaseline.json?.settings?.[field], null, `baseline ${field} is null`);
   }
-  // The image-kind picker lists image generation connections, so create a
-  // dedicated local one (never called by this proof) like the art proof does.
-  const multiImageAccountRes = await ctx.api("/api/connection-accounts", {
-    method: "POST",
-    body: {
-      name: "Setup Multi Image Account",
-      provider: "custom",
-      baseUrl: provider.baseUrl,
-      apiKey: "setup-multi-local-key",
-      model: "setup-multi-placeholder-chat",
-      treatAsLocalEndpoint: true,
-    },
-  });
-  assert.ok(
-    multiImageAccountRes.status === 200 || multiImageAccountRes.status === 201,
-    `multi image account HTTP ${multiImageAccountRes.status}`,
-  );
-  const multiImageAccountId = multiImageAccountRes.json?.account?.id;
-  assert.ok(typeof multiImageAccountId === "string", "multi image account id");
-  const multiImageRowRes = await ctx.api("/api/connections", {
-    method: "POST",
-    body: {
-      name: "Setup Multi Image Model",
-      provider: "image_generation",
-      imageGenerationSource: "openai",
-      baseUrl: provider.baseUrl,
-      model: "setup-multi-image-model",
-      accountId: multiImageAccountId,
-    },
-  });
-  assert.ok(
-    multiImageRowRes.status === 200 || multiImageRowRes.status === 201,
-    `multi image row HTTP ${multiImageRowRes.status}`,
-  );
-  const multiImageRowId = multiImageRowRes.json?.id;
-  assert.ok(typeof multiImageRowId === "string", "multi image row id");
   await browserProof.newCampaignViaUi(page);
   const multiCheckboxIds = [
     "setup-narrator-save-default",
