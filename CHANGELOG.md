@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.1
+
+This release fixes how the play screen follows your reading and writing. It includes everything from 0.4.0.
+
+### Reading and writing
+
+- The hour colours and the background painting follow the reading line. They match the turn you read. They never use an unread or staged turn.
+
+- A send moves the story only when you are at the story end. The **Writing the story** status then scrolls fully into view above the bottom fade.
+
+- A deliberate upward scroll cancels the follow. Your own send never moves you while you reread. A new turn never scrolls you away from the turn you read.
+
+- Unread turns stay hidden until you read them. The masthead, Here & Now, and Story so far show your last read turn. A staged instant roll stays concealed until you tap Roll.
+
+- A quiet sign sits at the bottom of the story. It shows **Latest turn**, **New turn**, **Writing the story**, or **The turn was not written** when they are off screen. The Writing sign carries the timer. One timer shows the wait in one place. The waiting block carries it when you see it. The sign carries it otherwise, never both.
+
+### Phone bar and touch focus
+
+- On a phone, the action bar opens gradually as the story end approaches. When you raise the bar, the story text does not move, so the bar cannot flap.
+
+- A tap on the Write strip opens the bar. Here & Now and Ideas stay within reach. The keyboard opens only when you tap the text box.
+
+- On touch, an Idea tap fills the text box and never moves focus to it. After a branch, Continue draft, or Turn the page, focus moves to the Say and Do group. Focus never moves to the text box.
+
+### Cleanup
+
+- This release also includes code and test cleanup.
+
+**Save compatibility:** This release uses package version 0.4.1. It keeps save version 16 and backup format 16, the same as 0.4.0. Campaigns and backups from 0.4.0 keep working.
+
+Campaigns and backups from 0.3.0-beta.12 (save version 15) and all older versions remain unsupported. Old campaigns show as unsupported with a Remove action. Tavola refuses old backups, and the import writes nothing. There is no migration.
+
 ## 0.4.0
 
 This release adds the play-screen UI: a paged public reader, the new play screen with all check bands, save version 16 with named story lines and bookmarks, monotonic read state with cross-chapter Find and a safe Welcome back, device-local Look preferences with motion and hint rules, linked and generated art with deliberate painting, and both portable backups (story-only JSON and story + art ZIP). It also makes a chapter's conclusion approach over several turns instead of arriving in one forced reply, and updates the Plan-family conclusion rules, the Narrator direction texts, and the Records thread rules. It also includes everything from 0.3.0-beta.12.
