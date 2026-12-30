@@ -356,6 +356,49 @@ async function inspectPlayScreen(page, label) {
   };
 }
 
+// Click the live line chip once the reader has settled on the post-action
+// state. A branch or a tab switch commits on the server before the reader
+// re-renders: the line name comes from progress, but the chapter-closed state
+// is only determined once the reader chunks reach the new head
+// (data-reader-ready), and the two land in separate renders. A head that ended
+// a chapter then hides the line chip behind a local Turn the page button.
+// Wait for the name, the loaded head page, and a live-control snapshot that
+// holds across two polls, so a sample cannot catch the gap between the name
+// update and the chapter-closed class; then clear Turn the page when it
+// blocks the chip and click.
+async function clickLiveLineChip(element, chip, expectedName, label) {
+  const turnPage = element.locator('[data-testid="turn-page-button"]');
+  const dock = element.locator(".play-ui .dock");
+  let previousSnapshot = null;
+  let settled = null;
+  const settleDeadline = Date.now() + 20_000;
+  while (Date.now() < settleDeadline) {
+    const snapshot = {
+      name: ((await chip.textContent()) ?? "").includes(expectedName),
+      ready: (await dock.getAttribute("data-reader-ready")) === "true",
+      chipVisible: await chip.isVisible().catch(() => false),
+      turnPageVisible: (await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false)),
+    };
+    const key = JSON.stringify(snapshot);
+    if (snapshot.name && snapshot.ready && key === previousSnapshot) {
+      settled = snapshot;
+      break;
+    }
+    previousSnapshot = key;
+    await delay(300);
+  }
+  if (!settled) {
+    throw new Error(`${label}: line chip did not settle on ${expectedName} with the head page loaded`);
+  }
+  if (settled.turnPageVisible) {
+    // The head ended a chapter: the chapter-closed state hides the line chip
+    // behind a local Turn the page button. Clear it first.
+    await turnPage.click();
+  }
+  await chip.waitFor({ state: "visible", timeout: 10_000 });
+  await chip.click();
+}
+
 async function runCp4StoryLinesProof(ctx, page, captureOn) {
   const finite = ctx.flowResults.finite_story;
   assert.ok(finite?.campaignId && finite?.campaignTitle, "finite_story campaign available for CP4 checks");
@@ -610,21 +653,10 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
     "branch never rewrote the other line's tip backward",
   );
 
-  // If the chosen page ended a chapter, the live chapter-closed state shows Turn the page locally first.
-  const turnPageAfterBranch = element.locator('[data-testid="turn-page-button"]');
-  if ((await turnPageAfterBranch.count()) > 0 && (await turnPageAfterBranch.isVisible().catch(() => false))) {
-    await turnPageAfterBranch.click();
-  }
   const chip = element.locator('[data-testid="line-chip"]');
-  await chip.waitFor({ state: "visible", timeout: 10_000 });
-  await waitForCondition(
-    async () => ((await chip.textContent()) ?? "").includes("Platform side line"),
-    10_000,
-    "line chip shows the new line name",
-  );
+  await clickLiveLineChip(element, chip, "Platform side line", "branch");
 
   // 5. Lines drawer lists every real line; selecting the original line opens its own tip.
-  await chip.click();
   await element.locator('[data-testid="lines-panel"]').waitFor({ state: "visible", timeout: 10_000 });
   await waitForCondition(
     async () =>
@@ -689,18 +721,8 @@ async function runCp4StoryLinesProof(ctx, page, captureOn) {
       15_000,
       `${label}: live reader ready after switching from History to Play`,
     );
-    const tp = element.locator('[data-testid="turn-page-button"]');
-    if ((await tp.count()) > 0 && (await tp.isVisible().catch(() => false))) {
-      await tp.click();
-    }
     const chipAfter = element.locator('[data-testid="line-chip"]');
-    await chipAfter.waitFor({ state: "visible", timeout: 10_000 });
-    await waitForCondition(
-      async () => ((await chipAfter.textContent()) ?? "").includes(expectedLineName),
-      10_000,
-      `${label}: Play line chip shows updated line name ${expectedLineName}`,
-    );
-    await chipAfter.click();
+    await clickLiveLineChip(element, chipAfter, expectedLineName, label);
     await element.locator('[data-testid="lines-panel"]').waitFor({ state: "visible", timeout: 10_000 });
     await waitForCondition(
       async () => (await element.locator('[data-testid="line-row"]').count()) === expectedLineCount,
