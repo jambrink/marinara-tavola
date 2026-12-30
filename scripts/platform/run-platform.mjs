@@ -9,7 +9,10 @@ import { SAVE_VERSION } from "../../src/core/save-version.ts";
 import { runBackupStep } from "./flows/backup.mjs";
 import { runRollBandsStep } from "./flows/cp3-bands.mjs";
 import { runCp4LinesStep } from "./flows/cp4-story-lines.mjs";
-import { runCp6Step } from "./flows/cp6-look-hints.mjs";
+import { runCp6LookStep } from "./flows/cp6-look.mjs";
+import { runCp6MotionStep } from "./flows/cp6-motion.mjs";
+import { runCp6HintsStep } from "./flows/cp6-hints.mjs";
+import { runCp6IntegrationsStep } from "./flows/cp6-integrations.mjs";
 import { runCp7Step } from "./flows/cp7-art.mjs";
 import { runCp8Step } from "./flows/cp8-art-generation.mjs";
 import { runBeta9Step } from "./flows/due-knows.mjs";
@@ -165,8 +168,26 @@ const FLOW_STEPS = [
   },
   {
     id: "cp6_look",
-    title: "CP6 Look preferences, motion, staged reveal, and first-run hints",
-    run: runCp6Step,
+    title: "CP6 Look preferences: play notes, theme/text/art choices, Ideas preference",
+    run: runCp6LookStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp6_motion",
+    title: "CP6 motion preference and staged instant reveal",
+    run: runCp6MotionStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp6_hints",
+    title: "CP6 hints: first-turn lifecycle, check-hint geometry, corrupt-storage recovery",
+    run: runCp6HintsStep,
+    requires: INSTALLED_PREREQUISITES,
+  },
+  {
+    id: "cp6_integrations",
+    title: "CP6 integrations: phone hints, two-tab sync, chapter pagination",
+    run: runCp6IntegrationsStep,
     requires: INSTALLED_PREREQUISITES,
   },
   {

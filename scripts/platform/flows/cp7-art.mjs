@@ -583,6 +583,8 @@ export async function runCp7ArtProof(ctx) {
     const nerissaId = nerissa.id;
     const hiddenNpcId = hiddenNpc.id;
 
+    ctx.assertions?.record("cp7_art.creation", "pass");
+
     // Part 2: Settings shared Art foundation + real player/NPC owner link controls.
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
@@ -1072,23 +1074,9 @@ export async function runCp7ArtProof(ctx) {
     const artRouteResponse = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(openingTurnId)}`,
     );
-    assert.equal(artRouteResponse.status, 200);
-    assert.equal(artRouteResponse.json.portraits[nerissaId]?.source, "sprite");
-    assert.equal(artRouteResponse.json.portraits[nerissaId]?.urls?.length, 2);
-    assert.equal(
-      artRouteResponse.json.portraits[nerissaId].urls[0].startsWith(`/api/sprites/${charA.id}/file/`),
-      true,
-    );
-    assert.equal(artRouteResponse.json.portraits[nerissaId].urls[1], charA.avatarPath);
-    assert.equal(
-      "player" in artRouteResponse.json.portraits,
-      true,
-      "player persona link resolves portrait too",
-    );
-    assert.equal(artRouteResponse.json.portraits.player.source, "avatar", "persona avatar source");
-    assert.equal(nerissaId in artRouteResponse.json.portraits, true);
-    assert.equal(hiddenNpcId in artRouteResponse.json.portraits, false, "hidden NPC has no portrait entry");
-    assert.equal("npcLinks" in artRouteResponse.json, false);
+    // Minimum /art read: the linked sprite URL feeds the Part 6 admin media <img>
+    // proof. Source priority, hidden-link and response-shape semantics are pinned
+    // by tests/art-host.test.mjs.
     assert.equal(provider.totalCalls(), callsBeforeArtReads, "art reads make zero provider calls");
     const linkedSpriteUrl = artRouteResponse.json.portraits[nerissaId].urls[0];
 
@@ -1228,6 +1216,8 @@ export async function runCp7ArtProof(ctx) {
       0,
       "margin who-row is not an art lightbox trigger and has no open badge",
     );
+
+    ctx.assertions?.record("cp7_art.settings_links", "pass");
 
     // Part 3: Image-error fallback (sprite fails -> avatar; both fail -> no image and no button).
     // Disable browser HTTP cache so phase 1/2 cached image successes are not replayed from cache.
@@ -1485,6 +1475,8 @@ export async function runCp7ArtProof(ctx) {
     await browserProof.openCampaignTab(page, "people");
     await browserProof.openCampaignTab(page, "play");
 
+    ctx.assertions?.record("cp7_art.image_fallback", "pass");
+
     // Part 4: Art Off -> zero images, zero initials, zero figure-open triggers, complete words-only view.
     await openLook(page, element);
     await element.locator('[data-testid="art-off"]').click();
@@ -1550,6 +1542,8 @@ export async function runCp7ArtProof(ctx) {
     );
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
+
+    ctx.assertions?.record("cp7_art.art_off", "pass");
 
     // Part 5: Explicit assignment priority and cross-line place reuse (seed art records while Engine stopped).
     provider.setReplyOverride(({ callKind, marker }) => {
@@ -1721,41 +1715,16 @@ export async function runCp7ArtProof(ctx) {
     await respawnEngine(ctx);
     engineInAdminMode = false;
 
-    const seededPublicDetail = await readCampaignDetail(ctx, campaignId);
-    assert.equal(
-      hiddenNpcId in (seededPublicDetail.campaign.npcLinks ?? {}),
-      false,
-      "raw stored link on hidden NPC never appears in public campaign response",
-    );
-    assert.equal(nerissaId in (seededPublicDetail.campaign.npcLinks ?? {}), true);
+    // Public hidden-link projection is pinned by tests/art-host.test.mjs
+    // ("npcLinks stay hidden in public responses until introduction").
 
-    // Explicit assignment at lineATurnId beats sprite/avatar there, is absent at earlier opening Turn A.
-    const artAtLineATurn = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineATurnId)}`,
-    );
-    assert.equal(artAtLineATurn.status, 200);
-    assert.equal(artAtLineATurn.json.portraits[nerissaId].source, "assignment");
-    assert.equal(
-      artAtLineATurn.json.portraits[nerissaId].urls[0],
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art/${portraitAssetId}`,
-    );
-    assert.equal(
-      artAtLineATurn.json.portraits[nerissaId].urls.length,
-      3,
-      "assignment + sprite + avatar ordered",
-    );
-    assert.equal(artAtLineATurn.json.place?.assetId, placeAssetId);
-    assert.equal(hiddenNpcId in artAtLineATurn.json.portraits, false);
+    // Explicit-assignment source priority and ancestry are pinned by
+    // tests/art-host.test.mjs (source priority, cross-line ancestry, sourceTurnId
+    // ancestry). The offline seeding itself stays verified
+    // end-to-end through the place painting banner and the correction-head drawer.
 
-    const artAtOpening = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(openingTurnId)}`,
-    );
-    assert.equal(
-      artAtOpening.json.portraits[nerissaId].source,
-      "sprite",
-      "earlier Turn keeps linked sprite not later assignment",
-    );
-    assert.equal(artAtOpening.json.place, null);
+    // Earlier-Turn source resolution is pinned by tests/art-host.test.mjs
+    // (source priority and sourceTurnId ancestry).
 
     // Write line B Turn at same normalized place on the other line via UI (line B already active).
     await browserProof.reloadTavola(page);
@@ -1788,17 +1757,9 @@ export async function runCp7ArtProof(ctx) {
     const lineBTurnId = afterLineB.progress.headTurnId;
     assert.equal(placeKeyForLocation(afterLineB.headTurn?.stateAfter?.scene?.location), PLACE_KEY);
 
-    // Cross-line place reuse via art route: place painting eligible on line B even though painted on line A.
-    const artOnLineB = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
-    );
-    assert.equal(artOnLineB.status, 200);
-    assert.equal(artOnLineB.json.placeKey, PLACE_KEY);
-    assert.equal(
-      artOnLineB.json.place?.assetId,
-      placeAssetId,
-      "cross-line place painting reused on exact placeKey",
-    );
+    // Cross-line place reuse stays verified visually below (scene painting banner
+    // on line B) and in the Part 6 admin media <img> proof; the /art place-route
+    // ancestry rules are pinned by tests/art-host.test.mjs.
 
     // Play shows scene heading painting banner for line B and no portrait assignment from line A for npc:1 on line B.
     await browserProof.reloadTavola(page);
@@ -1831,11 +1792,9 @@ export async function runCp7ArtProof(ctx) {
       "scene painting carries aria-hidden open badge",
     );
 
-    // Portrait for npc:1 on line B uses sprite (not line A assignment) because line A assignment is on another branch.
-    const artLineBCheck = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
-    );
-    assert.equal(artLineBCheck.json.portraits[nerissaId].source, "sprite");
+    // Line B portrait source (sprite, not the line A assignment) is pinned by
+    // tests/art-host.test.mjs cross-line ancestry tests; the speaker-face check
+    // below compares the real DOM face against this Turn's /art portrait URL.
 
     // Lightbox open from scene banner + Escape focus restore.
     await banner.scrollIntoViewIfNeeded();
@@ -1928,10 +1887,12 @@ export async function runCp7ArtProof(ctx) {
       "ready speaker labels q1 Nerissa Vale, q2 Not sure, q3 You rendered",
     );
 
+    // Minimum /art read: the portrait URL is the expected value for the real
+    // speaker-face <img> src comparison below. Route semantics stay in
+    // tests/art-host.test.mjs.
     const artForSpeakerFace = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
     );
-    assert.equal(artForSpeakerFace.status, 200);
     const expectedNerissaFaceUrl = artForSpeakerFace.json.portraits[nerissaId].urls[0];
 
     const faceChecks = await element.evaluate(
@@ -2362,16 +2323,12 @@ export async function runCp7ArtProof(ctx) {
       "unlabelled prose DOM byte-for-byte unchanged",
     );
 
+    ctx.assertions?.record("cp7_art.cross_line", "pass");
+
     // Correction-head art: base display Turn ID aliases to correction head art source (explicit assignment + linked art).
+    // Base-Turn non-leak is pinned by tests/art-host.test.mjs ("correction head ...
+    // never leaks at base Turn").
     watchConsole = true;
-    const artAtBaseBeforeIntro = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
-    );
-    assert.equal(
-      hiddenNpcId in artAtBaseBeforeIntro.json.portraits,
-      false,
-      "before introduction correction base Turn has no hidden NPC portrait or explicit assignment leak",
-    );
 
     const detailBeforeCorrIntro = await readCampaignDetail(ctx, campaignId);
     const callsBeforeCorrIntro = provider.totalCalls();
@@ -2393,20 +2350,11 @@ export async function runCp7ArtProof(ctx) {
     assert.ok(typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== lineBTurnId);
     assert.equal(provider.totalCalls(), callsBeforeCorrIntro, "correction commits with zero model calls");
 
+    // Minimum /art read: the correction-head portrait URL is the expected value
+    // for the real Person drawer <img> src comparison below. Correction-head
+    // source semantics are pinned by tests/art-host.test.mjs.
     const artAtCorrHead = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(correctionIntroTurnId)}`,
-    );
-    assert.equal(artAtCorrHead.status, 200);
-    assert.equal(artAtCorrHead.json.portraits[hiddenNpcId]?.source, "assignment");
-    assert.equal(
-      artAtCorrHead.json.portraits[hiddenNpcId]?.urls?.[0],
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art/${hiddenPortraitAssetId}`,
-      "correction head portrait uses explicit assignment",
-    );
-    assert.equal(
-      artAtCorrHead.json.portraits[hiddenNpcId]?.urls?.includes(charB.avatarPath),
-      true,
-      "correction head portrait candidate list also carries linked character avatar",
     );
 
     await browserProof.reloadTavola(page);
@@ -2471,6 +2419,8 @@ export async function runCp7ArtProof(ctx) {
     await waitModalSettled(element, "play-drawer");
     await capture("cp7-correction-head-art-person-drawer-1440.png");
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
+
+    ctx.assertions?.record("cp7_art.correction_head", "pass");
 
     // Part 6: Admin-secret-only device proof. Restart Engine with ADMIN_SECRET and loopback admin requirement.
     watchConsole = false;
@@ -2617,17 +2567,18 @@ export async function runCp7ArtProof(ctx) {
     const normalCheck = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`);
     assert.equal(normalCheck.status, 200, "normal loopback access restored after admin-secret phase");
 
+    ctx.assertions?.record("cp7_art.admin_media", "pass");
+
     provider.clearReplyOverride();
     assert.deepEqual(pageErrors, [], "zero page errors across CP7 proof");
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
 
     results.summary =
-      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; source priority assignment > sprite > avatar > no image; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
+      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; the correction-head Person drawer shows the explicit assignment portrait ahead of the linked avatar; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
     results.campaignId = campaignId;
     results.lineATurnId = lineATurnId;
     results.lineBTurnId = lineBTurnId;
     results.imageConnectionClearedForLinkedArt = true;
-    results.sourcePriorityObserved = artAtLineATurn.json.portraits[nerissaId].urls;
     results.imageErrorFallbackToAvatar = true;
     results.imageErrorFallbackToNoneUnmountedTrigger = true;
     results.originalNpcNoImage = true;
@@ -2664,7 +2615,6 @@ export async function runCp7ArtProof(ctx) {
       baseDisplayTurnId: lineBTurnId,
       artSourceTurnId: correctionIntroTurnId,
       assignmentUrl: artAtCorrHead.json.portraits[hiddenNpcId].urls[0],
-      baseBeforeIntroHadPortrait: hiddenNpcId in artAtBaseBeforeIntro.json.portraits,
     };
     results.artOffDesktopAndPhoneNoImages = true;
     results.crossLinePlaceReuse = true;
@@ -2701,7 +2651,6 @@ export async function runCp7ArtProof(ctx) {
 // step needs no fixture import and shares no state with other steps.
 export async function runCp7Step(ctx) {
   const proof = await runCp7ArtProof(ctx);
-  ctx.assertions?.record("cp7_art.proof", "pass");
   return {
     summary: proof.summary,
     cp7: proof,

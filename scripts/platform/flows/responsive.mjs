@@ -32,8 +32,9 @@ import { importFixtureEnvelope } from "./fixture-kit.mjs";
 // Core responsive layout step: Play at 390 CSS px and 200% text, phone action
 // bar, drawers, themes, earlier-page navigation. The former nested proofs are
 // now independent steps: look_follow (look-follow.mjs), touch_focus
-// (touch-focus.mjs), cp4_lines (cp4-story-lines.mjs), cp6_look
-// (cp6-look-hints.mjs), cp7_art (cp7-art.mjs), cp8_art (cp8-art-generation.mjs).
+// (touch-focus.mjs), cp4_lines (cp4-story-lines.mjs), cp6_look (cp6-look.mjs),
+// cp6_motion (cp6-motion.mjs), cp6_hints (cp6-hints.mjs), cp6_integrations
+// (cp6-integrations.mjs), cp7_art (cp7-art.mjs), cp8_art (cp8-art-generation.mjs).
 
 export async function runResponsiveStep(ctx) {
   const page = await ensureBrowserPage(ctx);

@@ -2898,13 +2898,17 @@ test("rail Due line uses sceneBarTurn so unread due records stay hidden until Tu
 });
 
 test("platform Load earlier keeps strict click and response-backed advancement checks", () => {
-  // Guard the strict load-earlier pattern in cp6-look-hints.mjs. The pattern
+  // Guard the strict load-earlier pattern in cp6-integrations.mjs. The pattern
   // moved here from cp3-bands.mjs when the roll-band proof was rewritten to
-  // use deterministic fixtures. See docs/evidence/tavola-ui/platform-harness/coverage-moves.md.
-  const src = readFileSync(new URL("../scripts/platform/flows/cp6-look-hints.mjs", import.meta.url), "utf8");
+  // use deterministic fixtures, then from cp6-look-hints.mjs when the CP6 proof
+  // split into independently selectable steps.
+  const src = readFileSync(
+    new URL("../scripts/platform/flows/cp6-integrations.mjs", import.meta.url),
+    "utf8",
+  );
   const start = src.indexOf("// Click real Load earlier turns");
   const end = src.indexOf("// Positive control:", start);
-  assert.ok(start >= 0 && end > start, "load-earlier block exists in cp6-look-hints.mjs");
+  assert.ok(start >= 0 && end > start, "load-earlier block exists in cp6-integrations.mjs");
   const block = src.slice(start, end);
   // Strict click: one click, no error swallowing.
   assert.ok(block.includes("await cElement.locator('[data-testid=\"load-earlier-turns\"]').click();"));

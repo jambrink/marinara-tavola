@@ -994,8 +994,9 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   );
 
   // 200% phone proof must measure real viewport intersection and never pass
-  // internal-scroll success when no overflow exists.
-  const cp6FlowSource = readSource("../scripts/platform/flows/cp6-look-hints.mjs");
+  // internal-scroll success when no overflow exists. The phone proof moved to
+  // cp6-integrations.mjs when the CP6 proof split into selectable steps.
+  const cp6FlowSource = readSource("../scripts/platform/flows/cp6-integrations.mjs");
   assert.ok(cp6FlowSource.includes("dockFootAllButtonsAtOrAboveInnerHeight"));
   assert.ok(cp6FlowSource.includes("hasInternalOverflow"));
   assert.ok(cp6FlowSource.includes("if (hasInternalOverflow)"));

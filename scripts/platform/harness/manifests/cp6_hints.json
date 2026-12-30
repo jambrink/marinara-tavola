@@ -1,0 +1,10 @@
+{
+  "flow": "cp6_hints",
+  "required": [
+    "cp6_hints.campaign",
+    "cp6_hints.first_turn",
+    "cp6_hints.check_hint",
+    "cp6_hints.corrupt_storage"
+  ],
+  "allowNotApplicable": []
+}

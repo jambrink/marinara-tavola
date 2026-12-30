@@ -292,6 +292,11 @@ export async function ensureTavolaOpen(page) {
   await tab.waitFor({ state: "attached", timeout: 60_000 });
   await dismissAppBanners(page);
   await dismissSeasonalGreeting(page);
+  // On small viewports the Engine chat sidebar opens as a full-screen sheet
+  // that covers the home tab bar (the seasonal Mari greeting does this in the
+  // December window), so close any visible Engine panel before touching the
+  // tab. Desktop side panels do not cover the tab bar and are left alone.
+  if ((page.viewportSize()?.width ?? 1440) <= 860) await closeMobileSidebar(page);
   const element = tavolaElement(page);
   if ((await element.count()) === 0) {
     await tab.click();

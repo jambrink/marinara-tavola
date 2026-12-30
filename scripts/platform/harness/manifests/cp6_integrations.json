@@ -1,0 +1,10 @@
+{
+  "flow": "cp6_integrations",
+  "required": [
+    "cp6_integrations.campaign",
+    "cp6_integrations.phone_hints",
+    "cp6_integrations.two_tab",
+    "cp6_integrations.chapter_pagination"
+  ],
+  "allowNotApplicable": []
+}

@@ -1,0 +1,5 @@
+{
+  "flow": "cp6_motion",
+  "required": ["cp6_motion.campaign", "cp6_motion.motion", "cp6_motion.staged_reveal"],
+  "allowNotApplicable": []
+}
