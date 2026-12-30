@@ -979,6 +979,48 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const dockRef = useRef<HTMLDivElement | null>(null);
   const stageWrapRef = useRef<HTMLDivElement | null>(null);
   const waitingBlockRef = useRef<HTMLDivElement | null>(null);
+  // Reading-position return for subview navigation. Entering History, Records
+  // or Campaign settings from the story unmounts the play-stage scroller, so
+  // the scroll offset and the focused story control are captured first and
+  // restored when Back to the story re-mounts it. Records inner-section
+  // changes never re-capture: only a play -> subview transition captures.
+  // The restore runs in the scroller's ref callback, which fires at commit
+  // time before paint and before passive effects, so no read-mark or scroll
+  // measurement ever observes the re-mounted scroller at offset 0.
+  const subviewReturnRef = useRef<{ scrollTop: number; focusTestId: string | null } | null>(null);
+  // The last story control that held focus. Opening the Menu moves focus into
+  // the drawer before the subview change runs, so the capture falls back to
+  // this remembered control instead of losing the player's place.
+  const storyFocusTestIdRef = useRef<string | null>(null);
+
+  const handleSubviewChange = (next: PlaySubview) => {
+    if (subview.kind === "play" && next.kind !== "play") {
+      const scroller = scrollRef.current;
+      const rootNode = layoutRef.current?.getRootNode();
+      const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
+      const focusInsideStory =
+        active instanceof HTMLElement && scroller !== null && scroller.contains(active);
+      const activeTestId =
+        focusInsideStory && active instanceof HTMLElement ? active.getAttribute("data-testid") : null;
+      subviewReturnRef.current = {
+        scrollTop: scroller?.scrollTop ?? 0,
+        focusTestId: activeTestId ?? storyFocusTestIdRef.current,
+      };
+    }
+    onSubviewChange(next);
+  };
+
+  const attachScrollerRef = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    const captured = subviewReturnRef.current;
+    if (node === null || !captured) return;
+    subviewReturnRef.current = null;
+    node.scrollTop = captured.scrollTop;
+    const focusTarget = captured.focusTestId
+      ? node.querySelector<HTMLElement>(`[data-testid="${CSS.escape(captured.focusTestId)}"]`)
+      : null;
+    (focusTarget ?? node).focus({ preventScroll: true });
+  }, []);
   // The dock's traded regions, attached once so the phone-bar measure/layout
   // paths read refs instead of re-querying the dock every pass.
   const composerRegionRef = useRef<HTMLElement | null>(null);
@@ -4189,7 +4231,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         <button
                           type="button"
                           data-testid="records-failed-history"
-                          onClick={() => onSubviewChange({ kind: "history" })}
+                          onClick={() => handleSubviewChange({ kind: "history" })}
                         >
                           History
                         </button>
@@ -4282,7 +4324,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               return;
             }
             const next = subviewForMenuDestination(destination);
-            if (next) onSubviewChange(next);
+            if (next) handleSubviewChange(next);
           }}
         />
       );
@@ -4816,11 +4858,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 <div
                   className={`scroll${reducedMotion ? "" : " smooth-scroll"}`}
                   id="tavola-story-scroll"
-                  ref={scrollRef}
+                  ref={attachScrollerRef}
                   tabIndex={0}
                   role="region"
                   aria-label={isLiveView ? "Story text" : "Earlier chapter"}
                   data-testid="story-scroll"
+                  onFocusCapture={(event) => {
+                    const target = event.target;
+                    if (target instanceof HTMLElement) {
+                      storyFocusTestIdRef.current = target.getAttribute("data-testid");
+                    }
+                  }}
                 >
                   {readerLoading && chunks.length === 0 ? (
                     <p className="stream-note" data-testid="reader-loading">
@@ -5004,7 +5052,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                   type="button"
                                   className="btn secondary"
                                   data-testid="play-open-settings"
-                                  onClick={() => onSubviewChange({ kind: "settings" })}
+                                  onClick={() => handleSubviewChange({ kind: "settings" })}
                                 >
                                   Open Settings
                                 </button>
@@ -5791,7 +5839,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 type="button"
                 className="btn secondary"
                 data-testid="subview-back"
-                onClick={() => onSubviewChange(PLAY_SUBVIEW_PLAY)}
+                onClick={() => handleSubviewChange(PLAY_SUBVIEW_PLAY)}
               >
                 Back to the story
               </button>
@@ -5817,7 +5865,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                     className="records-switch-btn"
                     data-testid={`records-${section.id}`}
                     aria-pressed={subview.section === section.id}
-                    onClick={() => onSubviewChange({ kind: "records", section: section.id })}
+                    onClick={() => handleSubviewChange({ kind: "records", section: section.id })}
                   >
                     {section.label}
                   </button>
