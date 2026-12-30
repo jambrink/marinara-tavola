@@ -519,6 +519,14 @@ export async function runBeta9Step(ctx) {
     "People keeps the corrected knows list after reload",
   );
 
+  // Record high-level required assertion outcomes. Each ID corresponds to a
+  // major proof area verified by the assertions above; reaching this point
+  // means every node:assert check in that area passed.
+  ctx.assertions?.record("beta9.say_hide_rule", "pass");
+  ctx.assertions?.record("beta9.due_knows_records", "pass");
+  ctx.assertions?.record("beta9.no_model_corrections", "pass");
+  ctx.assertions?.record("beta9.reload_persistence", "pass");
+
   return {
     summary:
       "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The quoted Say line hid through the rule in Play with GM notes off and on and in History with GM notes off and on. History GM notes off rendered no Say or disclosure row and kept this non-verbatim fixture's exact words out of view. History GM notes on showed history-gm-hidden-say with the exact Your words (hidden above the prose): text, and no sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",

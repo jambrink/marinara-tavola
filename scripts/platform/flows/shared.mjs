@@ -4,7 +4,6 @@ import path from "node:path";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { DEFAULT_TAVOLA_SETTINGS } from "../../../src/core/settings.ts";
 import * as browserProof from "../browser-proof.mjs";
-import { attachPageTails, createPageTails } from "../harness/failure.mjs";
 import { SCRIPTED_MODEL_ID, startScriptedProvider } from "../scripted-provider.mjs";
 import { PACKAGE_ID, delay } from "../support.mjs";
 
@@ -166,13 +165,15 @@ export async function ensureBrowserPage(ctx) {
     ctx.browserLabel = path.isAbsolute(launched.label) ? path.basename(launched.label) : launched.label;
     ctx.browserVersion = launched.version;
     ctx.browserContext = await ctx.browser.newContext({ viewport: { width: 1440, height: 900 } });
+    ctx.page = await ctx.browserContext.newPage();
+    // Register the shared context so failure capture, tracing, and tails cover
+    // it alongside any custom contexts flows register later.
+    const entry = ctx.browserRegistry.register(ctx.browserContext, ctx.page, "shared");
+    ctx.pageTails = entry.tails;
     // Start a lightweight trace (no screenshots or DOM snapshots) so a failure
     // can retain the action, console, and network log. The runner stops and
     // discards the trace on success and saves it only on failure.
-    await ctx.browserContext.tracing.start({ screenshots: false, snapshots: false });
-    ctx.page = await ctx.browserContext.newPage();
-    ctx.pageTails = createPageTails();
-    attachPageTails(ctx.page, ctx.pageTails);
+    await ctx.browserRegistry.startTracing(entry);
   }
   return ctx.page;
 }

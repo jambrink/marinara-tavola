@@ -1,0 +1,13 @@
+{
+  "flow": "story",
+  "required": [
+    "story.pitch_approval",
+    "story.opening_phases",
+    "story.say_do_turns",
+    "story.checks_and_rolls",
+    "story.records_failure",
+    "story.speaker_labels",
+    "story.turn_notes"
+  ],
+  "allowNotApplicable": []
+}

@@ -1,0 +1,12 @@
+{
+  "flow": "history",
+  "required": [
+    "history.typed_pitch_opening",
+    "history.save_point",
+    "history.regeneration",
+    "history.gm_data_block",
+    "history.version_navigation",
+    "history.turn_notes"
+  ],
+  "allowNotApplicable": []
+}

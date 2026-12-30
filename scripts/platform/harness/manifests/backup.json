@@ -1,0 +1,12 @@
+{
+  "flow": "backup",
+  "required": [
+    "backup.export_format",
+    "backup.format_refusal",
+    "backup.import_remap",
+    "backup.defaults_fill",
+    "backup.missing_connection",
+    "backup.portable_zip"
+  ],
+  "allowNotApplicable": []
+}

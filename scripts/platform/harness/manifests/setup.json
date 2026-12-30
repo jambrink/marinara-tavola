@@ -1,0 +1,12 @@
+{
+  "flow": "setup",
+  "required": [
+    "setup.guided_flow",
+    "setup.pitch_review",
+    "setup.records_picker",
+    "setup.settings_screen",
+    "setup.conflict_reload",
+    "setup.draft_save"
+  ],
+  "allowNotApplicable": []
+}

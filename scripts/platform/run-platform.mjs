@@ -28,8 +28,13 @@ import {
   writeArtifactManifest,
   writeJsonAtomic,
 } from "./harness/evidence.mjs";
-import { captureFailureEvidence, createPageTails } from "./harness/failure.mjs";
-import { createProgress, DEFAULT_STEP_TIMEOUT_MS, withWatchdog } from "./harness/progress.mjs";
+import { captureFailureEvidence, createBrowserRegistry, createPageTails } from "./harness/failure.mjs";
+import {
+  boundedJoin,
+  createProgress,
+  createStepWatchdog,
+  DEFAULT_STEP_TIMEOUT_MS,
+} from "./harness/progress.mjs";
 import { summaryMarkdown } from "./harness/summary.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import {
@@ -174,14 +179,13 @@ async function main() {
   const workDir = path.resolve(
     process.env.TAVOLA_PLATFORM_WORK_DIR || path.join(os.tmpdir(), `tavola-platform-${Date.now()}`),
   );
-  const evidenceDirExplicit = Boolean(process.env.TAVOLA_PLATFORM_EVIDENCE_DIR);
   const evidenceDir = path.resolve(
     process.env.TAVOLA_PLATFORM_EVIDENCE_DIR || path.join(workDir, "evidence"),
   );
   await mkdir(workDir, { recursive: true });
-  // Refuse a non-empty explicitly supplied evidence directory. The runner
+  // Refuse any non-empty evidence directory, explicit or defaulted. The runner
   // never deletes existing evidence; a fresh run needs a fresh directory.
-  await ensureFreshEvidenceDir(evidenceDir, { explicit: evidenceDirExplicit });
+  await ensureFreshEvidenceDir(evidenceDir);
 
   const credentials = {
     username: randomCredential(6, "tavola-"),
@@ -223,6 +227,7 @@ async function main() {
   };
 
   const progress = createProgress({ sanitize });
+  const browserRegistry = createBrowserRegistry();
   const resultsPath = path.join(evidenceDir, "platform-results.json");
   const summaryPath = path.join(evidenceDir, "platform-summary.md");
 
@@ -238,6 +243,16 @@ async function main() {
     }
   };
 
+  // Force-closes browser contexts and stops the Engine. Called by the watchdog
+  // on timeout so an orphaned flow cannot keep using shared resources. This
+  // kicks off async cleanup without awaiting; the bounded join in runStep
+  // gives the orphaned flow time to hit closed resources and settle.
+  const forceCloseResources = () => {
+    browserRegistry.closeAll().catch(() => undefined);
+    if (ctx.browser) ctx.browser.close().catch(() => undefined);
+    stopEngine(ctx.engineProcess, ctx.engineBase).catch(() => undefined);
+  };
+
   const ctx = {
     root: ROOT,
     engineDir,
@@ -251,6 +266,7 @@ async function main() {
     browserContext: null,
     page: null,
     pageTails: createPageTails(),
+    browserRegistry,
     browserChannel: null,
     browserLabel: null,
     browserVersion: null,
@@ -284,8 +300,13 @@ async function main() {
   let currentStep = null;
 
   // Runs one nested phase inside a step. Phase records carry their own id,
-  // title, status, duration, and error, and are persisted incrementally so a
-  // late failure retains every earlier phase result.
+  // title, status, duration, error, and failure evidence, and are persisted
+  // incrementally so a late failure retains every earlier phase result.
+  //
+  // Failure evidence is captured at the point of phase failure — before
+  // progress.fail pops the scope and before any context cleanup — so the
+  // active wait label, DOM snapshot, tails, and trace identify the actual
+  // failed phase.
   ctx.phase = async (phaseId, phaseTitle, fn) => {
     const parent = ctx.currentPhaseRecord ?? currentStep;
     const phaseRecord = {
@@ -294,6 +315,7 @@ async function main() {
       status: "failed",
       durationMs: 0,
       error: null,
+      failureEvidence: null,
       phases: [],
     };
     if (parent) (parent.phases ??= []).push(phaseRecord);
@@ -313,6 +335,17 @@ async function main() {
       phaseRecord.status = "failed";
       phaseRecord.durationMs = Date.now() - started;
       phaseRecord.error = sanitize(error instanceof Error ? error.message : String(error));
+      // Capture failure evidence NOW, while the phase scope is still active on
+      // the progress stack and contexts are still open.
+      try {
+        phaseRecord.failureEvidence = await captureFailureEvidence(ctx, {
+          label,
+          error,
+          sanitize,
+        });
+      } catch {
+        // Failure capture is best-effort; the original error is authoritative.
+      }
       progress.fail(label, error, { durationMs: phaseRecord.durationMs });
       await persistResults();
       throw error;
@@ -346,9 +379,11 @@ async function main() {
       const manifest = await loadRequiredAssertions(id);
       const recorded = recorder.results();
       if (!manifest) {
+        // A missing manifest fails the step. Every registered flow needs a
+        // checked-in manifest; "not declared" is not a passing state.
         return {
           declared: false,
-          ok: true,
+          ok: false,
           required: 0,
           passed: 0,
           missing: [],
@@ -356,20 +391,30 @@ async function main() {
           notApplicable: [],
           disallowedNotApplicable: [],
           extra: recorded.map((entry) => entry.id),
+          error: `No required-assertion manifest for flow "${id}". Add scripts/platform/harness/manifests/${id}.json with truthful required IDs.`,
         };
       }
       return checkRequiredAssertions(manifest, recorded);
     };
+    const stepPromise = Promise.resolve().then(() => fn(ctx));
+    const watchdog = createStepWatchdog({
+      timeoutMs: stepTimeoutMs(id),
+      label,
+      onTimeout: forceCloseResources,
+    });
     try {
-      const details = await withWatchdog(
-        Promise.resolve().then(() => fn(ctx)),
-        stepTimeoutMs(id),
-        label,
-      );
+      let details;
+      if (watchdog.promise) {
+        details = await Promise.race([stepPromise, watchdog.promise]);
+      } else {
+        details = await stepPromise;
+      }
+      watchdog.cancel();
       const assertionCheck = await resolveAssertions();
       stepRecord.assertions = assertionCheck;
       if (!assertionCheck.ok) {
         const problems = [];
+        if (assertionCheck.error) problems.push(assertionCheck.error);
         if (assertionCheck.missing.length > 0) {
           problems.push(`missing required: ${assertionCheck.missing.join(", ")}`);
         }
@@ -391,6 +436,15 @@ async function main() {
       await persistResults();
       return details;
     } catch (error) {
+      watchdog.cancel();
+      if (watchdog.fired) {
+        // The watchdog force-closed resources. Give the orphaned flow a
+        // bounded window to settle against closed resources before proceeding.
+        const joinResult = await boundedJoin(stepPromise, 5000);
+        if (joinResult === "timeout") {
+          stepRecord.watchdogJoinTimedOut = true;
+        }
+      }
       stepRecord.status = "failed";
       stepRecord.durationMs = Date.now() - started;
       stepRecord.error = sanitize(error instanceof Error ? error.message : String(error));
@@ -399,15 +453,21 @@ async function main() {
       } catch {
         // Keep the assertion record null when the manifest itself is broken.
       }
-      try {
-        stepRecord.failureEvidence = await captureFailureEvidence(ctx, {
-          label,
-          error,
-          sanitize,
-          tails: ctx.pageTails,
-        });
-      } catch {
-        // Failure capture is best-effort; the original error is authoritative.
+      // Capture step-level failure evidence only when no phase already captured
+      // it. A phase-level capture is more precise (it identifies the exact
+      // failed phase); a step-level capture fills in for failures outside any
+      // phase.
+      const phaseAlreadyCaptured = (stepRecord.phases ?? []).some((phase) => phase.failureEvidence != null);
+      if (!phaseAlreadyCaptured) {
+        try {
+          stepRecord.failureEvidence = await captureFailureEvidence(ctx, {
+            label,
+            error,
+            sanitize,
+          });
+        } catch {
+          // Failure capture is best-effort; the original error is authoritative.
+        }
       }
       progress.fail(label, error, { durationMs: stepRecord.durationMs });
       await persistResults();
@@ -563,16 +623,10 @@ async function main() {
     if (currentStep && currentStep.status !== "failed") currentStep.status = "failed";
   } finally {
     progress.stop();
-    // Stop and discard any tracing on the shared context when the run did not
-    // already save a failure trace. Successful runs carry no trace files.
-    if (ctx.browserContext) {
-      try {
-        await ctx.browserContext.tracing.stop();
-      } catch {
-        // Already stopped (failure capture saved it) or never started.
-      }
-      await ctx.browserContext.close().catch(() => undefined);
-    }
+    // Discard traces on all registered contexts for successful runs. Failure
+    // captures already saved their traces; discardTraces is a no-op for those.
+    await browserRegistry.discardTraces().catch(() => undefined);
+    await browserRegistry.closeAll().catch(() => undefined);
     if (ctx.browser) await ctx.browser.close().catch(() => undefined);
     const stopResult = await stopEngine(ctx.engineProcess, ctx.engineBase).catch(() => ({
       stopped: false,
@@ -630,6 +684,20 @@ async function main() {
     if (results.status === "passed" && !results.outputIsolation.workingTreeDistUnchangedByRun) {
       results.status = "failed";
     }
+
+    // --- Final evidence writes, ordered for consistency ---
+    //
+    // 1. Write results + summary (secrets scan still pending).
+    // 2. Discover actual evidence files and update results.evidenceFiles.
+    // 3. Write results + summary again with the discovered file list.
+    // 4. Run the secrets scan over the complete evidence set.
+    // 5. Record scan results, write final results + summary.
+    // 6. Build and write the atomic artifact manifest. This MUST succeed; a
+    //    green run without its manifest is a failed run.
+    // 7. Re-scan after the manifest write to confirm the final file set is
+    //    clean. The manifest contains only paths, sizes, and hashes, so it
+    //    cannot introduce new secret values.
+
     const secrets = [
       { label: "basic_auth_username", value: credentials.username },
       { label: "basic_auth_password", value: credentials.password },
@@ -639,8 +707,10 @@ async function main() {
       { label: "evidence", dir: evidenceDir, skipNames: new Set() },
       { label: "repo", dir: ROOT, skipNames: new Set(["node_modules", ".git"]), scanAllText: false },
     ];
-    // Discover the actual current-run evidence files (including nested
-    // artifacts) instead of trusting only the paths steps reported.
+
+    // Step 1-3: write results/summary, discover files, rewrite with the list.
+    await writeJsonAtomic(resultsPath, results);
+    await writeFile(summaryPath, summaryMarkdown(results), "utf8");
     const discovered = await discoverEvidenceFiles(evidenceDir).catch(() => []);
     const evidenceFiles = new Set(["platform-results.json", "platform-summary.md"]);
     for (const entry of discovered) {
@@ -649,6 +719,8 @@ async function main() {
     results.evidenceFiles = [...evidenceFiles].sort();
     await writeJsonAtomic(resultsPath, results);
     await writeFile(summaryPath, summaryMarkdown(results), "utf8");
+
+    // Step 4-5: secrets scan, record results, final write.
     const scanStarted = Date.now();
     const scan = await scanForSecrets({ roots: scanRoots, secrets });
     results.steps.push({
@@ -677,16 +749,33 @@ async function main() {
     results.runState = results.status === "passed" ? "completed" : "failed";
     await writeJsonAtomic(resultsPath, results);
     await writeFile(summaryPath, summaryMarkdown(results), "utf8");
-    // Atomic artifact manifest with current-run file sizes and hashes. Written
-    // on failed runs too, so a partial run still leaves a consistent record.
+
+    // Step 6: atomic artifact manifest. Failure here fails the run.
     try {
       const artifactManifest = await buildArtifactManifest(evidenceDir, {
         generatedAt: new Date().toISOString(),
         status: results.status,
       });
       await writeArtifactManifest(evidenceDir, artifactManifest);
-    } catch {
-      // The artifact manifest is best-effort; the results file is authoritative.
+    } catch (error) {
+      results.status = "failed";
+      results.runState = "failed";
+      results.artifactManifestError = sanitize(error instanceof Error ? error.message : String(error));
+      await writeJsonAtomic(resultsPath, results).catch(() => undefined);
+      await writeFile(summaryPath, summaryMarkdown(results), "utf8").catch(() => undefined);
+    }
+
+    // Step 7: confirm the final file set (now including the artifact manifest)
+    // is clean. Binary trace ZIPs are handled by the scanner's raw-byte search
+    // for long secrets; they are not decoded as text.
+    if (results.status === "passed") {
+      const finalScan = await scanForSecrets({ roots: scanRoots, secrets }).catch(() => null);
+      if (finalScan && !finalScan.passed) {
+        results.status = "failed";
+        results.runState = "failed";
+        results.finalScanFailures = finalScan.failures;
+        await writeJsonAtomic(resultsPath, results).catch(() => undefined);
+      }
     }
   }
   if (results.status !== "passed") process.exitCode = 1;

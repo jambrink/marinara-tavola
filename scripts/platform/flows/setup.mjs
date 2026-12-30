@@ -1217,6 +1217,16 @@ export async function runSetupStep(ctx) {
   // Restore the built-in baseline so later flows start from a known state.
   await resetTavolaSettingsDefaults(ctx);
 
+  // Record high-level required assertion outcomes. Each ID corresponds to a
+  // major proof area verified by the assertions above; reaching this point
+  // means every node:assert check in that area passed.
+  ctx.assertions?.record("setup.guided_flow", "pass");
+  ctx.assertions?.record("setup.pitch_review", "pass");
+  ctx.assertions?.record("setup.records_picker", "pass");
+  ctx.assertions?.record("setup.settings_screen", "pass");
+  ctx.assertions?.record("setup.conflict_reload", "pass");
+  ctx.assertions?.record("setup.draft_save", "pass");
+
   return {
     summary: `Setup checked the Planning and Records model defaults, kept a separate Records selection through create, save, and reload, and checked that Debug is on by default and saved. Guided Propose and Refine filled Edit setup with Confirm and no save or model call. Continue to pitch created a draft, reviewed the exact rendered pitch with its warning, marked the proposal stale after a field edit, and replaced it with a feedback-guided New pitch. The setup Pitch history block showed both pitch versions with the rewrite notes and raw output. Save without starting saved the exact replacement pitch and edited tone as a ready draft. The browser also saved an edit, kept a stale save from overwriting newer data, and restored the Setup view, fields, and Story pitch after Reload latest and one page reload.`,
     browser: { label: ctx.browserLabel, version: ctx.browserVersion },

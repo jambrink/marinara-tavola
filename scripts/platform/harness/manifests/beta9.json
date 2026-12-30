@@ -1,0 +1,10 @@
+{
+  "flow": "beta9",
+  "required": [
+    "beta9.say_hide_rule",
+    "beta9.due_knows_records",
+    "beta9.no_model_corrections",
+    "beta9.reload_persistence"
+  ],
+  "allowNotApplicable": []
+}

@@ -1,12 +1,12 @@
 // Fresh per-run evidence directory enforcement and an atomic artifact manifest.
 //
-// The runner refuses a non-empty explicitly supplied evidence directory and
-// never deletes existing evidence. After the run it discovers the actual
-// current-run files (including nested evidence and failure artifacts) without
-// following symbolic links outside the evidence root, and writes
-// platform-artifacts.json atomically (temp file then rename) with per-file
-// sizes and SHA-256 hashes. The manifest is written on failed runs too, so a
-// partial run still leaves a consistent record of what exists.
+// The runner refuses any non-empty evidence directory — whether explicitly
+// supplied or defaulted — and never deletes existing evidence. After the run
+// it discovers the actual current-run files (including nested evidence and
+// failure artifacts) without following symbolic links outside the evidence
+// root, and writes platform-artifacts.json atomically (temp file then rename)
+// with per-file sizes and SHA-256 hashes. The manifest is written on failed
+// runs too, so a partial run still leaves a consistent record of what exists.
 
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -14,11 +14,12 @@ import path from "node:path";
 
 export const ARTIFACT_MANIFEST_NAME = "platform-artifacts.json";
 
-// Ensures the evidence directory is usable for a fresh run. When the directory
-// was explicitly supplied (TAVOLA_PLATFORM_EVIDENCE_DIR) and already exists
-// with any entries, the run refuses to start rather than mixing stale artifacts
-// into a new run. Returns { created }.
-export async function ensureFreshEvidenceDir(evidenceDir, { explicit }) {
+// Ensures the evidence directory is usable for a fresh run. Any existing
+// directory with entries is refused, regardless of whether the path was
+// explicitly supplied or defaulted: a reused work directory must not silently
+// mix stale artifacts into a new run. The runner never deletes existing
+// evidence. Returns { created }.
+export async function ensureFreshEvidenceDir(evidenceDir) {
   let entries;
   try {
     entries = await readdir(evidenceDir);
@@ -27,10 +28,10 @@ export async function ensureFreshEvidenceDir(evidenceDir, { explicit }) {
     await mkdir(evidenceDir, { recursive: true });
     return { created: true };
   }
-  if (explicit && entries.length > 0) {
+  if (entries.length > 0) {
     throw new Error(
-      `TAVOLA_PLATFORM_EVIDENCE_DIR is not empty (${entries.length} entries): ${evidenceDir}. ` +
-        "Supply a new empty directory; the runner never deletes existing evidence.",
+      `Evidence directory is not empty (${entries.length} entries): ${evidenceDir}. ` +
+        "Use a fresh directory; the runner never deletes existing evidence.",
     );
   }
   return { created: false };

@@ -1,0 +1,279 @@
+// Browser integration check for the harness failure-capture path.
+//
+// This script exercises the actual runner capture path with a real browser and
+// a custom (non-shared) context: it registers the context with the browser
+// registry, starts tracing, navigates to a minimal page hosting a
+// marinara-capability-tavola element, causes a deliberate bounded failure, and
+// captures failure evidence through captureFailureEvidence. It verifies that
+// the DOM snapshot, active wait label, console/request tails, and a non-empty
+// Playwright trace are retained and sanitized, and that a successful custom
+// context discards its trace.
+//
+// The deliberate fault is explicit, bounded, and impossible in normal runs: it
+// lives only in this script and throws a fixed error after a fixed navigation.
+//
+// Run directly: node scripts/platform/harness/browser-integration-check.mjs
+// Exits 0 when every check passes, 1 otherwise. Requires an installed Chrome
+// or Edge (same as the platform proof). Set TAVOLA_PLATFORM_BROWSER_CHANNEL to
+// select a channel or executable path.
+
+import { createServer } from "node:http";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { chromium } from "playwright-core";
+import { captureFailureEvidence, createBrowserRegistry } from "./failure.mjs";
+import { createProgress } from "./progress.mjs";
+
+const TEST_PAGE_HTML = `<!DOCTYPE html>
+<html>
+<head><title>Harness integration test</title></head>
+<body>
+<marinara-capability-tavola id="host"></marinara-capability-tavola>
+<script>
+  const host = document.getElementById("host");
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = \`
+    <div class="play-ui" data-testid="play-screen">
+      <div class="masthead" data-testid="masthead">Masthead</div>
+      <div data-testid="story-scroll" style="height:200px;overflow:auto">
+        <p>Story prose line one.</p>
+        <p>Story prose line two.</p>
+      </div>
+      <div class="dock" data-testid="dock">
+        <button data-testid="composer-send">Send</button>
+      </div>
+    </div>\`;
+  console.log("test-page-ready");
+  fetch("/api/probe").catch(() => {});
+</script>
+</body>
+</html>`;
+
+async function launchBrowser() {
+  const preferred = process.env.TAVOLA_PLATFORM_BROWSER_CHANNEL;
+  const attempts = [];
+  if (preferred) {
+    attempts.push({ channel: preferred });
+  } else {
+    attempts.push({ channel: "chrome" });
+    attempts.push({ channel: "msedge" });
+  }
+  let lastError;
+  for (const attempt of attempts) {
+    try {
+      return await chromium.launch({ headless: true, ...attempt });
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`No browser available: ${lastError?.message ?? "unknown"}`);
+}
+
+async function main() {
+  const evidenceDir = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-browser-test-"));
+  const results = [];
+  const check = (name, ok, detail = "") => {
+    results.push({ name, ok, detail });
+    console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
+  };
+
+  const server = createServer((req, res) => {
+    if (req.url === "/api/probe") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(TEST_PAGE_HTML);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  let browser;
+  try {
+    browser = await launchBrowser();
+  } catch (error) {
+    console.log(`SKIP: no browser available: ${error.message}`);
+    await new Promise((resolve) => server.close(resolve));
+    await rm(evidenceDir, { recursive: true, force: true });
+    process.exitCode = 0;
+    return;
+  }
+
+  const sanitizeSecrets = ["super-secret-token-12345", "C:\\private\\path"];
+  const sanitize = (value) => {
+    let out = String(value);
+    for (const secret of sanitizeSecrets) out = out.split(secret).join("[redacted]");
+    return out;
+  };
+
+  try {
+    // --- Scenario 1: custom context failure capture ---
+    const registry = createBrowserRegistry();
+    const progress = createProgress({ log: () => undefined, sanitize });
+    const customContext = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    const customPage = await customContext.newPage();
+
+    const entry = registry.register(customContext, customPage, "custom-test");
+    await registry.startTracing(entry);
+
+    progress.start("step integration");
+    progress.setWait("waiting for test page");
+    progress.start("phase integration/custom");
+    progress.setWait("waiting for shadow root");
+
+    await customPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await customPage.waitForSelector("marinara-capability-tavola");
+    // Emit a console message containing a secret to prove sanitization.
+    await customPage.evaluate((secret) => console.log(`leaked ${secret}`), sanitizeSecrets[0]);
+    await customPage.evaluate(() => fetch("/api/probe").catch(() => {}));
+    await customPage.waitForTimeout(200);
+
+    // Deliberate bounded fault: explicit, test-only, impossible in normal runs.
+    const deliberateError = new Error(`deliberate test fault with ${sanitizeSecrets[0]}`);
+
+    const evidence = await captureFailureEvidence(
+      {
+        progress,
+        evidenceDir,
+        browserRegistry: registry,
+        page: customPage,
+        pageTails: entry.tails,
+        scriptedProvider: null,
+        engineProcess: null,
+      },
+      {
+        label: "phase integration/custom",
+        error: deliberateError,
+        sanitize,
+      },
+    );
+
+    progress.fail("phase integration/custom", deliberateError);
+    progress.fail("step integration", deliberateError);
+
+    // Verify evidence contents.
+    check("evidence has error message", evidence.error.includes("deliberate test fault"));
+    check("evidence error is sanitized", !evidence.error.includes(sanitizeSecrets[0]));
+    check("evidence has stack", typeof evidence.stack === "string" && evidence.stack.length > 0);
+    check("evidence stack is sanitized", !evidence.stack.includes(sanitizeSecrets[0]));
+    check(
+      "evidence has active scopes",
+      Array.isArray(evidence.activeScopes) && evidence.activeScopes.length >= 2,
+      `scopes: ${evidence.activeScopes?.map((s) => s.label).join(" > ")}`,
+    );
+    check(
+      "evidence active wait identifies phase",
+      evidence.activeWait === "waiting for shadow root",
+      `got: ${evidence.activeWait}`,
+    );
+    check("evidence has pages array", Array.isArray(evidence.pages) && evidence.pages.length >= 1);
+    const firstPage = evidence.pages?.[0];
+    check("page evidence has URL", typeof firstPage?.url === "string" && firstPage.url.includes("127.0.0.1"));
+    check(
+      "page evidence has DOM snapshot",
+      typeof firstPage?.dom?.domSnapshot === "string" && firstPage.dom.domSnapshot.length > 100,
+      `length: ${firstPage?.dom?.domSnapshot?.length}`,
+    );
+    check("DOM snapshot contains play-ui", firstPage?.dom?.domSnapshot?.includes("play-ui") ?? false);
+    check(
+      "DOM snapshot contains story-scroll testid",
+      firstPage?.dom?.domSnapshot?.includes("story-scroll") ?? false,
+    );
+    check(
+      "page evidence has geometry",
+      firstPage?.dom?.viewport?.width === 800 && firstPage?.dom?.viewport?.height === 600,
+    );
+    check(
+      "console tail captured and sanitized",
+      evidence.consoleTail.length > 0 &&
+        !evidence.consoleTail.some((line) => line.includes(sanitizeSecrets[0])),
+      `entries: ${evidence.consoleTail.length}`,
+    );
+    check(
+      "request tail captured",
+      evidence.requestTail.length > 0,
+      `entries: ${evidence.requestTail.length}`,
+    );
+    check(
+      "trace file saved",
+      Array.isArray(evidence.traceFiles) && evidence.traceFiles.length > 0,
+      `files: ${evidence.traceFiles?.join(", ")}`,
+    );
+
+    // Verify the trace file exists and is non-empty.
+    if (evidence.traceFiles?.length > 0) {
+      const tracePath = path.join(evidenceDir, evidence.traceFiles[0]);
+      const traceStat = await stat(tracePath).catch(() => null);
+      check(
+        "trace file exists and is non-empty",
+        traceStat !== null && traceStat.size > 0,
+        `size: ${traceStat?.size}`,
+      );
+    }
+
+    await customContext.close().catch(() => undefined);
+
+    // --- Scenario 2: successful custom context discards trace ---
+    const registry2 = createBrowserRegistry();
+    const successContext = await browser.newContext();
+    const successPage = await successContext.newPage();
+    const entry2 = registry2.register(successContext, successPage, "custom-success");
+    await registry2.startTracing(entry2);
+    await successPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    await registry2.discardTraces();
+    await successContext.close().catch(() => undefined);
+
+    const filesAfterSuccess = await readdir(evidenceDir);
+    const tracesAfterSuccess = filesAfterSuccess.filter((name) => name.startsWith("trace-"));
+    check(
+      "successful context leaves no new trace",
+      tracesAfterSuccess.length === (evidence.traceFiles?.length ?? 0),
+      `traces: ${tracesAfterSuccess.join(", ")}`,
+    );
+
+    // --- Scenario 3: stack-safe progress ---
+    const lines = [];
+    const p2 = createProgress({ log: (line) => lines.push(line), sanitize: (s) => String(s) });
+    p2.start("step outer");
+    p2.setWait("outer wait");
+    p2.start("phase outer/inner");
+    p2.setWait("inner wait");
+    check("innermost wait is inner", p2.currentWait() === "inner wait");
+    p2.pass("phase outer/inner", { durationMs: 100 });
+    check("after phase pass, outer wait restored", p2.currentWait() === "outer wait");
+    check("after phase pass, outer label restored", p2.currentLabel() === "step outer");
+    p2.pass("step outer", { durationMs: 200 });
+    check("after step pass, no active scope", p2.currentLabel() === null);
+    check(
+      "START/PASS lines printed for both scopes",
+      lines.includes("START step outer") &&
+        lines.includes("START phase outer/inner") &&
+        lines.some((l) => l.startsWith("PASS phase outer/inner")) &&
+        lines.some((l) => l.startsWith("PASS step outer")),
+    );
+  } finally {
+    await browser.close().catch(() => undefined);
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed.`);
+  console.log(`Evidence directory: ${evidenceDir}`);
+
+  // Clean up only on success; keep evidence on failure for inspection.
+  if (failed.length === 0) {
+    await rm(evidenceDir, { recursive: true, force: true });
+    console.log("Evidence cleaned up (all checks passed).");
+  } else {
+    console.log("Evidence retained for inspection.");
+    process.exitCode = 1;
+  }
+}
+
+await main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

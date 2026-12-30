@@ -1261,6 +1261,17 @@ export async function runHistoryStep(ctx) {
   );
 
   const providerSummary = provider.summary();
+
+  // Record high-level required assertion outcomes. Each ID corresponds to a
+  // major proof area verified by the assertions above; reaching this point
+  // means every node:assert check in that area passed.
+  ctx.assertions?.record("history.typed_pitch_opening", "pass");
+  ctx.assertions?.record("history.save_point", "pass");
+  ctx.assertions?.record("history.regeneration", "pass");
+  ctx.assertions?.record("history.gm_data_block", "pass");
+  ctx.assertions?.record("history.version_navigation", "pass");
+  ctx.assertions?.record("history.turn_notes", "pass");
+
   return {
     summary:
       "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records prompt character sizes, estimated prompt token limits per attempt, prompt cuts, and provider prompt tokens separately without pre-rolled dice. Each call showed its raw model output in a collapsed section. Previous version and save-point load moved the head without provider calls. GM notes on the story campaign showed its model-written pitch history row with the opening pitch marker and raw output.",

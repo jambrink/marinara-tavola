@@ -16,7 +16,8 @@ import {
   writeArtifactManifest,
   writeJsonAtomic,
 } from "../scripts/platform/harness/evidence.mjs";
-import { createProgress, withWatchdog } from "../scripts/platform/harness/progress.mjs";
+import { createBrowserRegistry, createPageTails } from "../scripts/platform/harness/failure.mjs";
+import { boundedJoin, createProgress, createStepWatchdog } from "../scripts/platform/harness/progress.mjs";
 import { summaryMarkdown } from "../scripts/platform/harness/summary.mjs";
 
 // --- Assertion recorder ---
@@ -61,21 +62,25 @@ test("loadRequiredAssertions returns null for a flow with no manifest", async ()
   assert.equal(manifest, null);
 });
 
-test("loadRequiredAssertions loads the checked-in catalog manifest", async () => {
-  const manifest = await loadRequiredAssertions("catalog");
-  assert.ok(manifest);
-  assert.equal(manifest.flow, "catalog");
-  assert.ok(manifest.required.includes("catalog.http_200"));
-  assert.ok(manifest.required.includes("catalog.fetched_through_https"));
-  assert.equal(manifest.allowNotApplicable.size, 0);
-});
-
-test("loadRequiredAssertions loads the checked-in install manifest", async () => {
-  const manifest = await loadRequiredAssertions("install");
-  assert.ok(manifest);
-  assert.equal(manifest.flow, "install");
-  assert.ok(manifest.required.includes("install.http_200"));
-  assert.ok(manifest.required.includes("install.campaign_restored"));
+test("loadRequiredAssertions loads all checked-in manifests", async () => {
+  const flows = [
+    "catalog",
+    "install",
+    "setup",
+    "story",
+    "history",
+    "backup",
+    "beta9",
+    "finite_story",
+    "reader_return",
+    "responsive",
+  ];
+  for (const flow of flows) {
+    const manifest = await loadRequiredAssertions(flow);
+    assert.ok(manifest, `manifest for ${flow}`);
+    assert.equal(manifest.flow, flow);
+    assert.ok(manifest.required.length > 0, `${flow} has required IDs`);
+  }
 });
 
 // --- Required-assertion checking ---
@@ -160,7 +165,7 @@ test("formatRequired renders N/N for declared and 'not declared' otherwise", () 
   assert.equal(formatRequired(null), "not declared");
 });
 
-// --- Progress reporting ---
+// --- Stack-safe progress ---
 
 test("progress prints START, PASS with duration and required, and FAIL", () => {
   const lines = [];
@@ -198,42 +203,143 @@ test("progress sanitizes labels through the provided sanitize function", () => {
   assert.deepEqual(lines, ["START step <path>/run", "PASS step <path>/run"]);
 });
 
-test("withWatchdog rejects when the promise exceeds the budget", async () => {
-  const slow = new Promise((resolve) => setTimeout(() => resolve("done"), 5000));
-  await assert.rejects(withWatchdog(slow, 50, "step slow"), /Watchdog/u);
+test("progress is stack-safe: nested phase restores parent label and wait", () => {
+  const lines = [];
+  const progress = createProgress({ log: (line) => lines.push(line), sanitize: (s) => String(s) });
+  progress.start("step outer");
+  progress.setWait("outer wait");
+  assert.equal(progress.currentLabel(), "step outer");
+  assert.equal(progress.currentWait(), "outer wait");
+
+  progress.start("phase outer/inner");
+  progress.setWait("inner wait");
+  assert.equal(progress.currentLabel(), "phase outer/inner");
+  assert.equal(progress.currentWait(), "inner wait");
+
+  // Phase passes: parent scope is restored.
+  progress.pass("phase outer/inner", { durationMs: 100 });
+  assert.equal(progress.currentLabel(), "step outer");
+  assert.equal(progress.currentWait(), "outer wait");
+
+  // Step passes: no active scope remains.
+  progress.pass("step outer", { durationMs: 200 });
+  assert.equal(progress.currentLabel(), null);
+  assert.equal(progress.currentWait(), null);
+
+  assert.deepEqual(lines, [
+    "START step outer",
+    "START phase outer/inner",
+    "PASS phase outer/inner (0.1s)",
+    "PASS step outer (0.2s)",
+  ]);
 });
 
-test("withWatchdog resolves when the promise finishes in time", async () => {
-  const fast = Promise.resolve("ok");
-  const result = await withWatchdog(fast, 5000, "step fast");
-  assert.equal(result, "ok");
+test("progress is stack-safe: phase failure restores parent for subsequent work", () => {
+  const progress = createProgress({ log: () => undefined, sanitize: (s) => String(s) });
+  progress.start("step outer");
+  progress.setWait("outer wait");
+  progress.start("phase outer/inner");
+  progress.setWait("inner wait");
+  progress.fail("phase outer/inner", new Error("phase boom"));
+  // After phase failure, the parent step scope is still active.
+  assert.equal(progress.currentLabel(), "step outer");
+  assert.equal(progress.currentWait(), "outer wait");
+  // The step can continue and eventually pass or fail on its own.
+  progress.pass("step outer", { durationMs: 500 });
+  assert.equal(progress.currentLabel(), null);
 });
 
-test("withWatchdog passes through when timeoutMs is not positive", async () => {
-  const result = await withWatchdog(Promise.resolve("ok"), 0, "step x");
-  assert.equal(result, "ok");
+test("progress activeScopes returns the full stack with waits and elapsed", () => {
+  const progress = createProgress({ log: () => undefined, sanitize: (s) => String(s) });
+  progress.start("step outer");
+  progress.setWait("outer wait");
+  progress.start("phase outer/inner");
+  progress.setWait("inner wait");
+  const scopes = progress.activeScopes();
+  assert.equal(scopes.length, 2);
+  assert.equal(scopes[0].label, "step outer");
+  assert.equal(scopes[0].waitLabel, "outer wait");
+  assert.equal(scopes[1].label, "phase outer/inner");
+  assert.equal(scopes[1].waitLabel, "inner wait");
+  assert.ok(scopes[0].elapsedMs >= 0);
+  assert.ok(scopes[1].elapsedMs >= 0);
 });
 
-// --- Fresh evidence directory ---
+test("progress stop clears all scopes", () => {
+  const progress = createProgress({ log: () => undefined, sanitize: (s) => String(s) });
+  progress.start("step a");
+  progress.start("phase a/b");
+  progress.stop();
+  assert.equal(progress.currentLabel(), null);
+  assert.equal(progress.activeScopes().length, 0);
+});
+
+// --- Watchdog with cooperative settlement ---
+
+test("createStepWatchdog rejects when the budget expires and calls onTimeout", async () => {
+  let timeoutCalled = false;
+  const watchdog = createStepWatchdog({
+    timeoutMs: 50,
+    label: "step slow",
+    onTimeout: () => {
+      timeoutCalled = true;
+    },
+  });
+  assert.ok(watchdog.promise);
+  await assert.rejects(watchdog.promise, /Watchdog/u);
+  assert.equal(watchdog.fired, true);
+  assert.equal(timeoutCalled, true);
+});
+
+test("createStepWatchdog cancel prevents the timeout", async () => {
+  const watchdog = createStepWatchdog({ timeoutMs: 5000, label: "step fast" });
+  watchdog.cancel();
+  assert.equal(watchdog.fired, false);
+  // The promise never settles; that is expected after cancel.
+});
+
+test("createStepWatchdog with non-positive timeout returns null promise", () => {
+  const watchdog = createStepWatchdog({ timeoutMs: 0, label: "step x" });
+  assert.equal(watchdog.promise, null);
+  assert.equal(watchdog.fired, false);
+});
+
+test("boundedJoin returns settled when the promise resolves in time", async () => {
+  const result = await boundedJoin(Promise.resolve("ok"), 1000);
+  assert.equal(result, "settled");
+});
+
+test("boundedJoin returns settled when the promise rejects in time", async () => {
+  const result = await boundedJoin(Promise.reject(new Error("boom")), 1000);
+  assert.equal(result, "settled");
+});
+
+test("boundedJoin returns timeout when the promise is still pending", async () => {
+  const neverSettles = new Promise(() => {});
+  const result = await boundedJoin(neverSettles, 50);
+  assert.equal(result, "timeout");
+});
+
+// --- Fresh evidence directory (always refuses non-empty) ---
 
 test("ensureFreshEvidenceDir creates a missing directory", async () => {
   const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
   try {
     const target = path.join(base, "evidence");
-    const result = await ensureFreshEvidenceDir(target, { explicit: true });
+    const result = await ensureFreshEvidenceDir(target);
     assert.equal(result.created, true);
   } finally {
     await rm(base, { recursive: true, force: true });
   }
 });
 
-test("ensureFreshEvidenceDir refuses a non-empty explicitly supplied directory", async () => {
+test("ensureFreshEvidenceDir refuses any non-empty directory", async () => {
   const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
   try {
     const target = path.join(base, "evidence");
     await mkdir(target, { recursive: true });
     await writeFile(path.join(target, "stale.png"), "stale");
-    await assert.rejects(ensureFreshEvidenceDir(target, { explicit: true }), /is not empty/u);
+    await assert.rejects(ensureFreshEvidenceDir(target), /is not empty/u);
     // The stale file is untouched; the runner never deletes existing evidence.
     const { readFile } = await import("node:fs/promises");
     assert.equal(await readFile(path.join(target, "stale.png"), "utf8"), "stale");
@@ -242,25 +348,12 @@ test("ensureFreshEvidenceDir refuses a non-empty explicitly supplied directory",
   }
 });
 
-test("ensureFreshEvidenceDir accepts an empty explicitly supplied directory", async () => {
+test("ensureFreshEvidenceDir accepts an empty directory", async () => {
   const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
   try {
     const target = path.join(base, "evidence");
     await mkdir(target, { recursive: true });
-    const result = await ensureFreshEvidenceDir(target, { explicit: true });
-    assert.equal(result.created, false);
-  } finally {
-    await rm(base, { recursive: true, force: true });
-  }
-});
-
-test("ensureFreshEvidenceDir accepts a non-empty default (non-explicit) directory", async () => {
-  const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
-  try {
-    const target = path.join(base, "evidence");
-    await mkdir(target, { recursive: true });
-    await writeFile(path.join(target, "old.txt"), "old");
-    const result = await ensureFreshEvidenceDir(target, { explicit: false });
+    const result = await ensureFreshEvidenceDir(target);
     assert.equal(result.created, false);
   } finally {
     await rm(base, { recursive: true, force: true });
@@ -303,7 +396,6 @@ test("discoverEvidenceFiles records symlinks without following them", async () =
     assert.ok(link);
     assert.equal(link.kind, "symlink");
     assert.equal(link.sha256, null);
-    // The outside file content must not appear under the evidence root.
     assert.ok(!files.some((entry) => entry.path.includes("secret.txt")));
   } finally {
     await rm(base, { recursive: true, force: true });
@@ -371,6 +463,96 @@ test("writeArtifactManifest writes platform-artifacts.json atomically", async ()
   }
 });
 
+// --- Browser registry ---
+
+test("browser registry registers entries with tails", () => {
+  const registry = createBrowserRegistry();
+  const fakePage = { on: () => {} };
+  const fakeContext = { tracing: { start: async () => {}, stop: async () => {} }, close: async () => {} };
+  const entry = registry.register(fakeContext, fakePage, "test-context");
+  assert.equal(entry.label, "test-context");
+  assert.ok(entry.tails);
+  assert.deepEqual(entry.tails.console, []);
+  assert.deepEqual(entry.tails.requests, []);
+  assert.equal(entry.tracingStarted, false);
+  assert.equal(registry.entries().length, 1);
+});
+
+test("browser registry startTracing is idempotent", async () => {
+  const registry = createBrowserRegistry();
+  let startCount = 0;
+  const fakeContext = {
+    tracing: {
+      start: async () => {
+        startCount += 1;
+      },
+      stop: async () => {},
+    },
+    close: async () => {},
+  };
+  const entry = registry.register(fakeContext, null, "ctx");
+  await registry.startTracing(entry);
+  await registry.startTracing(entry);
+  assert.equal(startCount, 1);
+  assert.equal(entry.tracingStarted, true);
+});
+
+test("browser registry saveTraces uses unique counter-based names", async () => {
+  const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
+  try {
+    const registry = createBrowserRegistry();
+    const savedPaths = [];
+    const makeContext = () => ({
+      tracing: {
+        start: async () => {},
+        stop: async ({ path: savePath }) => {
+          savedPaths.push(savePath);
+        },
+      },
+      close: async () => {},
+    });
+    const e1 = registry.register(makeContext(), null, "a");
+    const e2 = registry.register(makeContext(), null, "b");
+    await registry.startTracing(e1);
+    await registry.startTracing(e2);
+    const saved = await registry.saveTraces(base, "step test");
+    assert.equal(saved.length, 2);
+    assert.notEqual(saved[0], saved[1]);
+    assert.ok(saved[0].includes("trace-step-test-1"));
+    assert.ok(saved[1].includes("trace-step-test-2"));
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("browser registry discardTraces stops without saving", async () => {
+  const registry = createBrowserRegistry();
+  let stopCount = 0;
+  let savedPath = null;
+  const fakeContext = {
+    tracing: {
+      start: async () => {},
+      stop: async (options) => {
+        stopCount += 1;
+        savedPath = options?.path ?? null;
+      },
+    },
+    close: async () => {},
+  };
+  const entry = registry.register(fakeContext, null, "ctx");
+  await registry.startTracing(entry);
+  await registry.discardTraces();
+  assert.equal(stopCount, 1);
+  assert.equal(savedPath, null);
+  assert.equal(entry.tracingStarted, false);
+});
+
+test("createPageTails returns empty bounded arrays", () => {
+  const tails = createPageTails();
+  assert.deepEqual(tails.console, []);
+  assert.deepEqual(tails.requests, []);
+});
+
 // --- Summary generation ---
 
 function baseResults() {
@@ -414,18 +596,33 @@ test("summary reports required N/N from assertion records", () => {
   assert.match(md, /Capability API: 1\.869/u);
 });
 
-test("summary reports 'not declared' for flows without a manifest", () => {
+test("summary reports missing manifest as a failure, not 'not declared'", () => {
   const results = baseResults();
+  results.status = "failed";
   results.steps.push({
-    id: "responsive",
-    title: "Responsive step",
-    status: "passed",
-    durationMs: 999,
-    assertions: { declared: false },
+    id: "setup",
+    title: "Setup step",
+    status: "failed",
+    durationMs: 50,
+    error: "Required assertion check failed",
+    assertions: {
+      declared: false,
+      ok: false,
+      required: 0,
+      passed: 0,
+      missing: [],
+      failed: [],
+      notApplicable: [],
+      disallowedNotApplicable: [],
+      extra: [],
+      error: 'No required-assertion manifest for flow "setup".',
+    },
     phases: [],
   });
   const md = summaryMarkdown(results);
-  assert.match(md, /Required assertions: not declared/u);
+  assert.match(md, /MISSING MANIFEST \(run fails\)/u);
+  assert.match(md, /Manifest error: No required-assertion manifest/u);
+  assert.ok(!md.includes("not declared (no checked-in manifest)"));
 });
 
 test("summary surfaces missing required IDs and disallowed not_applicable", () => {
@@ -457,7 +654,7 @@ test("summary surfaces missing required IDs and disallowed not_applicable", () =
   assert.match(md, /Error: Required assertion check failed/u);
 });
 
-test("summary renders nested phase records with timings", () => {
+test("summary renders nested phase records with timings and failure evidence", () => {
   const results = baseResults();
   results.steps.push({
     id: "responsive",
@@ -465,7 +662,17 @@ test("summary renders nested phase records with timings", () => {
     status: "failed",
     durationMs: 5000,
     error: "phase cp7 failed",
-    assertions: { declared: false },
+    assertions: {
+      declared: true,
+      ok: true,
+      required: 1,
+      passed: 1,
+      missing: [],
+      failed: [],
+      notApplicable: [],
+      disallowedNotApplicable: [],
+      extra: [],
+    },
     phases: [
       { id: "bands", title: "Roll bands", status: "passed", durationMs: 1000, phases: [] },
       {
@@ -474,6 +681,15 @@ test("summary renders nested phase records with timings", () => {
         status: "failed",
         durationMs: 4000,
         error: "click intercepted",
+        failureEvidence: {
+          label: "phase responsive/cp7",
+          activeWait: "waiting for art load",
+          activeScopes: [
+            { label: "step responsive", waitLabel: "Responsive step", elapsedMs: 5000 },
+            { label: "phase responsive/cp7", waitLabel: "waiting for art load", elapsedMs: 4000 },
+          ],
+          traceFiles: ["trace-phase-responsive-cp7-1.zip"],
+        },
         phases: [{ id: "cp7.setup", title: "Setup", status: "passed", durationMs: 500, phases: [] }],
       },
     ],
@@ -483,6 +699,9 @@ test("summary renders nested phase records with timings", () => {
   assert.match(md, /Phase cp7: failed \(4000 ms\)/u);
   assert.match(md, /Phase cp7\.setup: passed \(500 ms\)/u);
   assert.match(md, /Error: click intercepted/u);
+  assert.match(md, /Active wait: waiting for art load/u);
+  assert.match(md, /Scope path: step responsive > phase responsive\/cp7/u);
+  assert.match(md, /trace-phase-responsive-cp7-1\.zip/u);
 });
 
 test("summary does not repeat hand-written flow summary prose", () => {
@@ -493,7 +712,17 @@ test("summary does not repeat hand-written flow summary prose", () => {
     status: "passed",
     durationMs: 100,
     details: { summary: "HAND-WRITTEN CLAIM that everything passed perfectly." },
-    assertions: { declared: false },
+    assertions: {
+      declared: true,
+      ok: true,
+      required: 1,
+      passed: 1,
+      missing: [],
+      failed: [],
+      notApplicable: [],
+      disallowedNotApplicable: [],
+      extra: [],
+    },
     phases: [],
   });
   const md = summaryMarkdown(results);

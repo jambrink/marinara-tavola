@@ -2,10 +2,11 @@
 //
 // The narrative is generated from the structured results the runner recorded,
 // not from hand-written prose claims in flow return values. Each step reports
-// its status, duration, nested phases with their own timings, and required
-// assertion counts as "required: N/N" (or "not declared" when the flow has no
-// checked-in manifest). Environment and cleanup facts are kept. Hand-written
-// flow summaries stay in platform-results.json for machine reading but are not
+// its status, duration, nested phases with their own timings and failure
+// evidence, and required assertion counts as "required: N/N". A missing
+// manifest is a failure and is reported as such, never as a passing
+// "not declared". Environment and cleanup facts are kept. Hand-written flow
+// summaries stay in platform-results.json for machine reading but are not
 // repeated here, because prose claims can overstate what actually ran.
 
 import { formatRequired } from "./assertions.mjs";
@@ -18,8 +19,14 @@ function capabilityText(capabilityApi) {
 }
 
 function renderAssertionBlock(check, lines, indent = "") {
-  if (!check || check.declared !== true) {
-    lines.push(`${indent}- Required assertions: not declared (no checked-in manifest for this flow)`);
+  if (!check) {
+    lines.push(`${indent}- Required assertions: no record`);
+    return;
+  }
+  if (check.declared !== true) {
+    // A missing manifest is a failure, not a passing "not declared".
+    lines.push(`${indent}- Required assertions: MISSING MANIFEST (run fails)`);
+    if (check.error) lines.push(`${indent}- Manifest error: ${check.error}`);
     return;
   }
   lines.push(`${indent}- Required assertions: ${formatRequired(check)}`);
@@ -33,6 +40,18 @@ function renderAssertionBlock(check, lines, indent = "") {
   }
 }
 
+function renderFailureEvidence(evidence, lines, indent = "") {
+  if (!evidence) return;
+  const traces = evidence.traceFiles ?? (evidence.traceFile ? [evidence.traceFile] : []);
+  const traceText = traces.length > 0 ? ` (traces: ${traces.join(", ")})` : "";
+  lines.push(`${indent}- Failure evidence captured${traceText}; see platform-results.json`);
+  if (evidence.activeWait) lines.push(`${indent}  Active wait: ${evidence.activeWait}`);
+  const scopes = evidence.activeScopes ?? [];
+  if (scopes.length > 0) {
+    lines.push(`${indent}  Scope path: ${scopes.map((scope) => scope.label).join(" > ")}`);
+  }
+}
+
 function renderPhase(phase, lines, depth) {
   const indent = "  ".repeat(depth);
   lines.push(
@@ -40,6 +59,7 @@ function renderPhase(phase, lines, depth) {
   );
   if (phase.error) lines.push(`${indent}  Error: ${phase.error}`);
   if (phase.assertions) renderAssertionBlock(phase.assertions, lines, `${indent}  `);
+  renderFailureEvidence(phase.failureEvidence, lines, `${indent}  `);
   for (const child of phase.phases ?? []) renderPhase(child, lines, depth + 1);
 }
 
@@ -69,11 +89,7 @@ export function summaryMarkdown(results) {
     lines.push(`- Duration: ${step.durationMs} ms`);
     renderAssertionBlock(step.assertions, lines);
     if (step.error) lines.push(`- Error: ${step.error}`);
-    if (step.failureEvidence) {
-      lines.push(
-        `- Failure evidence captured${step.failureEvidence.traceFile ? ` (trace: ${step.failureEvidence.traceFile})` : ""}; see platform-results.json`,
-      );
-    }
+    renderFailureEvidence(step.failureEvidence, lines);
     for (const phase of step.phases ?? []) renderPhase(phase, lines, 0);
     lines.push("");
   });

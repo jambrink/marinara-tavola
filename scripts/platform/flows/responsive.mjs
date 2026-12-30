@@ -3402,6 +3402,19 @@ export async function runResponsiveStep(ctx) {
   const cp8Proof = await runCp8ArtGenerationProof(ctx, cp7Proof);
   screenshots.push(...cp8Proof.screenshots);
 
+  // Record high-level required assertion outcomes. Each ID corresponds to a
+  // major proof area verified by the assertions above; reaching this point
+  // means every node:assert check in that area passed.
+  ctx.assertions?.record("responsive.phone_bar", "pass");
+  ctx.assertions?.record("responsive.visual_shell", "pass");
+  ctx.assertions?.record("responsive.roll_bands", "pass");
+  ctx.assertions?.record("responsive.cp4_lines_bookmarks", "pass");
+  ctx.assertions?.record("responsive.cp6_look_hints", "pass");
+  ctx.assertions?.record("responsive.cp7_art", "pass");
+  ctx.assertions?.record("responsive.cp8_generation", "pass");
+  ctx.assertions?.record("responsive.look_turn_follow", "pass");
+  ctx.assertions?.record("responsive.touch_focus", "pass");
+
   return {
     summary:
       "One Play screen at 390 CSS px and at 200% host text size had no horizontal overflow and computed Tavola prose/control font sizes scaled ~2x with host root font size. At 200% desktop width, margin notes and every current turn control stayed inside the story scroller. Primary controls had labels, Try was removed, and collapsed Ideas activation, radio selection, and text entry worked by keyboard in both states. Live 390x700 phone reading showed useful prose minimums with Ideas closed (tucked) and open, preserved drafts across collapse/expand, kept masthead and dock footer inside visible host bounds after focus and scroll, and showed no stale Light masthead hover box. Stored roll bands rendered and were screenshotted in the real phone shell. CP4 checks verified bookmarks and Marked drawer with reload persistence, reader page browsing with zero line or head writes, earlier-page branching into a named line, and line switching to tips with zero provider calls. CP6 checks verified Look preferences and Play notes defaults/overrides, host/device reduced motion, click-only Ideas preference with collapsed-by-default semantics, staged instant reveal in both motion modes, first-time hint rules, check hint above the veil at 390x700, modal focus/inert containment, and no console errors. CP7 checks verified the shared Art generation foundation, owner link controls, art source priority, linked art without an image connection, image-error fallback, original unlinked and unintroduced NPC no-image rules, Art Off with no images or figure triggers, cross-line place painting reuse and lightbox focus, large floated speaker faces at phone and 200% zoom, and admin-secret-only <img> loading. CP8 checks used the deterministic image-gateway fake for exact prompt preview/review, linked and original portrait painting, place generation and measured grades, exact-place manual reuse, old-art retention on preview/provider failure, no automatic paid retry, no generation on re-entry, and neutral canvas-failure colours.",

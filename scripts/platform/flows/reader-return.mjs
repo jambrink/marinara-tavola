@@ -2819,6 +2819,16 @@ export async function runReaderReturnStep(ctx) {
 
     assert.deepEqual(pageErrors, [], `no page errors during CP5 browser proof: ${pageErrors.join("; ")}`);
 
+    // Record high-level required assertion outcomes. Each ID corresponds to a
+    // major proof area verified by the assertions above; reaching this point
+    // means every node:assert check in that area passed.
+    ctx.assertions?.record("reader_return.read_state", "pass");
+    ctx.assertions?.record("reader_return.welcome_back", "pass");
+    ctx.assertions?.record("reader_return.find_jump", "pass");
+    ctx.assertions?.record("reader_return.drafts", "pass");
+    ctx.assertions?.record("reader_return.retry_identity", "pass");
+    ctx.assertions?.record("reader_return.phone_states", "pass");
+
     return {
       summary:
         "Device-local monotonic read state per campaign and line, lazy-loaded cross-chapter Find and Story so far over reached public projections, Welcome back with unread New turn and browser-restart draft, bounded per-line drafts with pagehide flush and commit-only clearing, and Retry versus Check again passed on desktop and 390x700 phone.",

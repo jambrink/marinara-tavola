@@ -685,6 +685,14 @@ export async function runStoryEndStep(ctx) {
   assert.equal(provider.callsForScenario("chapterReplan").length, 1, "the campaign ran one chapter Replan");
   assert.equal(provider.callsForScenario("storyPlan").length, 1, "the campaign ran one Story Plan");
 
+  // Record high-level required assertion outcomes. Each ID corresponds to a
+  // major proof area verified by the assertions above; reaching this point
+  // means every node:assert check in that area passed.
+  ctx.assertions?.record("finite_story.chapter_progression", "pass");
+  ctx.assertions?.record("finite_story.story_end_cards", "pass");
+  ctx.assertions?.record("finite_story.touch_turn_page", "pass");
+  ctx.assertions?.record("finite_story.new_story_plan", "pass");
+
   return {
     summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. A hasTouch 390x700 context activated Turn the page at the story-end card: the bar opened to p=1, the Say/Do group took focus, the textarea did not, the draft stayed empty, and there was no horizontal overflow. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
     campaignId,
