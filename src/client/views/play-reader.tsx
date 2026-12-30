@@ -263,6 +263,7 @@ export interface PlayReaderViewProps {
   historyContent: ReactNode;
   recordsContent: ReactNode;
   settingsContent: ReactNode;
+  tavaSettingsContent: ReactNode;
   // A correction drawer target requested from outside this view (the History
   // records-failure Correct link). The drawer stack lives here, so the request
   // arrives as a prop and is acknowledged once the drawer opens.
@@ -393,6 +394,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     historyContent,
     recordsContent,
     settingsContent,
+    tavaSettingsContent,
     openCorrectionTarget = null,
     onOpenCorrectionTargetHandled,
     gmNotesOn,
@@ -5871,7 +5873,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   ? "History"
                   : subview.kind === "settings"
                     ? "Campaign settings"
-                    : "Records"}
+                    : subview.kind === "tavola-settings"
+                      ? "Tavola settings"
+                      : "Records"}
               </h2>
             </div>
             {subview.kind === "records" ? (
@@ -5899,7 +5903,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
               ? historyContent
               : subview.kind === "settings"
                 ? settingsContent
-                : recordsContent}
+                : subview.kind === "tavola-settings"
+                  ? tavaSettingsContent
+                  : recordsContent}
           </div>
         )}
       </div>

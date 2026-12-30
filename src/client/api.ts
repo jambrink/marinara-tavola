@@ -13,6 +13,7 @@ import type {
 import type { TavolaImageRequest } from "../core/art-generation.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
+import type { TavolaSettings } from "../core/settings.ts";
 import type { WorldTime } from "../core/world.ts";
 import type {
   ActActionKind,
@@ -56,7 +57,7 @@ export class TavolaApiError extends Error {
 }
 
 interface RequestOptions {
-  method: "GET" | "POST" | "PATCH";
+  method: "GET" | "POST" | "PUT" | "PATCH";
   path: string;
   body?: unknown;
   rawBody?: string | Uint8Array;
@@ -738,6 +739,7 @@ export interface CampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
   playerOwner?: OwnerRef | null;
@@ -1507,6 +1509,27 @@ export function getConnection(connectionId: string, signal?: AbortSignal): Promi
     path: `/connections/${encodeURIComponent(connectionId)}`,
     signal,
   });
+}
+
+// The Tavola-wide settings singleton. GET answers the built-in defaults with a
+// null revision when no settings document exists yet; PUT replaces the whole
+// shape under expectedRevision compare-and-set and answers 409 with the
+// current revision on a stale write.
+export interface TavolaSettingsView {
+  settings: TavolaSettings;
+  revision: number | null;
+}
+
+export interface TavolaSettingsPutInput extends TavolaSettings {
+  expectedRevision: number | null;
+}
+
+export function getTavolaSettings(signal?: AbortSignal): Promise<TavolaSettingsView> {
+  return requestJson({ method: "GET", path: "/settings", signal });
+}
+
+export function putTavolaSettings(input: TavolaSettingsPutInput): Promise<TavolaSettingsView> {
+  return requestJson({ method: "PUT", path: "/settings", body: input });
 }
 
 export async function getTurnResponse(

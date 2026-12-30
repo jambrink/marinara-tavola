@@ -6,7 +6,9 @@ import {
   getCampaign,
   getPlans,
   getSetupJob,
+  getTavolaSettings,
   patchCampaign,
+  putTavolaSettings,
   startGuidedSetup,
   startOpening,
   startPitchSetup,
@@ -18,15 +20,18 @@ import {
 import { codePointLength } from "../../core/canonical.ts";
 import { FAILURE_CODES } from "../../core/codes.ts";
 import { CAMPAIGN_LIMITS } from "../../core/campaign.ts";
+import type { TavolaSettings } from "../../core/settings.ts";
 import { GUIDED_LIMITS, PITCH_LIMITS, confirmGuidedSetup } from "../../core/setup.ts";
 import type { TavolaCapabilityProps } from "../props.ts";
 import { readSessionValue, writeSessionValue } from "../storage.ts";
 import {
   buildGuidedSetupInput,
   buildPitchSetupInput,
+  buildSaveAsDefaultSettingsBody,
   buildSetupCreateInput,
   buildSetupPatchInput,
   CAMPAIGN_FIELD_LAYOUT,
+  campaignDraftFromDefaults,
   campaignDraftStorageKey,
   campaignFieldsOverLimit,
   campaignStateLabel,
@@ -59,11 +64,16 @@ import {
   PLANNING_MODEL_LABEL,
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
+  SPEAKER_MODEL_HELP,
+  SPEAKER_MODEL_LABEL,
   connectionValueLabel,
   recordsModelDisplayLabel,
+  saveAsDefaultVisible,
   serializeCampaignDraft,
   serializeOpeningState,
   serializeSetupScratch,
+  setDraftDebugValue,
+  setDraftRoleValue,
   setupFormValidation,
   setupJobErrorTitle,
   setupScratchAfterConfirm,
@@ -79,6 +89,7 @@ import {
   setupScratchStartPitchJob,
   setupScratchStorageKey,
   setupStartIntent,
+  speakerConnectionDisplayLabel,
   storyPitchOverLimitMessage,
   STORE_RAW_MODEL_OUTPUT_HELP,
   STORE_RAW_MODEL_OUTPUT_LABEL,
@@ -131,6 +142,44 @@ function clearOpening(campaignId: string): void {
   writeSessionValue(openingStorageKey(campaignId), null);
 }
 
+// Untouched rows that still hold a value copied from the Tavola settings
+// defaults at draft creation say so; any manual pick clears the flag.
+function FromTavolaSettingsNote({ testId }: { testId: string }) {
+  return (
+    <p className="tavola-muted" data-testid={testId}>
+      From Tavola settings
+    </p>
+  );
+}
+
+// Offered on a Setup role row while that role has no Tavola default yet and
+// the row holds a concrete connection. Checked by default; unchecked, the
+// choice affects only this campaign.
+function SaveAsDefaultCheckbox({
+  testId,
+  checked,
+  disabled,
+  onChange,
+}: {
+  testId: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="tavola-muted" data-testid={`${testId}-label`}>
+      <input
+        type="checkbox"
+        data-testid={testId}
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />{" "}
+      Save as Tavola default
+    </label>
+  );
+}
+
 export function SetupView({
   initialCampaignId,
   capabilityProps,
@@ -148,9 +197,29 @@ export function SetupView({
 }) {
   const [loadedCampaignId] = useState<string | null>(initialCampaignId);
   const [activeCampaignId, setActiveCampaignId] = useState<string | null>(initialCampaignId);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">(
-    initialCampaignId ? "loading" : "ready",
+  // A genuinely new draft (no campaign and no stored draft) waits for the
+  // Tavola settings read and copies the defaults exactly once, at creation.
+  const [initialAwaitingDefaults] = useState(
+    () => initialCampaignId === null && readStoredDraft(null) === null,
   );
+  const awaitingDefaultsRef = useRef(initialAwaitingDefaults);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(
+    initialCampaignId !== null || initialAwaitingDefaults ? "loading" : "ready",
+  );
+  const [settingsStatus, setSettingsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [tavolaSettings, setTavolaSettings] = useState<TavolaSettings | null>(null);
+  const [tavolaSettingsRevision, setTavolaSettingsRevision] = useState<number | null>(null);
+  const [settingsError, setSettingsError] = useState<MappedError | null>(null);
+  const [settingsReloadKey, setSettingsReloadKey] = useState(0);
+  const [saveAsDefault, setSaveAsDefault] = useState({
+    narrator: true,
+    planning: true,
+    records: true,
+    speaker: true,
+    image: true,
+  });
+  const [imageFromDefaults, setImageFromDefaults] = useState(false);
+  const [defaultsNotice, setDefaultsNotice] = useState<string | null>(null);
   const [blockedState, setBlockedState] = useState<CampaignState | null>(null);
   const [loadError, setLoadError] = useState<MappedError | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -186,9 +255,13 @@ export function SetupView({
   const [recordsBusy, setRecordsBusy] = useState(false);
   const [recordsError, setRecordsError] = useState<MappedError | null>(null);
   const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
+  const [speakerBusy, setSpeakerBusy] = useState(false);
+  const [speakerError, setSpeakerError] = useState<MappedError | null>(null);
+  const [speakerNotice, setSpeakerNotice] = useState<string | null>(null);
   const connectionResponse = useConnectionModel(draft.narratorConnectionId);
   const planningConnectionResponse = useConnectionModel(draft.planConnectionId);
   const recordsConnectionResponse = useConnectionModel(draft.recordsConnectionId);
+  const speakerConnectionResponse = useConnectionModel(draft.speakerConnectionId);
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
   const revisionRef = useRef<number | null>(revision);
@@ -243,7 +316,9 @@ export function SetupView({
                 narratorConnectionId: stored.narratorConnectionId ?? base.narratorConnectionId,
                 recordsConnectionId: stored.recordsConnectionId,
                 planConnectionId: stored.planConnectionId,
+                speakerConnectionId: stored.speakerConnectionId ?? base.speakerConnectionId,
                 storeRawModelOutput: stored.storeRawModelOutput,
+                defaultSources: stored.defaultSources,
               }
             : base,
         );
@@ -271,6 +346,9 @@ export function SetupView({
         setPlanningNotice(null);
         setRecordsError(null);
         setRecordsNotice(null);
+        setSpeakerError(null);
+        setSpeakerNotice(null);
+        setDefaultsNotice(null);
         setStatus("ready");
       })
       .catch((error: unknown) => {
@@ -283,6 +361,47 @@ export function SetupView({
       controller.abort();
     };
   }, [loadedCampaignId, reloadKey]);
+
+  // Tavola settings defaults. A genuinely new draft copies them exactly once
+  // when this read settles; existing stored drafts and saved campaigns never
+  // re-derive from later default changes. A failed read leaves Setup usable
+  // with manual choices and keeps every manual edit on Retry.
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    setSettingsStatus("loading");
+    setSettingsError(null);
+    getTavolaSettings(controller.signal)
+      .then((response) => {
+        if (cancelled) return;
+        setTavolaSettings(response.settings);
+        setTavolaSettingsRevision(response.revision);
+        setSettingsStatus("ready");
+        if (awaitingDefaultsRef.current) {
+          awaitingDefaultsRef.current = false;
+          setDraft((previous) => campaignDraftFromDefaults(previous.fields, response.settings));
+          setArtDraft((previous) => ({
+            ...previous,
+            imageConnectionId: response.settings.imageConnectionId,
+          }));
+          setImageFromDefaults(true);
+          setStatus("ready");
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled || controller.signal.aborted) return;
+        setSettingsError(toMappedError(error));
+        setSettingsStatus("error");
+        if (awaitingDefaultsRef.current) {
+          awaitingDefaultsRef.current = false;
+          setStatus("ready");
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [settingsReloadKey]);
 
   useEffect(() => {
     if (status !== "ready" || blockedState !== null) return;
@@ -497,6 +616,25 @@ export function SetupView({
   const pitchFeedbackOver = pitchFeedbackLength > PITCH_LIMITS.feedbackMax;
   const resume = decideSetupJobResume(scratch);
   const formValidation = setupFormValidation(draft.fields, scratch.pitchDraft, draft.narratorConnectionId);
+  // A confirmed-unavailable connection in a required role blocks starting with
+  // a role-specific Choose path; Planning and Records can instead return to
+  // Same as Narrator, and Speaker labels may stay Off. There is never a silent
+  // substitute model.
+  const unavailableRole = (
+    role: "Narrator" | "Planning" | "Records",
+    value: string | null,
+    response: { model?: unknown; available?: unknown } | null,
+  ): string | null => (value !== null && response !== null && response.available === false ? role : null);
+  const unavailableStartRoles = [
+    unavailableRole("Narrator", draft.narratorConnectionId, connectionResponse),
+    unavailableRole("Planning", draft.planConnectionId, planningConnectionResponse),
+    unavailableRole("Records", draft.recordsConnectionId, recordsConnectionResponse),
+  ].filter((role): role is string => role !== null);
+  const startBlockedByUnavailable = unavailableStartRoles.length > 0;
+  const unavailableStartMessage =
+    unavailableStartRoles.length === 1
+      ? `The ${unavailableStartRoles[0]} connection is unavailable. Choose another connection before you start.`
+      : `These connections are unavailable: ${unavailableStartRoles.join(", ")}. Choose other connections before you start.`;
   const startLabel = scratch.pitchDraft.trim().length > 0 ? "Start campaign" : "Continue to pitch";
   const pitchDraftDisplay =
     scratch.pitchDraft.trim().length > 0 ? pitchDraftLabel(scratch.pitchOrigin) : null;
@@ -522,6 +660,49 @@ export function SetupView({
     );
   };
 
+  // After a successful campaign write, checked Save as Tavola default rows
+  // update the global settings through one CAS write. The campaign save has
+  // already succeeded, so a settings conflict or failure never loses campaign
+  // edits; it only reports that the default was not saved.
+  const applySaveAsDefault = async (currentDraft: CampaignDraftState, currentArt: ArtFoundationDraft) => {
+    if (settingsStatus !== "ready" || !tavolaSettings) return;
+    const choices: Array<{
+      role: "narrator" | "planning" | "records" | "speaker" | "image";
+      value: string | null;
+    }> = [];
+    if (saveAsDefault.narrator) choices.push({ role: "narrator", value: currentDraft.narratorConnectionId });
+    if (saveAsDefault.planning) choices.push({ role: "planning", value: currentDraft.planConnectionId });
+    if (saveAsDefault.records) choices.push({ role: "records", value: currentDraft.recordsConnectionId });
+    if (saveAsDefault.speaker) choices.push({ role: "speaker", value: currentDraft.speakerConnectionId });
+    if (saveAsDefault.image) choices.push({ role: "image", value: currentArt.imageConnectionId });
+    const body = buildSaveAsDefaultSettingsBody(tavolaSettings, tavolaSettingsRevision, choices);
+    if (!body) return;
+    try {
+      const response = await putTavolaSettings(body);
+      setTavolaSettings(response.settings);
+      setTavolaSettingsRevision(response.revision);
+      setDefaultsNotice("Saved as Tavola defaults for new campaigns.");
+      announce("Saved as Tavola defaults for new campaigns.");
+    } catch (error: unknown) {
+      const mapped = toMappedError(error);
+      // Re-read so a later save uses the current revision and sees the latest
+      // defaults; the campaign edits are already safe either way.
+      try {
+        const fresh = await getTavolaSettings();
+        setTavolaSettings(fresh.settings);
+        setTavolaSettingsRevision(fresh.revision);
+      } catch {
+        // The re-read is best effort; the notice below still names the outcome.
+      }
+      const message =
+        mapped.kind === "conflict"
+          ? "The Tavola default was not saved because the settings changed elsewhere. Your campaign was saved."
+          : "The Tavola default was not saved. Your campaign was saved.";
+      setDefaultsNotice(message);
+      announce(message);
+    }
+  };
+
   const persistDraft = async (
     notifySaved: boolean,
     options: { openingPlan?: string } = {},
@@ -538,7 +719,7 @@ export function SetupView({
         });
         const current = response.campaign;
         const campaignId = current.id;
-        const nextDraft = campaignToDraft(current);
+        const nextDraft = { ...campaignToDraft(current), defaultSources: draft.defaultSources };
         activeCampaignIdRef.current = campaignId;
         setActiveCampaignId(campaignId);
         setCampaign(current);
@@ -552,6 +733,7 @@ export function SetupView({
         writeSessionValue(setupScratchStorageKey(null), null);
         writeSessionValue(campaignDraftStorageKey(campaignId), serializeCampaignDraft(nextDraft));
         onRouteChange({ screen: "setup", campaignId });
+        await applySaveAsDefault(nextDraft, artDraft);
         if (notifySaved) {
           setSaveNotice("Campaign saved.");
           announce("Campaign saved.");
@@ -570,13 +752,14 @@ export function SetupView({
       }
       const response = await patchCampaign(activeCampaignId, { ...patch, ...artChange.fields });
       const current = response.campaign;
-      const nextDraft = campaignToDraft(current);
+      const nextDraft = { ...campaignToDraft(current), defaultSources: draft.defaultSources };
       setCampaign(current);
       setArtDraft(artFoundationFromCampaign(current));
       setRevision(response.revision);
       revisionRef.current = response.revision;
       setDraft(nextDraft);
       writeSessionValue(campaignDraftStorageKey(activeCampaignId), serializeCampaignDraft(nextDraft));
+      await applySaveAsDefault(nextDraft, artDraft);
       if (notifySaved) {
         setSaveNotice("Campaign saved.");
         announce("Campaign saved.");
@@ -678,6 +861,7 @@ export function SetupView({
       connectionBusy ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       conflict !== null ||
       !canEdit ||
       overLimit
@@ -706,6 +890,7 @@ export function SetupView({
       connectionBusy ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       conflict !== null ||
       !canEdit
     )
@@ -773,10 +958,16 @@ export function SetupView({
       connectionBusy ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       conflict !== null ||
       !canEdit ||
       overLimit
     ) {
+      return;
+    }
+    if (startBlockedByUnavailable) {
+      setErrorBox({ title: "Choose an available connection", error: clientError(unavailableStartMessage) });
+      announce(unavailableStartMessage);
       return;
     }
     if (!formValidation.ok) {
@@ -822,10 +1013,16 @@ export function SetupView({
       connectionBusy ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       conflict !== null ||
       !canEdit
     )
       return;
+    if (start && startBlockedByUnavailable) {
+      setErrorBox({ title: "Choose an available connection", error: clientError(unavailableStartMessage) });
+      announce(unavailableStartMessage);
+      return;
+    }
     const validation = setupFormValidation(draft.fields, proposal.rendered, draft.narratorConnectionId);
     if (!validation.ok) {
       setErrorBox({
@@ -862,6 +1059,7 @@ export function SetupView({
       connectionBusy ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       conflict !== null ||
       !canEdit
     )
@@ -1016,6 +1214,7 @@ export function SetupView({
     if (
       typeof pickConnection !== "function" ||
       recordsBusy ||
+      speakerBusy ||
       planningBusy ||
       connectionBusy ||
       busy ||
@@ -1036,7 +1235,7 @@ export function SetupView({
       });
       if (result.status === "selected") {
         const value = typeof result.value === "string" && result.value ? result.value : null;
-        setDraft((previous) => ({ ...previous, narratorConnectionId: value }));
+        setDraft((previous) => setDraftRoleValue(previous, "narrator", value));
         setErrorBox(null);
         setSaveNotice(null);
         if (value) {
@@ -1061,6 +1260,7 @@ export function SetupView({
       typeof pickConnection !== "function" ||
       planningBusy ||
       recordsBusy ||
+      speakerBusy ||
       connectionBusy ||
       busy ||
       conflict !== null
@@ -1080,7 +1280,7 @@ export function SetupView({
       });
       if (result.status === "selected") {
         const value = typeof result.value === "string" && result.value ? result.value : null;
-        setDraft((previous) => ({ ...previous, planConnectionId: value }));
+        setDraft((previous) => setDraftRoleValue(previous, "planning", value));
         setErrorBox(null);
         setSaveNotice(null);
         if (value) {
@@ -1101,8 +1301,8 @@ export function SetupView({
   };
 
   const clearPlanningConnection = () => {
-    if (busy || connectionBusy || planningBusy || recordsBusy) return;
-    setDraft((previous) => ({ ...previous, planConnectionId: null }));
+    if (busy || connectionBusy || planningBusy || recordsBusy || speakerBusy) return;
+    setDraft((previous) => setDraftRoleValue(previous, "planning", null));
     setPlanningError(null);
     setPlanningNotice("Same as Narrator selected. Save or start the campaign to keep it.");
     setErrorBox(null);
@@ -1114,6 +1314,7 @@ export function SetupView({
     if (
       typeof pickConnection !== "function" ||
       recordsBusy ||
+      speakerBusy ||
       planningBusy ||
       connectionBusy ||
       busy ||
@@ -1134,7 +1335,7 @@ export function SetupView({
       });
       if (result.status === "selected") {
         const value = typeof result.value === "string" && result.value ? result.value : null;
-        setDraft((previous) => ({ ...previous, recordsConnectionId: value }));
+        setDraft((previous) => setDraftRoleValue(previous, "records", value));
         setErrorBox(null);
         setSaveNotice(null);
         if (value) {
@@ -1155,13 +1356,68 @@ export function SetupView({
   };
 
   const clearRecordsConnection = () => {
-    if (busy || connectionBusy || planningBusy || recordsBusy) return;
-    setDraft((previous) => ({ ...previous, recordsConnectionId: null }));
+    if (busy || connectionBusy || planningBusy || recordsBusy || speakerBusy) return;
+    setDraft((previous) => setDraftRoleValue(previous, "records", null));
     setRecordsError(null);
     setRecordsNotice("Same as Narrator selected. Save or start the campaign to keep it.");
     setErrorBox(null);
     setSaveNotice(null);
     announce("Same as Narrator selected.");
+  };
+
+  const chooseSpeakerConnection = async () => {
+    if (
+      typeof pickConnection !== "function" ||
+      speakerBusy ||
+      recordsBusy ||
+      planningBusy ||
+      connectionBusy ||
+      busy ||
+      conflict !== null
+    ) {
+      return;
+    }
+    setSpeakerBusy(true);
+    setSpeakerError(null);
+    setSpeakerNotice(null);
+    try {
+      const result = await pickConnection({
+        kind: "chat",
+        value: draft.speakerConnectionId,
+        title: "Choose Speaker labels connection",
+        includeDefault: false,
+        includeLocalSidecar: false,
+      });
+      if (result.status === "selected") {
+        const value = typeof result.value === "string" && result.value ? result.value : null;
+        setDraft((previous) => setDraftRoleValue(previous, "speaker", value));
+        setErrorBox(null);
+        setSaveNotice(null);
+        if (value) {
+          setSpeakerNotice("Speaker labels connection selected. Save or start the campaign to keep it.");
+          announce("Speaker labels connection selected.");
+        } else {
+          setSpeakerNotice("Speaker labels off.");
+          announce("Speaker labels off.");
+        }
+      }
+    } catch {
+      const mapped = clientError("The connection picker could not open. Try again.");
+      setSpeakerError(mapped);
+      announce(mapped.message);
+    } finally {
+      setSpeakerBusy(false);
+    }
+  };
+
+  const clearSpeakerConnection = () => {
+    if (busy || connectionBusy || planningBusy || recordsBusy || speakerBusy) return;
+    setDraft((previous) => setDraftRoleValue(previous, "speaker", null));
+    setSpeakerError(null);
+    setSpeakerNotice("Speaker labels off. Save or start the campaign to keep it.");
+    setErrorBox(null);
+    setSaveNotice(null);
+    announce("Speaker labels off.");
   };
 
   const reloadLatest = () => {
@@ -1188,6 +1444,9 @@ export function SetupView({
     setPlanningNotice(null);
     setRecordsError(null);
     setRecordsNotice(null);
+    setSpeakerError(null);
+    setSpeakerNotice(null);
+    setDefaultsNotice(null);
     setGuidedError(null);
     setPitchError(null);
     setPitchHistoryNoticeLine(null);
@@ -1314,6 +1573,7 @@ export function SetupView({
             connectionBusy ||
             planningBusy ||
             recordsBusy ||
+            speakerBusy ||
             conflict !== null ||
             fieldsOver ||
             requestOver ||
@@ -1481,6 +1741,7 @@ export function SetupView({
                 connectionBusy ||
                 planningBusy ||
                 recordsBusy ||
+                speakerBusy ||
                 conflict !== null ||
                 fieldsOver ||
                 guidedFeedbackOver ||
@@ -1597,7 +1858,7 @@ export function SetupView({
               className="tavola-primary"
               data-testid="pitch-approve-start"
               onClick={() => void approvePitch(true)}
-              disabled={saving || starting || pitchRunning || conflict !== null}
+              disabled={saving || starting || pitchRunning || conflict !== null || startBlockedByUnavailable}
             >
               {starting ? "Starting..." : "Approve and start"}
             </button>
@@ -1668,6 +1929,7 @@ export function SetupView({
                 connectionBusy ||
                 planningBusy ||
                 recordsBusy ||
+                speakerBusy ||
                 conflict !== null ||
                 pitchFeedbackOver ||
                 !formValidation.ok
@@ -1698,7 +1960,9 @@ export function SetupView({
         Campaign setup
       </h2>
 
-      {status === "loading" ? <p>Loading campaign.</p> : null}
+      {status === "loading" ? (
+        <p>{initialCampaignId === null ? "Loading Tavola settings." : "Loading campaign."}</p>
+      ) : null}
 
       {status === "error" && loadError ? (
         <ErrorBox title="Could not load the campaign" error={loadError} testId="setup-load-error">
@@ -1891,6 +2155,27 @@ export function SetupView({
               >
                 <h3 id="tavola-setup-models-heading">Models</h3>
 
+                {settingsStatus === "error" ? (
+                  <div className="tavola-notice" data-testid="setup-settings-error">
+                    <p>Tavola settings could not be loaded. Choose models for this campaign, or Retry.</p>
+                    {settingsError ? (
+                      <p className="tavola-muted" data-testid="setup-settings-error-detail">
+                        {clipText(settingsError.message)}
+                      </p>
+                    ) : null}
+                    <div className="tavola-actions">
+                      <button
+                        type="button"
+                        data-testid="setup-settings-retry"
+                        onClick={() => setSettingsReloadKey((value) => value + 1)}
+                        disabled={busy}
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="tavola-card" data-testid="setup-narrator-row">
                   <h4>Narrator</h4>
                   <p className="tavola-muted" data-testid="setup-narrator-help">
@@ -1904,6 +2189,16 @@ export function SetupView({
                       </span>
                     </span>
                   </p>
+                  {draft.defaultSources.narrator ? (
+                    <FromTavolaSettingsNote testId="setup-narrator-from-defaults" />
+                  ) : null}
+                  {draft.narratorConnectionId !== null &&
+                  connectionResponse !== null &&
+                  connectionResponse.available === false ? (
+                    <p className="tavola-notice" data-testid="setup-narrator-unavailable">
+                      Connection unavailable. Choose another connection.
+                    </p>
+                  ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
                       Tavola needs a newer Marinara Engine to open the shared connection picker. Update
@@ -1915,7 +2210,14 @@ export function SetupView({
                         type="button"
                         data-testid="setup-connection-picker"
                         onClick={() => void chooseConnection()}
-                        disabled={connectionBusy || planningBusy || recordsBusy || busy || conflict !== null}
+                        disabled={
+                          connectionBusy ||
+                          planningBusy ||
+                          recordsBusy ||
+                          speakerBusy ||
+                          busy ||
+                          conflict !== null
+                        }
                       >
                         {connectionBusy ? "Choosing..." : "Choose connection"}
                       </button>
@@ -1925,6 +2227,16 @@ export function SetupView({
                     <p className="tavola-notice" data-testid="setup-connection-required">
                       Choose a Narrator connection before you start the campaign.
                     </p>
+                  ) : null}
+                  {saveAsDefaultVisible(tavolaSettings, "narrator", draft.narratorConnectionId) ? (
+                    <SaveAsDefaultCheckbox
+                      testId="setup-narrator-save-default"
+                      checked={saveAsDefault.narrator}
+                      disabled={busy}
+                      onChange={(checked) =>
+                        setSaveAsDefault((previous) => ({ ...previous, narrator: checked }))
+                      }
+                    />
                   ) : null}
                   {connectionError ? (
                     <ErrorBox
@@ -1955,6 +2267,16 @@ export function SetupView({
                       )}
                     </span>
                   </p>
+                  {draft.defaultSources.planning ? (
+                    <FromTavolaSettingsNote testId="setup-planning-from-defaults" />
+                  ) : null}
+                  {draft.planConnectionId !== null &&
+                  planningConnectionResponse !== null &&
+                  planningConnectionResponse.available === false ? (
+                    <p className="tavola-notice" data-testid="setup-planning-unavailable">
+                      Connection unavailable. Choose another connection or use Same as Narrator.
+                    </p>
+                  ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
                       Tavola needs a newer Marinara Engine to open the shared connection picker. Update
@@ -1966,7 +2288,14 @@ export function SetupView({
                         type="button"
                         data-testid="setup-planning-picker"
                         onClick={() => void choosePlanningConnection()}
-                        disabled={planningBusy || recordsBusy || connectionBusy || busy || conflict !== null}
+                        disabled={
+                          planningBusy ||
+                          recordsBusy ||
+                          speakerBusy ||
+                          connectionBusy ||
+                          busy ||
+                          conflict !== null
+                        }
                       >
                         {planningBusy ? "Choosing..." : "Choose connection"}
                       </button>
@@ -1976,7 +2305,12 @@ export function SetupView({
                           data-testid="setup-planning-clear"
                           onClick={clearPlanningConnection}
                           disabled={
-                            planningBusy || recordsBusy || connectionBusy || busy || conflict !== null
+                            planningBusy ||
+                            recordsBusy ||
+                            speakerBusy ||
+                            connectionBusy ||
+                            busy ||
+                            conflict !== null
                           }
                         >
                           Use Same as Narrator
@@ -1989,6 +2323,16 @@ export function SetupView({
                       title="Could not choose the Planning connection"
                       error={planningError}
                       testId="setup-planning-error"
+                    />
+                  ) : null}
+                  {saveAsDefaultVisible(tavolaSettings, "planning", draft.planConnectionId) ? (
+                    <SaveAsDefaultCheckbox
+                      testId="setup-planning-save-default"
+                      checked={saveAsDefault.planning}
+                      disabled={busy}
+                      onChange={(checked) =>
+                        setSaveAsDefault((previous) => ({ ...previous, planning: checked }))
+                      }
                     />
                   ) : null}
                   {planningNotice ? (
@@ -2009,6 +2353,16 @@ export function SetupView({
                       {recordsModelDisplayLabel(recordsConnectionResponse, draft.recordsConnectionId)}
                     </span>
                   </p>
+                  {draft.defaultSources.records ? (
+                    <FromTavolaSettingsNote testId="setup-records-from-defaults" />
+                  ) : null}
+                  {draft.recordsConnectionId !== null &&
+                  recordsConnectionResponse !== null &&
+                  recordsConnectionResponse.available === false ? (
+                    <p className="tavola-notice" data-testid="setup-records-unavailable">
+                      Connection unavailable. Choose another connection or use Same as Narrator.
+                    </p>
+                  ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
                       Tavola needs a newer Marinara Engine to open the shared connection picker. Update
@@ -2020,7 +2374,14 @@ export function SetupView({
                         type="button"
                         data-testid="setup-records-picker"
                         onClick={() => void chooseRecordsConnection()}
-                        disabled={recordsBusy || planningBusy || connectionBusy || busy || conflict !== null}
+                        disabled={
+                          recordsBusy ||
+                          speakerBusy ||
+                          planningBusy ||
+                          connectionBusy ||
+                          busy ||
+                          conflict !== null
+                        }
                       >
                         {recordsBusy ? "Choosing..." : "Choose connection"}
                       </button>
@@ -2030,7 +2391,12 @@ export function SetupView({
                           data-testid="setup-records-clear"
                           onClick={clearRecordsConnection}
                           disabled={
-                            recordsBusy || planningBusy || connectionBusy || busy || conflict !== null
+                            recordsBusy ||
+                            speakerBusy ||
+                            planningBusy ||
+                            connectionBusy ||
+                            busy ||
+                            conflict !== null
                           }
                         >
                           Use Same as Narrator
@@ -2045,9 +2411,105 @@ export function SetupView({
                       testId="setup-records-error"
                     />
                   ) : null}
+                  {saveAsDefaultVisible(tavolaSettings, "records", draft.recordsConnectionId) ? (
+                    <SaveAsDefaultCheckbox
+                      testId="setup-records-save-default"
+                      checked={saveAsDefault.records}
+                      disabled={busy}
+                      onChange={(checked) =>
+                        setSaveAsDefault((previous) => ({ ...previous, records: checked }))
+                      }
+                    />
+                  ) : null}
                   {recordsNotice ? (
                     <p className="tavola-muted" data-testid="setup-records-notice">
                       {recordsNotice}
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="tavola-card" data-testid="setup-speaker-row">
+                  <h4>{SPEAKER_MODEL_LABEL}</h4>
+                  <p className="tavola-muted" data-testid="setup-speaker-help">
+                    {SPEAKER_MODEL_HELP}
+                  </p>
+                  <p>
+                    <span className="tavola-label">Speaker labels model: </span>
+                    <span data-testid="setup-speaker-selection-model">
+                      {speakerConnectionDisplayLabel(speakerConnectionResponse, draft.speakerConnectionId)}
+                    </span>
+                  </p>
+                  {draft.defaultSources.speaker ? (
+                    <FromTavolaSettingsNote testId="setup-speaker-from-defaults" />
+                  ) : null}
+                  {draft.speakerConnectionId !== null &&
+                  speakerConnectionResponse !== null &&
+                  speakerConnectionResponse.available === false ? (
+                    <p className="tavola-notice" data-testid="setup-speaker-unavailable">
+                      Connection unavailable. Choose another connection or turn labels Off.
+                    </p>
+                  ) : null}
+                  {typeof pickConnection !== "function" ? (
+                    <p className="tavola-notice">
+                      Tavola needs a newer Marinara Engine to open the shared connection picker. Update
+                      Marinara Engine to choose a Speaker labels connection.
+                    </p>
+                  ) : (
+                    <div className="tavola-actions">
+                      <button
+                        type="button"
+                        data-testid="setup-speaker-picker"
+                        onClick={() => void chooseSpeakerConnection()}
+                        disabled={
+                          speakerBusy ||
+                          recordsBusy ||
+                          planningBusy ||
+                          connectionBusy ||
+                          busy ||
+                          conflict !== null
+                        }
+                      >
+                        {speakerBusy ? "Choosing..." : "Choose connection"}
+                      </button>
+                      {draft.speakerConnectionId !== null ? (
+                        <button
+                          type="button"
+                          data-testid="setup-speaker-clear"
+                          onClick={clearSpeakerConnection}
+                          disabled={
+                            speakerBusy ||
+                            recordsBusy ||
+                            planningBusy ||
+                            connectionBusy ||
+                            busy ||
+                            conflict !== null
+                          }
+                        >
+                          Turn off
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
+                  {saveAsDefaultVisible(tavolaSettings, "speaker", draft.speakerConnectionId) ? (
+                    <SaveAsDefaultCheckbox
+                      testId="setup-speaker-save-default"
+                      checked={saveAsDefault.speaker}
+                      disabled={busy}
+                      onChange={(checked) =>
+                        setSaveAsDefault((previous) => ({ ...previous, speaker: checked }))
+                      }
+                    />
+                  ) : null}
+                  {speakerError ? (
+                    <ErrorBox
+                      title="Could not choose the Speaker labels connection"
+                      error={speakerError}
+                      testId="setup-speaker-error"
+                    />
+                  ) : null}
+                  {speakerNotice ? (
+                    <p className="tavola-muted" data-testid="setup-speaker-notice">
+                      {speakerNotice}
                     </p>
                   ) : null}
                 </div>
@@ -2069,6 +2531,9 @@ export function SetupView({
                   testIdPrefix="setup-art"
                   value={artDraft}
                   onChange={(next) => {
+                    if (next.imageConnectionId !== artDraft.imageConnectionId) {
+                      setImageFromDefaults(false);
+                    }
                     setArtDraft(next);
                     setErrorBox(null);
                     setSaveNotice(null);
@@ -2076,6 +2541,17 @@ export function SetupView({
                   disabled={busy || !canEdit}
                   showNpcLinks={false}
                   capabilityProps={capabilityProps}
+                  imageNote={imageFromDefaults ? "From Tavola settings" : null}
+                  imageSaveAsDefault={
+                    saveAsDefaultVisible(tavolaSettings, "image", artDraft.imageConnectionId)
+                      ? {
+                          visible: true,
+                          checked: saveAsDefault.image,
+                          onChange: (checked) =>
+                            setSaveAsDefault((previous) => ({ ...previous, image: checked })),
+                        }
+                      : null
+                  }
                 />
               </div>
 
@@ -2094,7 +2570,7 @@ export function SetupView({
                       checked={draft.storeRawModelOutput !== false}
                       onChange={(event) => {
                         const value = event.target.checked;
-                        setDraft((previous) => ({ ...previous, storeRawModelOutput: value }));
+                        setDraft((previous) => setDraftDebugValue(previous, value));
                         setErrorBox(null);
                         setSaveNotice(null);
                       }}
@@ -2102,11 +2578,20 @@ export function SetupView({
                     />{" "}
                     {STORE_RAW_MODEL_OUTPUT_LABEL}
                   </label>
+                  {draft.defaultSources.debug ? (
+                    <FromTavolaSettingsNote testId="setup-debug-from-defaults" />
+                  ) : null}
                   <p className="tavola-muted" data-testid="setup-store-raw-output-help">
                     {STORE_RAW_MODEL_OUTPUT_HELP}
                   </p>
                 </div>
               </div>
+
+              {startBlockedByUnavailable ? (
+                <p className="tavola-notice" data-testid="setup-start-unavailable">
+                  {unavailableStartMessage}
+                </p>
+              ) : null}
 
               <div className="tavola-actions">
                 <button
@@ -2119,6 +2604,7 @@ export function SetupView({
                     connectionBusy ||
                     planningBusy ||
                     recordsBusy ||
+                    speakerBusy ||
                     conflict !== null ||
                     overLimit
                   }
@@ -2137,8 +2623,10 @@ export function SetupView({
                     connectionBusy ||
                     planningBusy ||
                     recordsBusy ||
+                    speakerBusy ||
                     conflict !== null ||
                     overLimit ||
+                    startBlockedByUnavailable ||
                     !draft.narratorConnectionId
                   }
                 >
@@ -2149,6 +2637,11 @@ export function SetupView({
               {saveNotice ? (
                 <p className="tavola-muted" data-testid="setup-save-notice">
                   {saveNotice}
+                </p>
+              ) : null}
+              {defaultsNotice ? (
+                <p className="tavola-muted" data-testid="setup-defaults-notice">
+                  {defaultsNotice}
                 </p>
               ) : null}
             </form>

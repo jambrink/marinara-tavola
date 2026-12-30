@@ -21,6 +21,7 @@ import {
 } from "../core/campaign.ts";
 import { TURN_ID_PREFIX } from "../core/ids.ts";
 import { isPlainObject } from "../core/issues.ts";
+import { DEFAULT_TAVOLA_SETTINGS } from "../core/settings.ts";
 import type { CheckSha256 } from "../core/check.ts";
 import type { Progress } from "../core/progress.ts";
 import { readTurn, type TurnDocument } from "../core/turn.ts";
@@ -621,6 +622,23 @@ export class BackupManager {
     } catch {
       await this.safeCleanup(newCampaignId);
       return importFailed();
+    }
+
+    // Import counts as creation for models: backups carry no connection ids,
+    // so the remapped campaign's five empty connection fields fill from the
+    // current Tavola defaults. The campaign's own Debug value travels in the
+    // backup and is never overwritten. An unreadable settings document leaves
+    // the fields empty for a manual choice instead of guessing. Reading the
+    // defaults writes nothing: import never creates or updates the settings
+    // document, and later default changes never touch the imported campaign.
+    const settingsRead = await this.store.readTavolaSettingsRecord();
+    if (settingsRead.ok) {
+      const defaults = settingsRead.settings ?? DEFAULT_TAVOLA_SETTINGS;
+      remapped.campaign.narratorConnectionId = defaults.narratorConnectionId;
+      remapped.campaign.planConnectionId = defaults.planConnectionId;
+      remapped.campaign.recordsConnectionId = defaults.recordsConnectionId;
+      remapped.campaign.speakerConnectionId = defaults.speakerConnectionId;
+      remapped.campaign.imageConnectionId = defaults.imageConnectionId;
     }
 
     let campaignRecord;

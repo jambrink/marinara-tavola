@@ -31,6 +31,7 @@ import {
   type ActActionKind,
 } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
+import type { TavolaSettings } from "../core/settings.ts";
 import {
   TIME_PARTS,
   carryingItems,
@@ -94,7 +95,25 @@ export interface CampaignDraftState {
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
   planConnectionId: string | null;
+  speakerConnectionId: string | null;
   storeRawModelOutput: boolean;
+  // Which rows still hold the value copied from the Tavola settings defaults
+  // at draft creation and were never edited by hand. Untouched rows say
+  // "From Tavola settings"; any manual pick clears its flag. Existing stored
+  // drafts and saved campaigns always read all false.
+  defaultSources: DraftDefaultSources;
+}
+
+export interface DraftDefaultSources {
+  narrator: boolean;
+  planning: boolean;
+  records: boolean;
+  speaker: boolean;
+  debug: boolean;
+}
+
+export function emptyDraftDefaultSources(): DraftDefaultSources {
+  return { narrator: false, planning: false, records: false, speaker: false, debug: false };
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {
@@ -187,7 +206,9 @@ export function emptyCampaignDraft(): CampaignDraftState {
     narratorConnectionId: null,
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     storeRawModelOutput: true,
+    defaultSources: emptyDraftDefaultSources(),
   };
 }
 
@@ -256,7 +277,9 @@ export function campaignToDraft(source: CampaignDraftSource): CampaignDraftState
     narratorConnectionId: normalizeCampaignConnectionId(source.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(source.recordsConnectionId ?? null),
     planConnectionId: normalizeCampaignConnectionId(source.planConnectionId ?? null),
+    speakerConnectionId: normalizeCampaignConnectionId(source.speakerConnectionId ?? null),
     storeRawModelOutput: campaignStoreRawOutput(source),
+    defaultSources: emptyDraftDefaultSources(),
   };
 }
 
@@ -270,12 +293,22 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const connection = normalizeCampaignConnectionId(draft.narratorConnectionId);
   const recordsConnection = normalizeCampaignConnectionId(draft.recordsConnectionId);
   const planConnection = normalizeCampaignConnectionId(draft.planConnectionId);
+  const speakerConnection = normalizeCampaignConnectionId(draft.speakerConnectionId);
+  const sources = draft.defaultSources ?? emptyDraftDefaultSources();
   return JSON.stringify({
     fields,
     narratorConnectionId: connection,
     recordsConnectionId: recordsConnection,
     planConnectionId: planConnection,
+    speakerConnectionId: speakerConnection,
     storeRawModelOutput: draft.storeRawModelOutput !== false,
+    defaultSources: {
+      narrator: sources.narrator === true,
+      planning: sources.planning === true,
+      records: sources.records === true,
+      speaker: sources.speaker === true,
+      debug: sources.debug === true,
+    },
   });
 }
 
@@ -295,13 +328,249 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     if (typeof value !== "string") return null;
     fields[field] = value;
   }
+  const rawSources = isRecord(parsed.defaultSources) ? parsed.defaultSources : {};
   return {
     fields,
     narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
     recordsConnectionId: normalizeCampaignConnectionId(parsed.recordsConnectionId),
     planConnectionId: normalizeCampaignConnectionId(parsed.planConnectionId),
+    speakerConnectionId: normalizeCampaignConnectionId(parsed.speakerConnectionId),
     storeRawModelOutput: parsed.storeRawModelOutput !== false,
+    defaultSources: {
+      narrator: rawSources.narrator === true,
+      planning: rawSources.planning === true,
+      records: rawSources.records === true,
+      speaker: rawSources.speaker === true,
+      debug: rawSources.debug === true,
+    },
   };
+}
+
+// --- Tavola settings defaults and the Tavola settings screen state ---
+
+// The five model roles a Tavola default can fill, mapped to their settings
+// document field and their campaign draft field.
+export const TAVOLA_SETTING_ROLES = ["narrator", "planning", "records", "speaker", "image"] as const;
+export type TavolaSettingsRole = (typeof TAVOLA_SETTING_ROLES)[number];
+
+export const TAVOLA_ROLE_SETTING_FIELD: Readonly<Record<TavolaSettingsRole, keyof TavolaSettings>> =
+  Object.freeze({
+    narrator: "narratorConnectionId",
+    planning: "planConnectionId",
+    records: "recordsConnectionId",
+    speaker: "speakerConnectionId",
+    image: "imageConnectionId",
+  });
+
+export function tavaRoleDefault(settings: TavolaSettings, role: TavolaSettingsRole): string | null {
+  const value = settings[TAVOLA_ROLE_SETTING_FIELD[role]];
+  return normalizeCampaignConnectionId(value);
+}
+
+// A genuinely new Setup draft copies the current defaults once, at creation.
+// Every row starts marked as default-sourced so untouched rows can say
+// "From Tavola settings"; the Debug default copies too. Existing drafts and
+// campaigns never re-derive from later default changes.
+export function campaignDraftFromDefaults(
+  fields: CampaignFieldsShape,
+  settings: TavolaSettings,
+): CampaignDraftState {
+  return {
+    fields: { ...fields },
+    narratorConnectionId: tavaRoleDefault(settings, "narrator"),
+    recordsConnectionId: tavaRoleDefault(settings, "records"),
+    planConnectionId: tavaRoleDefault(settings, "planning"),
+    speakerConnectionId: tavaRoleDefault(settings, "speaker"),
+    storeRawModelOutput: settings.storeRawModelOutput === true,
+    defaultSources: { narrator: true, planning: true, records: true, speaker: true, debug: true },
+  };
+}
+
+// The draft value for one model role. Debug reads storeRawModelOutput.
+export function draftRoleValue(draft: CampaignDraftState, role: TavolaSettingsRole | "debug"): string | null {
+  if (role === "narrator") return draft.narratorConnectionId;
+  if (role === "planning") return draft.planConnectionId;
+  if (role === "records") return draft.recordsConnectionId;
+  if (role === "speaker") return draft.speakerConnectionId;
+  if (role === "debug") return draft.storeRawModelOutput ? "on" : "off";
+  return null;
+}
+
+// A manual pick replaces the draft value and clears the default-source flag
+// for that role, so the row stops saying "From Tavola settings".
+export function setDraftRoleValue(
+  draft: CampaignDraftState,
+  role: "narrator" | "planning" | "records" | "speaker",
+  value: string | null,
+): CampaignDraftState {
+  const next = { ...draft, defaultSources: { ...draft.defaultSources } };
+  if (role === "narrator") next.narratorConnectionId = normalizeCampaignConnectionId(value);
+  else if (role === "planning") next.planConnectionId = normalizeCampaignConnectionId(value);
+  else if (role === "records") next.recordsConnectionId = normalizeCampaignConnectionId(value);
+  else next.speakerConnectionId = normalizeCampaignConnectionId(value);
+  next.defaultSources[role] = false;
+  return next;
+}
+
+export function setDraftDebugValue(draft: CampaignDraftState, value: boolean): CampaignDraftState {
+  return {
+    ...draft,
+    storeRawModelOutput: value,
+    defaultSources: { ...draft.defaultSources, debug: false },
+  };
+}
+
+// The Save as Tavola default checkbox shows on a Setup role row only while
+// that role has no default yet (null default id) and the row holds a concrete
+// connection the player could save. Planning and Records null defaults already
+// mean Same as Narrator and Speaker null means Off, so an empty row offers
+// nothing to save.
+export function saveAsDefaultVisible(
+  settings: TavolaSettings | null,
+  role: TavolaSettingsRole,
+  value: string | null,
+): boolean {
+  if (!settings) return false;
+  if (value === null) return false;
+  return tavaRoleDefault(settings, role) === null;
+}
+
+// One CAS write carries every checked role: the body starts from the values
+// last read (so the painting and portrait fields the screen does not show are
+// preserved exactly) and replaces only the checked role fields.
+export function buildSaveAsDefaultSettingsBody(
+  readSettings: TavolaSettings,
+  expectedRevision: number | null,
+  choices: ReadonlyArray<{ role: TavolaSettingsRole; value: string | null }>,
+): (TavolaSettings & { expectedRevision: number | null }) | null {
+  const body = { ...readSettings, expectedRevision };
+  let changed = false;
+  for (const choice of choices) {
+    if (choice.value === null) continue;
+    const field = TAVOLA_ROLE_SETTING_FIELD[choice.role];
+    if (body[field] === choice.value) continue;
+    (body as Record<string, unknown>)[field] = choice.value;
+    changed = true;
+  }
+  return changed ? body : null;
+}
+
+// State machine for the Tavola settings screen. The edit copy always keeps
+// every field of the last read, including the painting and portrait fields
+// the screen does not render, so Save preserves them untouched. A failed or
+// conflicting save keeps every edit; only Discard or Reload latest replaces
+// the edit copy.
+export interface TavolaSettingsEditState {
+  read: TavolaSettings;
+  revision: number | null;
+  edit: TavolaSettings;
+  status: "idle" | "saving" | "saved" | "error" | "conflict";
+  message: string | null;
+  currentRevision: number | null;
+}
+
+export function tavaSettingsEditBegin(
+  settings: TavolaSettings,
+  revision: number | null,
+): TavolaSettingsEditState {
+  return {
+    read: { ...settings },
+    revision,
+    edit: { ...settings },
+    status: "idle",
+    message: null,
+    currentRevision: null,
+  };
+}
+
+export function tavaSettingsEditSetRole(
+  state: TavolaSettingsEditState,
+  role: TavolaSettingsRole,
+  value: string | null,
+): TavolaSettingsEditState {
+  const field = TAVOLA_ROLE_SETTING_FIELD[role];
+  return {
+    ...state,
+    edit: { ...state.edit, [field]: normalizeCampaignConnectionId(value) },
+    status: state.status === "saved" ? "idle" : state.status,
+    message: state.status === "saved" ? null : state.message,
+  };
+}
+
+export function tavaSettingsEditSetDebug(
+  state: TavolaSettingsEditState,
+  value: boolean,
+): TavolaSettingsEditState {
+  return {
+    ...state,
+    edit: { ...state.edit, storeRawModelOutput: value },
+    status: state.status === "saved" ? "idle" : state.status,
+    message: state.status === "saved" ? null : state.message,
+  };
+}
+
+export function tavaSettingsDirty(state: TavolaSettingsEditState): boolean {
+  return (Object.keys(state.edit) as (keyof TavolaSettings)[]).some(
+    (key) => state.edit[key] !== state.read[key],
+  );
+}
+
+export function tavaSettingsEditDiscard(state: TavolaSettingsEditState): TavolaSettingsEditState {
+  return { ...state, edit: { ...state.read }, status: "idle", message: null, currentRevision: null };
+}
+
+export function tavaSettingsEditSaveStart(state: TavolaSettingsEditState): TavolaSettingsEditState {
+  return { ...state, status: "saving", message: null };
+}
+
+export function tavaSettingsEditSaveSuccess(
+  _state: TavolaSettingsEditState,
+  settings: TavolaSettings,
+  revision: number | null,
+): TavolaSettingsEditState {
+  return {
+    read: { ...settings },
+    revision,
+    edit: { ...settings },
+    status: "saved",
+    message: "Tavola settings saved.",
+    currentRevision: null,
+  };
+}
+
+// A failed save keeps every edit: only the status and message change.
+export function tavaSettingsEditSaveFailure(
+  state: TavolaSettingsEditState,
+  message: string,
+): TavolaSettingsEditState {
+  return { ...state, status: "error", message, currentRevision: null };
+}
+
+// A conflict also keeps every edit and names the current revision; Save stays
+// blocked until the player reloads the latest values or discards.
+export function tavaSettingsEditSaveConflict(
+  state: TavolaSettingsEditState,
+  currentRevision: number | null,
+): TavolaSettingsEditState {
+  return { ...state, status: "conflict", currentRevision, message: null };
+}
+
+// Reload latest replaces the edit copy with a fresh read, discarding unsaved
+// edits by explicit player action.
+export function tavaSettingsEditReload(
+  _state: TavolaSettingsEditState,
+  settings: TavolaSettings,
+  revision: number | null,
+): TavolaSettingsEditState {
+  return tavaSettingsEditBegin(settings, revision);
+}
+
+// The PUT body carries the whole edit copy under the read revision, so the
+// fields the screen does not render keep their read values.
+export function tavaSettingsSaveBody(
+  state: TavolaSettingsEditState,
+): TavolaSettings & { expectedRevision: number | null } {
+  return { ...state.edit, expectedRevision: state.revision };
 }
 
 // Pending Settings edits for one campaign. Field edits are sparse so untouched
@@ -417,6 +686,7 @@ export interface SetupCampaignCreateInput extends CampaignFieldsShape {
   narratorConnectionId: string | null;
   recordsConnectionId: string | null;
   planConnectionId: string | null;
+  speakerConnectionId: string | null;
   openingPlan: string;
   storeRawModelOutput: boolean;
 }
@@ -431,6 +701,7 @@ export function buildSetupCreateInput(
     narratorConnectionId: draft.narratorConnectionId,
     recordsConnectionId: draft.recordsConnectionId,
     planConnectionId: draft.planConnectionId,
+    speakerConnectionId: draft.speakerConnectionId,
     openingPlan,
     storeRawModelOutput: draft.storeRawModelOutput !== false,
   };
@@ -441,6 +712,7 @@ export interface SetupCampaignPatch extends Partial<CampaignFieldsShape> {
   narratorConnectionId?: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   openingPlan?: string;
   storeRawModelOutput?: boolean;
 }
@@ -466,6 +738,10 @@ export function buildSetupPatchInput(
   }
   if ((draft.planConnectionId ?? null) !== base.planConnectionId) {
     patch.planConnectionId = draft.planConnectionId;
+    changeCount += 1;
+  }
+  if ((draft.speakerConnectionId ?? null) !== base.speakerConnectionId) {
+    patch.speakerConnectionId = draft.speakerConnectionId;
     changeCount += 1;
   }
   if (openingPlan !== (campaign.openingPlan ?? "")) {
@@ -1090,7 +1366,8 @@ export function activeRouteStorageKey(): string {
 export type StoredRoute =
   | { screen: "campaigns" }
   | { screen: "setup"; campaignId: string | null }
-  | { screen: "play"; campaignId: string };
+  | { screen: "play"; campaignId: string }
+  | { screen: "tavola-settings" };
 
 export function serializeStoredRoute(route: StoredRoute): string {
   return JSON.stringify(route);
@@ -1106,6 +1383,7 @@ export function parseStoredRoute(raw: string | null): StoredRoute | null {
   }
   if (!isRecord(parsed)) return null;
   if (parsed.screen === "campaigns") return { screen: "campaigns" };
+  if (parsed.screen === "tavola-settings") return { screen: "tavola-settings" };
   if (parsed.screen === "setup") {
     if (parsed.campaignId === null) return { screen: "setup", campaignId: null };
     if (typeof parsed.campaignId === "string" && isValidCampaignId(parsed.campaignId)) {
@@ -2010,18 +2288,19 @@ export type PlaySubview =
   | { kind: "play" }
   | { kind: "history" }
   | { kind: "records"; section: RecordsSection }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "tavola-settings" };
 
 export const PLAY_SUBVIEW_PLAY: PlaySubview = { kind: "play" };
 
-// Menu drawer destinations, in display order. Tavola settings is added by a
-// later checkpoint and deliberately absent here.
-export type MenuDestination = "history" | "records" | "settings" | "campaigns";
+// Menu drawer destinations, in display order.
+export type MenuDestination = "history" | "records" | "settings" | "tavola-settings" | "campaigns";
 
 export const MENU_DESTINATIONS: ReadonlyArray<{ id: MenuDestination; label: string; testId: string }> = [
   { id: "history", label: "History", testId: "menu-history" },
   { id: "records", label: "Records", testId: "menu-records" },
   { id: "settings", label: "Campaign settings", testId: "menu-settings" },
+  { id: "tavola-settings", label: "Tavola settings", testId: "menu-tavola-settings" },
   { id: "campaigns", label: "All campaigns", testId: "menu-campaigns" },
 ];
 
@@ -2031,6 +2310,7 @@ export function subviewForMenuDestination(destination: MenuDestination): PlaySub
   if (destination === "history") return { kind: "history" };
   if (destination === "records") return { kind: "records", section: "people" };
   if (destination === "settings") return { kind: "settings" };
+  if (destination === "tavola-settings") return { kind: "tavola-settings" };
   return null;
 }
 

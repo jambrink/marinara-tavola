@@ -11,6 +11,7 @@ import {
 import { CampaignsView } from "./views/campaigns.tsx";
 import { PlayView } from "./views/play.tsx";
 import { SetupView } from "./views/setup.tsx";
+import { TavolaSettingsView } from "./views/tavola-settings.tsx";
 
 export function TavolaView({
   capabilityProps,
@@ -57,6 +58,10 @@ export function TavolaView({
     setRoute({ screen: "setup", campaignId });
   }, []);
 
+  const openTavolaSettings = useCallback(() => {
+    setRoute({ screen: "tavola-settings" });
+  }, []);
+
   const changeRoute = useCallback((next: StoredRoute) => {
     setRoute(next);
   }, []);
@@ -84,6 +89,14 @@ export function TavolaView({
           locale={locale}
           onOpen={openCampaign}
           onNewCampaign={newCampaign}
+          onOpenTavolaSettings={openTavolaSettings}
+          onAnnounce={announce}
+        />
+      ) : null}
+      {route.screen === "tavola-settings" ? (
+        <TavolaSettingsView
+          capabilityProps={capabilityProps}
+          onBack={backToCampaigns}
           onAnnounce={announce}
         />
       ) : null}

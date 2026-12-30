@@ -124,6 +124,7 @@ export interface CampaignCreateInput {
   narratorConnectionId: string | null;
   recordsConnectionId?: string | null;
   planConnectionId?: string | null;
+  speakerConnectionId?: string | null;
   playerOwner?: OwnerRef | null;
   imageConnectionId?: string | null;
   artDirection?: string;
@@ -216,6 +217,7 @@ const CREATE_KEYS = [
   "narratorConnectionId",
   "recordsConnectionId",
   "planConnectionId",
+  "speakerConnectionId",
   "playerOwner",
   "imageConnectionId",
   "artDirection",
@@ -897,6 +899,11 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
   if (planConnectionPresent) {
     validateConnectionId(planConnectionId, "planConnectionId", errors, "planConnectionId");
   }
+  const speakerConnectionPresent = Object.prototype.hasOwnProperty.call(input, "speakerConnectionId");
+  const speakerConnectionId = speakerConnectionPresent ? input.speakerConnectionId : null;
+  if (speakerConnectionPresent) {
+    validateConnectionId(speakerConnectionId, "speakerConnectionId", errors, "speakerConnectionId");
+  }
   const playerOwnerPresent = Object.prototype.hasOwnProperty.call(input, "playerOwner");
   if (playerOwnerPresent) {
     validateOwnerRefOrNull(input.playerOwner, "playerOwner", errors);
@@ -932,6 +939,7 @@ export function validateCampaignCreateInput(input: unknown): CampaignValidationR
       narratorConnectionId: connectionId as string | null,
       recordsConnectionId: recordsConnectionId as string | null,
       planConnectionId: planConnectionId as string | null,
+      speakerConnectionId: speakerConnectionId as string | null,
       playerOwner:
         input.playerOwner != null && isValidOwnerRef(input.playerOwner)
           ? cloneOwnerRef(input.playerOwner)
@@ -1120,7 +1128,7 @@ export function createCampaignDocument(input: {
     contentBoundaries: input.data.contentBoundaries,
     recordsConnectionId: input.data.recordsConnectionId ?? null,
     planConnectionId: input.data.planConnectionId ?? null,
-    speakerConnectionId: null,
+    speakerConnectionId: input.data.speakerConnectionId ?? null,
     openingPlan: input.data.openingPlan ?? "",
     storeRawModelOutput: input.data.storeRawModelOutput ?? true,
     traits: null,

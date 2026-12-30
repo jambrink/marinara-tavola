@@ -1,0 +1,305 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_TAVOLA_SETTINGS } from "../src/core/settings.ts";
+import { validateCampaignCreateInput } from "../src/core/campaign.ts";
+import {
+  TAVOLA_ROLE_SETTING_FIELD,
+  TAVOLA_SETTING_ROLES,
+  buildSaveAsDefaultSettingsBody,
+  buildSetupCreateInput,
+  buildSetupPatchInput,
+  campaignDraftFromDefaults,
+  campaignToDraft,
+  emptyCampaignDraft,
+  emptyCampaignFields,
+  parseStoredCampaignDraft,
+  parseStoredRoute,
+  saveAsDefaultVisible,
+  serializeCampaignDraft,
+  serializeStoredRoute,
+  setDraftDebugValue,
+  setDraftRoleValue,
+  tavaRoleDefault,
+  tavaSettingsDirty,
+  tavaSettingsEditBegin,
+  tavaSettingsEditDiscard,
+  tavaSettingsEditReload,
+  tavaSettingsEditSaveConflict,
+  tavaSettingsEditSaveFailure,
+  tavaSettingsEditSaveStart,
+  tavaSettingsEditSaveSuccess,
+  tavaSettingsEditSetDebug,
+  tavaSettingsEditSetRole,
+  tavaSettingsSaveBody,
+} from "../src/client/pure.ts";
+
+function settings(overrides = {}) {
+  return {
+    ...DEFAULT_TAVOLA_SETTINGS,
+    narratorConnectionId: "conn-narrator",
+    planConnectionId: null,
+    recordsConnectionId: "conn-records",
+    speakerConnectionId: "conn-speaker",
+    imageConnectionId: "conn-image",
+    storeRawModelOutput: false,
+    paintAutomatically: true,
+    portraits: "two",
+    ...overrides,
+  };
+}
+
+test("role mapping covers the five model defaults", () => {
+  assert.deepEqual([...TAVOLA_SETTING_ROLES], ["narrator", "planning", "records", "speaker", "image"]);
+  assert.deepEqual(TAVOLA_ROLE_SETTING_FIELD, {
+    narrator: "narratorConnectionId",
+    planning: "planConnectionId",
+    records: "recordsConnectionId",
+    speaker: "speakerConnectionId",
+    image: "imageConnectionId",
+  });
+});
+
+test("a genuinely new draft copies all five model defaults and Debug once", () => {
+  const defaults = settings();
+  const draft = campaignDraftFromDefaults(emptyCampaignFields(), defaults);
+  assert.equal(draft.narratorConnectionId, "conn-narrator");
+  assert.equal(draft.planConnectionId, null);
+  assert.equal(draft.recordsConnectionId, "conn-records");
+  assert.equal(draft.speakerConnectionId, "conn-speaker");
+  assert.equal(draft.storeRawModelOutput, false);
+  assert.deepEqual(draft.defaultSources, {
+    narrator: true,
+    planning: true,
+    records: true,
+    speaker: true,
+    debug: true,
+  });
+  // Null defaults keep their meanings: Same as Narrator and Off.
+  assert.equal(tavaRoleDefault(defaults, "planning"), null);
+  assert.equal(tavaRoleDefault(defaults, "speaker"), "conn-speaker");
+});
+
+test("built-in defaults give a new draft no connections and Debug on", () => {
+  const draft = campaignDraftFromDefaults(emptyCampaignFields(), DEFAULT_TAVOLA_SETTINGS);
+  assert.equal(draft.narratorConnectionId, null);
+  assert.equal(draft.planConnectionId, null);
+  assert.equal(draft.recordsConnectionId, null);
+  assert.equal(draft.speakerConnectionId, null);
+  assert.equal(draft.storeRawModelOutput, true);
+  assert.equal(draft.defaultSources.narrator, true);
+  assert.equal(draft.defaultSources.debug, true);
+});
+
+test("manual picks clear the default-source flag and keep the value", () => {
+  const defaults = settings();
+  let draft = campaignDraftFromDefaults(emptyCampaignFields(), defaults);
+  draft = setDraftRoleValue(draft, "narrator", "conn-manual");
+  assert.equal(draft.narratorConnectionId, "conn-manual");
+  assert.equal(draft.defaultSources.narrator, false);
+  assert.equal(draft.defaultSources.records, true);
+  draft = setDraftRoleValue(draft, "speaker", null);
+  assert.equal(draft.speakerConnectionId, null);
+  assert.equal(draft.defaultSources.speaker, false);
+  draft = setDraftDebugValue(draft, true);
+  assert.equal(draft.storeRawModelOutput, true);
+  assert.equal(draft.defaultSources.debug, false);
+  // Untouched rows keep their flags.
+  assert.equal(draft.defaultSources.planning, true);
+  assert.equal(draft.defaultSources.records, true);
+});
+
+test("draft serialization round-trips speaker and default sources", () => {
+  const draft = campaignDraftFromDefaults(emptyCampaignFields(), settings());
+  const parsed = parseStoredCampaignDraft(serializeCampaignDraft(draft));
+  assert.ok(parsed);
+  assert.equal(parsed.speakerConnectionId, "conn-speaker");
+  assert.equal(parsed.storeRawModelOutput, false);
+  assert.deepEqual(parsed.defaultSources, draft.defaultSources);
+});
+
+test("drafts saved before speaker defaults parse without the new keys", () => {
+  const old = JSON.stringify({
+    fields: { title: "Old draft" },
+    narratorConnectionId: "conn-1",
+    recordsConnectionId: null,
+    planConnectionId: null,
+    storeRawModelOutput: true,
+  });
+  const parsed = parseStoredCampaignDraft(old);
+  assert.ok(parsed);
+  assert.equal(parsed.speakerConnectionId, null);
+  assert.deepEqual(parsed.defaultSources, {
+    narrator: false,
+    planning: false,
+    records: false,
+    speaker: false,
+    debug: false,
+  });
+});
+
+test("changing defaults never changes an existing campaign or stored draft", () => {
+  const campaign = {
+    ...emptyCampaignFields(),
+    narratorConnectionId: "conn-old",
+    recordsConnectionId: "conn-old-records",
+    planConnectionId: null,
+    speakerConnectionId: "conn-old-speaker",
+    storeRawModelOutput: true,
+  };
+  const before = campaignToDraft(campaign);
+  // Defaults change completely afterwards.
+  const laterDefaults = settings({
+    narratorConnectionId: "conn-new",
+    recordsConnectionId: "conn-new-records",
+    speakerConnectionId: null,
+    storeRawModelOutput: false,
+  });
+  const after = campaignToDraft(campaign);
+  assert.deepEqual(after, before);
+  assert.equal(after.narratorConnectionId, "conn-old");
+  assert.equal(after.speakerConnectionId, "conn-old-speaker");
+  assert.deepEqual(after.defaultSources, {
+    narrator: false,
+    planning: false,
+    records: false,
+    speaker: false,
+    debug: false,
+  });
+  // A stored draft keeps its own values against later defaults too.
+  const stored = parseStoredCampaignDraft(serializeCampaignDraft(before));
+  assert.equal(stored?.narratorConnectionId, "conn-old");
+  assert.equal(stored?.speakerConnectionId, "conn-old-speaker");
+  assert.equal(tavaRoleDefault(laterDefaults, "narrator"), "conn-new");
+});
+
+test("save-as-default shows only for a missing default with a concrete value", () => {
+  const withDefaults = settings();
+  assert.equal(saveAsDefaultVisible(withDefaults, "narrator", "conn-x"), false);
+  assert.equal(saveAsDefaultVisible(withDefaults, "narrator", null), false);
+  const missing = settings({ narratorConnectionId: null, speakerConnectionId: null });
+  assert.equal(saveAsDefaultVisible(missing, "narrator", "conn-x"), true);
+  assert.equal(saveAsDefaultVisible(missing, "narrator", null), false);
+  assert.equal(saveAsDefaultVisible(missing, "speaker", "conn-x"), true);
+  assert.equal(saveAsDefaultVisible(missing, "speaker", null), false);
+  assert.equal(saveAsDefaultVisible(null, "narrator", "conn-x"), false);
+});
+
+test("one CAS body carries every checked role and preserves hidden fields", () => {
+  const read = settings();
+  const body = buildSaveAsDefaultSettingsBody(read, 3, [
+    { role: "narrator", value: "conn-new-narrator" },
+    { role: "speaker", value: "conn-new-speaker" },
+    { role: "planning", value: null },
+  ]);
+  assert.ok(body);
+  assert.equal(body.expectedRevision, 3);
+  assert.equal(body.narratorConnectionId, "conn-new-narrator");
+  assert.equal(body.speakerConnectionId, "conn-new-speaker");
+  // Unchecked and null choices keep the read values, including the fields the
+  // Setup screen never renders.
+  assert.equal(body.planConnectionId, null);
+  assert.equal(body.recordsConnectionId, "conn-records");
+  assert.equal(body.imageConnectionId, "conn-image");
+  assert.equal(body.paintAutomatically, true);
+  assert.equal(body.portraits, "two");
+  assert.equal(body.storeRawModelOutput, false);
+  // Nothing to change answers null so no write runs.
+  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, [{ role: "narrator", value: "conn-narrator" }]), null);
+  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, []), null);
+});
+
+test("setup create and patch carry the speaker connection", () => {
+  const draft = { ...emptyCampaignDraft(), speakerConnectionId: "conn-speaker" };
+  const create = buildSetupCreateInput(draft, "pitch");
+  assert.equal(create.speakerConnectionId, "conn-speaker");
+  const base = {
+    ...emptyCampaignFields(),
+    narratorConnectionId: "conn-1",
+    speakerConnectionId: null,
+    openingPlan: "",
+  };
+  const { patch, changeCount } = buildSetupPatchInput(base, draft, 7, "pitch");
+  assert.equal(patch.speakerConnectionId, "conn-speaker");
+  assert.equal(patch.expectedRevision, 7);
+  assert.ok(changeCount >= 1);
+  // No speaker change means no speaker key in the patch.
+  const same = buildSetupPatchInput(base, { ...draft, speakerConnectionId: null }, 7, "pitch");
+  assert.equal(same.patch.speakerConnectionId, undefined);
+});
+
+test("campaign create validation accepts a speaker connection id", () => {
+  const body = {
+    title: "T",
+    premise: "P",
+    tone: "tone",
+    playerName: "Mara",
+    playerDescription: "A ferry pilot.",
+    narratorConnectionId: "conn-1",
+    speakerConnectionId: "conn-speaker",
+  };
+  const ok = validateCampaignCreateInput(body);
+  assert.equal(ok.ok, true, JSON.stringify(ok.ok ? null : ok.errors));
+  assert.equal(ok.ok && ok.value.speakerConnectionId, "conn-speaker");
+  const bad = validateCampaignCreateInput({ ...body, speakerConnectionId: "random" });
+  assert.equal(bad.ok, false);
+  assert.deepEqual(bad.ok ? [] : bad.errors.map((entry) => entry.code), ["speakerConnectionId.reserved"]);
+});
+
+test("the settings edit state keeps every edit through failure and conflict", () => {
+  const read = settings();
+  let state = tavaSettingsEditBegin(read, 4);
+  assert.equal(tavaSettingsDirty(state), false);
+  state = tavaSettingsEditSetRole(state, "narrator", "conn-edited");
+  state = tavaSettingsEditSetDebug(state, true);
+  assert.equal(tavaSettingsDirty(state), true);
+
+  // The save body carries the whole edit under the read revision, so the
+  // painting and portrait fields keep their read values.
+  const body = tavaSettingsSaveBody(state);
+  assert.equal(body.expectedRevision, 4);
+  assert.equal(body.narratorConnectionId, "conn-edited");
+  assert.equal(body.storeRawModelOutput, true);
+  assert.equal(body.paintAutomatically, true);
+  assert.equal(body.portraits, "two");
+
+  // A failed save keeps every edit.
+  const saving = tavaSettingsEditSaveStart(state);
+  assert.equal(saving.status, "saving");
+  const failed = tavaSettingsEditSaveFailure(saving, "network down");
+  assert.equal(failed.status, "error");
+  assert.equal(failed.message, "network down");
+  assert.equal(failed.edit.narratorConnectionId, "conn-edited");
+  assert.equal(failed.edit.storeRawModelOutput, true);
+  assert.equal(tavaSettingsDirty(failed), true);
+
+  // A conflict also keeps every edit and names the current revision.
+  const conflicted = tavaSettingsEditSaveConflict(saving, 9);
+  assert.equal(conflicted.status, "conflict");
+  assert.equal(conflicted.currentRevision, 9);
+  assert.equal(conflicted.edit.narratorConnectionId, "conn-edited");
+  assert.equal(tavaSettingsDirty(conflicted), true);
+
+  // Discard returns to the read values; reload replaces the edit copy.
+  const discarded = tavaSettingsEditDiscard(conflicted);
+  assert.equal(discarded.edit.narratorConnectionId, "conn-narrator");
+  assert.equal(tavaSettingsDirty(discarded), false);
+  const reloaded = tavaSettingsEditReload(conflicted, settings({ narratorConnectionId: "conn-latest" }), 9);
+  assert.equal(reloaded.edit.narratorConnectionId, "conn-latest");
+  assert.equal(reloaded.revision, 9);
+  assert.equal(reloaded.status, "idle");
+
+  // Success adopts the saved values and revision.
+  const saved = tavaSettingsEditSaveSuccess(saving, { ...read, narratorConnectionId: "conn-edited" }, 5);
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.revision, 5);
+  assert.equal(tavaSettingsDirty(saved), false);
+});
+
+test("the tava-settings route round-trips through storage", () => {
+  const serialized = serializeStoredRoute({ screen: "tavola-settings" });
+  assert.deepEqual(parseStoredRoute(serialized), { screen: "tavola-settings" });
+  assert.deepEqual(parseStoredRoute(JSON.stringify({ screen: "tavola-settings", extra: 1 })), {
+    screen: "tavola-settings",
+  });
+  assert.equal(parseStoredRoute(JSON.stringify({ screen: "unknown" })), null);
+});

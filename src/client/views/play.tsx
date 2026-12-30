@@ -123,6 +123,7 @@ import { CampaignView } from "./campaign.tsx";
 import type { CorrectionDrawerTarget } from "./correction-drawer.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
+import { TavolaSettingsView } from "./tavola-settings.tsx";
 import { ErrorBox, useConnectionModel } from "./shared.tsx";
 import type { StoryProseSpeakerLabels } from "./shared.tsx";
 import { useSpeakerLabels } from "./use-speaker-labels.ts";
@@ -2360,6 +2361,15 @@ export function PlayView({
       onAnnounce={onAnnounce}
     />
   ) : null;
+  // The Tavola-wide settings screen also opens as a Menu subview. It edits the
+  // singleton document, never this campaign, so it needs no campaign data.
+  const tavaSettingsView = (
+    <TavolaSettingsView
+      capabilityProps={capabilityProps}
+      onAnnounce={onAnnounce}
+      testIdPrefix="tavola-settings"
+    />
+  );
 
   const usePlayShell =
     detailStatus === "ready" &&
@@ -2537,6 +2547,7 @@ export function PlayView({
                 />
               }
               settingsContent={settingsView}
+              tavaSettingsContent={tavaSettingsView}
               gmNotesOn={gmNotesOn}
               correctionLocked={correctionFormsLocked({
                 turnJobActive,
@@ -2646,6 +2657,8 @@ export function PlayView({
               </nav>
               {subview.kind === "settings" ? (
                 settingsView
+              ) : subview.kind === "tavola-settings" ? (
+                tavaSettingsView
               ) : subview.kind === "history" ? (
                 historyView
               ) : (

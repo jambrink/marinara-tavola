@@ -182,6 +182,8 @@ export function ArtFoundationFields({
   introducedNpcs = [],
   onNpcLinkIntent,
   capabilityProps,
+  imageNote = null,
+  imageSaveAsDefault = null,
 }: {
   idPrefix: string;
   testIdPrefix: string;
@@ -192,6 +194,15 @@ export function ArtFoundationFields({
   introducedNpcs?: readonly { id: string; label: string }[];
   onNpcLinkIntent?: (npcId: string, owner: OwnerRef | null) => void;
   capabilityProps: TavolaCapabilityProps;
+  // Setup only: the image row can show that its value came from the Tavola
+  // settings defaults and offer a Save as Tavola default checkbox. Campaign
+  // Settings never passes these.
+  imageNote?: string | null;
+  imageSaveAsDefault?: {
+    visible: boolean;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  } | null;
 }) {
   const pickConnection = capabilityProps.ui?.pickConnection;
   const [picking, setPicking] = useState(false);
@@ -243,6 +254,11 @@ export function ArtFoundationFields({
         <span className="tavola-label" data-testid={`${testIdPrefix}-connection-value`}>
           {value.imageConnectionId ? "Image connection selected" : "No image connection selected"}
         </span>
+        {imageNote ? (
+          <p className="tavola-muted" data-testid={`${testIdPrefix}-connection-from-defaults`}>
+            {imageNote}
+          </p>
+        ) : null}
         <p className="tavola-muted" data-testid={`${testIdPrefix}-connection-help`}>
           An image connection is only needed when you paint new art. Linked characters and personas show their
           saved sprites and avatars with no image connection and no painting cost. Choosing an image
@@ -279,6 +295,18 @@ export function ArtFoundationFields({
             </button>
           ) : null}
         </div>
+        {imageSaveAsDefault && imageSaveAsDefault.visible ? (
+          <label className="tavola-muted" data-testid={`${testIdPrefix}-save-default-label`}>
+            <input
+              type="checkbox"
+              data-testid={`${testIdPrefix}-save-default`}
+              checked={imageSaveAsDefault.checked}
+              disabled={controlsDisabled}
+              onChange={(event) => imageSaveAsDefault.onChange(event.target.checked)}
+            />{" "}
+            Save as Tavola default
+          </label>
+        ) : null}
         {pickerError ? (
           <p className="tavola-error-text" role="alert" data-testid={`${testIdPrefix}-picker-error`}>
             {pickerError}

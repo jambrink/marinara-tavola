@@ -30,11 +30,13 @@ export function CampaignsView({
   locale,
   onOpen,
   onNewCampaign,
+  onOpenTavolaSettings,
   onAnnounce,
 }: {
   locale: string;
   onOpen: (campaignId: string, screen: "setup" | "play") => void;
   onNewCampaign: () => void;
+  onOpenTavolaSettings: () => void;
   onAnnounce: (message: string) => void;
 }) {
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
@@ -116,19 +118,22 @@ export function CampaignsView({
     }
     const finishImport = (response: CampaignWriteResponse, wasZip: boolean) => {
       const title = response.campaign.title || "Untitled campaign";
-      const imageHint = wasZip
-        ? " Choose an Image connection in Setup or Settings before you paint new art."
-        : "";
-      setImportSuccess(
-        `Imported "${title}". Choose a Narrator connection in Setup or Settings before you play.${imageHint}`,
-      );
+      // Import fills empty connection fields from the current Tavola defaults,
+      // so the follow-up hint names only what is actually still missing.
+      const hints: string[] = [];
+      if (!response.campaign.narratorConnectionId) {
+        hints.push("Choose a Narrator connection in Setup or Settings before you play.");
+      }
+      if (wasZip && !response.campaign.imageConnectionId) {
+        hints.push("Choose an Image connection in Setup or Settings before you paint new art.");
+      }
+      const message = [`Imported "${title}".`, ...hints].join(" ");
+      setImportSuccess(message);
       setImportOpen(false);
       setImportFile(null);
       setImportKey((value) => value + 1);
       setImportError(null);
-      onAnnounce(
-        `Campaign imported. Choose a Narrator connection in Setup or Settings before you play.${imageHint}`,
-      );
+      onAnnounce(message);
       setReloadKey((value) => value + 1);
     };
     setImportBusy(true);
@@ -190,6 +195,9 @@ export function CampaignsView({
       <div className="tavola-header">
         <h2 id="tavola-campaigns-heading">Campaigns</h2>
         <div className="tavola-actions">
+          <button type="button" data-testid="open-tavola-settings" onClick={onOpenTavolaSettings}>
+            Tavola settings
+          </button>
           <button type="button" data-testid="import-campaign" onClick={openImport} disabled={importBusy}>
             Import campaign
           </button>

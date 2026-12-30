@@ -685,7 +685,9 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
     narratorConnectionId: null,
     recordsConnectionId: null,
     planConnectionId: null,
+    speakerConnectionId: null,
     storeRawModelOutput: true,
+    defaultSources: { narrator: false, planning: false, records: false, speaker: false, debug: false },
   });
   const withRecords = campaignToDraft({
     ...fields,
@@ -1859,23 +1861,25 @@ test("records failure notices identify the record and point Correct at a populat
 });
 
 test("Menu destinations route to the correct subviews", () => {
-  // Menu rows in display order: History, Records, Campaign settings, All campaigns.
+  // Menu rows in display order: History, Records, Campaign settings, Tavola
+  // settings, All campaigns.
   assert.deepEqual(
     MENU_DESTINATIONS.map((entry) => entry.id),
-    ["history", "records", "settings", "campaigns"],
+    ["history", "records", "settings", "tavola-settings", "campaigns"],
   );
   assert.deepEqual(
     MENU_DESTINATIONS.map((entry) => entry.testId),
-    ["menu-history", "menu-records", "menu-settings", "menu-campaigns"],
+    ["menu-history", "menu-records", "menu-settings", "menu-tavola-settings", "menu-campaigns"],
   );
-  // No Play row and no Tavola settings row yet.
+  // No Play row.
   assert.ok(!MENU_DESTINATIONS.some((entry) => entry.id === "play"));
-  assert.ok(!MENU_DESTINATIONS.some((entry) => entry.label.includes("Tavola")));
 
-  // History, Records and Campaign settings open subviews; All campaigns leaves.
+  // History, Records, Campaign settings and Tavola settings open subviews;
+  // All campaigns leaves.
   assert.deepEqual(subviewForMenuDestination("history"), { kind: "history" });
   assert.deepEqual(subviewForMenuDestination("records"), { kind: "records", section: "people" });
   assert.deepEqual(subviewForMenuDestination("settings"), { kind: "settings" });
+  assert.deepEqual(subviewForMenuDestination("tavola-settings"), { kind: "tavola-settings" });
   assert.equal(subviewForMenuDestination("campaigns"), null);
 });
 
