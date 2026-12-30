@@ -11,23 +11,40 @@ import {
   sha256Hex,
 } from "../support.mjs";
 
+// Records a passed required assertion. The node:assert call above it is the
+// actual check; this records the outcome for the required-assertion manifest.
+// When the assert throws, the record is never reached and the step fails.
+function recordPass(ctx, id) {
+  ctx.assertions?.record(id, "pass");
+}
+
 export async function runCatalogStep(ctx) {
   const response = await ctx.api("/api/capability-packages/catalog", { timeoutMs: 30_000 });
   assert.equal(response.status, 200, `catalog HTTP status: ${response.status}`);
+  recordPass(ctx, "catalog.http_200");
   const catalog = response.json;
   assert.equal(catalog.provenance?.kind, "custom", "catalog provenance kind");
+  recordPass(ctx, "catalog.provenance_custom");
   assert.equal(catalog.provenance?.url, CATALOG_URL, "catalog provenance URL");
+  recordPass(ctx, "catalog.provenance_url");
   const entry = catalog.packages?.find((candidate) => candidate?.manifest?.id === PACKAGE_ID);
   assert.ok(entry, "tavola entry present in catalog");
+  recordPass(ctx, "catalog.tavola_entry_present");
   assert.equal(entry.manifest.version, ctx.manifest.version, "tavola version");
+  recordPass(ctx, "catalog.version_matches_build");
   assert.equal(entry.artifact.url, `${CATALOG_BASE_URL}/${ctx.artifactName}`, "tavola artifact URL");
+  recordPass(ctx, "catalog.artifact_url_matches");
   assert.equal(entry.artifact.sha256, ctx.artifactSha, "tavola artifact sha256");
+  recordPass(ctx, "catalog.artifact_sha256_matches");
   assert.equal(entry.artifact.bytes, ctx.artifactBytes, "tavola artifact bytes");
+  recordPass(ctx, "catalog.artifact_bytes_match");
   assert.deepStrictEqual(entry.manifest, ctx.manifest, "tavola manifest matches build");
+  recordPass(ctx, "catalog.manifest_matches_build");
   const catalogHits = ctx.catalogServer.requestLog.filter(
     (hit) => hit.path === `${CATALOG_BASE_PATH}/catalog.json` && hit.status === 200,
   );
   assert.ok(catalogHits.length > 0, "Engine fetched the catalog through the HTTPS server");
+  recordPass(ctx, "catalog.fetched_through_https");
   return {
     summary: `The Engine catalog listed Tavola ${entry.manifest.version} with the built artifact URL, SHA-256, and byte length.`,
     catalogUrl: CATALOG_URL,
@@ -53,16 +70,21 @@ export async function runInstallStep(ctx) {
     timeoutMs: 60_000,
   });
   assert.equal(install.status, 200, `install HTTP status: ${install.status} ${install.text.slice(0, 200)}`);
+  recordPass(ctx, "install.http_200");
   assert.equal(install.json?.id, PACKAGE_ID, "install response id");
   assert.equal(install.json?.version, manifest.version, "install response version");
+  recordPass(ctx, "install.response_identity");
   assert.equal(install.json?.status, "restart-required", "install status before restart");
+  recordPass(ctx, "install.restart_required");
   const artifactHits = ctx.catalogServer.requestLog.filter(
     (hit) => hit.path === `${CATALOG_BASE_PATH}/${ctx.artifactName}` && hit.status === 200,
   );
   assert.ok(artifactHits.length > 0, "Engine downloaded the ZIP from the HTTPS catalog server");
+  recordPass(ctx, "install.artifact_downloaded");
 
   const restart = await restartEngine(ctx.engineBase, ctx.engineProcess);
   assert.equal(restart.bootIdChanged, true, "Engine bootId changed after install restart");
+  recordPass(ctx, "install.restart_boot_id_changed");
   delete restart.bootIdBefore;
   delete restart.bootIdAfter;
 
@@ -76,6 +98,7 @@ export async function runInstallStep(ctx) {
   assert.equal(installedTavola.readiness, "ready", "installed readiness");
   assert.equal(installedTavola.error, null, "installed error");
   assert.equal(installedTavola.version, manifest.version, "installed version");
+  recordPass(ctx, "install.active_and_ready");
 
   const health = await ctx.api("/api/health");
   assert.equal(health.status, 200, "health status");
@@ -87,6 +110,7 @@ export async function runInstallStep(ctx) {
   assert.equal(diagnostic.ready, true, "health diagnostic ready");
   assert.equal(diagnostic.hasServer, true, "health diagnostic has server");
   assert.equal(diagnostic.hasClient, true, "health diagnostic has client");
+  recordPass(ctx, "install.health_ok");
 
   const clientResponse = await fetch(`${ctx.engineBase}/api/capability-packages/${PACKAGE_ID}/client`, {
     signal: AbortSignal.timeout(15_000),
@@ -101,6 +125,7 @@ export async function runInstallStep(ctx) {
     clientBytes.toString("utf8").includes("marinara-capability-tavola"),
     "client bundle registers the element tag",
   );
+  recordPass(ctx, "install.client_bundle_matches");
 
   const assetPath = manifest.contributions.homeBrowserTab.iconPaths[0];
   const assetResponse = await fetch(
@@ -112,10 +137,12 @@ export async function runInstallStep(ctx) {
   const assetBytes = Buffer.from(await assetResponse.arrayBuffer());
   const assetManifest = manifest.files.find((file) => file.path === assetPath);
   assert.equal(sha256Hex(assetBytes), assetManifest.sha256, "icon asset sha256");
+  recordPass(ctx, "install.icon_asset_matches");
 
   const routeResponse = await ctx.api(`/api/${PACKAGE_ID}/campaigns`);
   assert.equal(routeResponse.status, 200, `Tavola route status after activation: ${routeResponse.status}`);
   assert.deepEqual(routeResponse.json, { campaigns: [] }, "Tavola campaign list is initially empty");
+  recordPass(ctx, "install.route_empty_campaigns");
 
   // Create one probe campaign before uninstall to prove document retention.
   const probeTitle = "Install Persistence Probe";
@@ -136,10 +163,12 @@ export async function runInstallStep(ctx) {
   const probeRevision = created.json?.revision;
   assert.match(probeId ?? "", /^tavola:campaign:/u, "probe campaign id");
   assert.ok(Number.isInteger(probeRevision) && probeRevision >= 1, "probe campaign revision");
+  recordPass(ctx, "install.probe_campaign_created");
 
   const removed = await ctx.api(`/api/capability-packages/${PACKAGE_ID}`, { method: "DELETE" });
   assert.equal(removed.status, 200, `uninstall HTTP status: ${removed.status}`);
   assert.equal(removed.json?.restartRequired, true, "uninstall reports restartRequired");
+  recordPass(ctx, "install.uninstall_http_200");
   const immediateRoute = await ctx.api(`/api/${PACKAGE_ID}/campaigns`);
   assert.equal(immediateRoute.status, 404, `route after uninstall was ${immediateRoute.status}`);
 
@@ -149,6 +178,7 @@ export async function runInstallStep(ctx) {
   delete uninstallRestart.bootIdAfter;
   const routeAfterRestart = await ctx.api(`/api/${PACKAGE_ID}/campaigns`);
   assert.equal(routeAfterRestart.status, 404, "route absent after restart");
+  recordPass(ctx, "install.route_absent_after_uninstall");
   const installedAfterRemove = await ctx.api("/api/capability-packages/installed");
   assert.equal(
     installedAfterRemove.json?.some((entry) => entry.id === PACKAGE_ID),
@@ -172,6 +202,7 @@ export async function runInstallStep(ctx) {
     typeof probeData?.premise === "string" && probeData.premise.includes(probePremise),
     "probe row data remains on disk after uninstall",
   );
+  recordPass(ctx, "install.probe_row_retained");
 
   const reinstall = await apiInstallPackage(ctx.engineBase, PACKAGE_ID, {
     expectedVersion: manifest.version,
@@ -180,6 +211,7 @@ export async function runInstallStep(ctx) {
   });
   assert.equal(reinstall.status, 200, `reinstall HTTP status: ${reinstall.status}`);
   assert.equal(reinstall.json?.status, "restart-required", "reinstall status before restart");
+  recordPass(ctx, "install.reinstall_http_200");
   const reinstallRestart = await restartEngine(ctx.engineBase, ctx.engineProcess);
   assert.equal(reinstallRestart.bootIdChanged, true, "restart after reinstall changed bootId");
   delete reinstallRestart.bootIdBefore;
@@ -198,6 +230,7 @@ export async function runInstallStep(ctx) {
   assert.equal(detailRestored.status, 200, "probe campaign detail after reinstall");
   assert.equal(detailRestored.json?.revision, probeRevision, "probe detail revision restored");
   assert.equal(detailRestored.json?.campaign?.premise, probePremise, "probe premise restored");
+  recordPass(ctx, "install.campaign_restored");
 
   return {
     summary:

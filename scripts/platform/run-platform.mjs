@@ -15,6 +15,22 @@ import { runResponsiveStep } from "./flows/responsive.mjs";
 import { runSetupStep } from "./flows/setup.mjs";
 import { runStoryStep } from "./flows/story.mjs";
 import { runStoryEndStep } from "./flows/story-end.mjs";
+import {
+  checkRequiredAssertions,
+  createAssertionRecorder,
+  formatRequired,
+  loadRequiredAssertions,
+} from "./harness/assertions.mjs";
+import {
+  buildArtifactManifest,
+  discoverEvidenceFiles,
+  ensureFreshEvidenceDir,
+  writeArtifactManifest,
+  writeJsonAtomic,
+} from "./harness/evidence.mjs";
+import { captureFailureEvidence, createPageTails } from "./harness/failure.mjs";
+import { createProgress, DEFAULT_STEP_TIMEOUT_MS, withWatchdog } from "./harness/progress.mjs";
+import { summaryMarkdown } from "./harness/summary.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import {
   apiFetch,
@@ -108,41 +124,10 @@ function selectedFlowSteps() {
   return FLOW_STEPS.filter((step) => wanted.has(step.id));
 }
 
-function summaryMarkdown(results) {
-  const lines = ["# Tavola platform proof", "", `Status: ${results.status}.`, "", "## Environment", ""];
-  const capabilityApi = results.engine.capabilityApi;
-  const capabilityText =
-    capabilityApi && typeof capabilityApi === "object"
-      ? `${capabilityApi.major}.${capabilityApi.minor}`
-      : (capabilityApi ?? "unknown");
-  lines.push(`- Engine commit: ${results.engine.commit ?? "unknown"}`);
-  lines.push(`- Engine version: ${results.engine.version ?? "unknown"}`);
-  lines.push(`- Capability API: ${capabilityText}`);
-  lines.push(`- Tavola version: ${results.tavola.version ?? "unknown"}`);
-  lines.push(`- Artifact SHA-256: ${results.tavola.artifactSha256 ?? "unknown"}`);
-  lines.push(`- Artifact bytes: ${results.tavola.artifactBytes ?? "unknown"}`);
-  lines.push("", "## Steps", "");
-  results.steps.forEach((step, index) => {
-    lines.push(`### ${index + 1}. ${step.id}`, "");
-    lines.push(`- Title: ${step.title}`);
-    lines.push(`- Status: ${step.status}`);
-    lines.push(`- Duration: ${step.durationMs} ms`);
-    if (step.details?.summary) lines.push(`- Result: ${step.details.summary}`);
-    if (step.details?.error) lines.push(`- Error: ${step.details.error}`);
-    const screenshots = step.details?.screenshots ?? [];
-    if (screenshots.length > 0) lines.push(`- Screenshots: ${screenshots.join(", ")}`);
-    lines.push("");
-  });
-  lines.push("## Cleanup", "");
-  for (const [key, value] of Object.entries(results.cleanup)) {
-    lines.push(`- ${key}: ${value}`);
-  }
-  lines.push("");
-  lines.push("## Evidence files", "");
-  for (const file of results.evidenceFiles) {
-    lines.push(`- ${file}`);
-  }
-  return `${lines.join("\n")}\n`;
+function stepTimeoutMs(stepId) {
+  const fromEnv = Number(process.env.TAVOLA_PLATFORM_STEP_TIMEOUT_MS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  return DEFAULT_STEP_TIMEOUT_MS;
 }
 
 async function directorySha256(directory) {
@@ -189,11 +174,14 @@ async function main() {
   const workDir = path.resolve(
     process.env.TAVOLA_PLATFORM_WORK_DIR || path.join(os.tmpdir(), `tavola-platform-${Date.now()}`),
   );
+  const evidenceDirExplicit = Boolean(process.env.TAVOLA_PLATFORM_EVIDENCE_DIR);
   const evidenceDir = path.resolve(
     process.env.TAVOLA_PLATFORM_EVIDENCE_DIR || path.join(workDir, "evidence"),
   );
   await mkdir(workDir, { recursive: true });
-  await mkdir(evidenceDir, { recursive: true });
+  // Refuse a non-empty explicitly supplied evidence directory. The runner
+  // never deletes existing evidence; a fresh run needs a fresh directory.
+  await ensureFreshEvidenceDir(evidenceDir, { explicit: evidenceDirExplicit });
 
   const credentials = {
     username: randomCredential(6, "tavola-"),
@@ -209,11 +197,13 @@ async function main() {
     ["<basic-auth-password>", credentials.password],
     ["<scripted-api-key>", scriptedApiKey],
   ];
+  const sanitize = (value) => sanitizeText(value, replacements);
 
   const results = {
     schemaVersion: 1,
     generatedAt: startedAt,
     status: "failed",
+    runState: "running",
     engine: { commit: null, version: null, capabilityApi: null },
     tavola: {
       id: PACKAGE_ID,
@@ -232,6 +222,22 @@ async function main() {
     evidenceFiles: [],
   };
 
+  const progress = createProgress({ sanitize });
+  const resultsPath = path.join(evidenceDir, "platform-results.json");
+  const summaryPath = path.join(evidenceDir, "platform-summary.md");
+
+  // Incremental persistence: after each step or phase, write the results file
+  // atomically so a late failure or a killed process retains every completed
+  // step and phase record.
+  const persistResults = async () => {
+    try {
+      await writeJsonAtomic(resultsPath, results);
+    } catch {
+      // Persistence is best-effort during the run; the final write in the
+      // cleanup block is authoritative.
+    }
+  };
+
   const ctx = {
     root: ROOT,
     engineDir,
@@ -244,6 +250,7 @@ async function main() {
     browser: null,
     browserContext: null,
     page: null,
+    pageTails: createPageTails(),
     browserChannel: null,
     browserLabel: null,
     browserVersion: null,
@@ -259,6 +266,12 @@ async function main() {
     artifactName: null,
     artifactSha: null,
     artifactBytes: null,
+    progress,
+    assertions: null,
+    currentPhaseRecord: null,
+    setWait(label) {
+      progress.setWait(label);
+    },
     api(apiPath, options) {
       return apiFetch(ctx.engineBase, apiPath, options);
     },
@@ -270,23 +283,138 @@ async function main() {
   let engineStatusBefore = "";
   let currentStep = null;
 
+  // Runs one nested phase inside a step. Phase records carry their own id,
+  // title, status, duration, and error, and are persisted incrementally so a
+  // late failure retains every earlier phase result.
+  ctx.phase = async (phaseId, phaseTitle, fn) => {
+    const parent = ctx.currentPhaseRecord ?? currentStep;
+    const phaseRecord = {
+      id: phaseId,
+      title: phaseTitle,
+      status: "failed",
+      durationMs: 0,
+      error: null,
+      phases: [],
+    };
+    if (parent) (parent.phases ??= []).push(phaseRecord);
+    const previousPhaseRecord = ctx.currentPhaseRecord;
+    ctx.currentPhaseRecord = phaseRecord;
+    const label = `phase ${currentStep?.id ?? "?"}/${phaseId}`;
+    const started = Date.now();
+    progress.start(label);
+    try {
+      const result = await fn(ctx);
+      phaseRecord.status = "passed";
+      phaseRecord.durationMs = Date.now() - started;
+      progress.pass(label, { durationMs: phaseRecord.durationMs });
+      await persistResults();
+      return result;
+    } catch (error) {
+      phaseRecord.status = "failed";
+      phaseRecord.durationMs = Date.now() - started;
+      phaseRecord.error = sanitize(error instanceof Error ? error.message : String(error));
+      progress.fail(label, error, { durationMs: phaseRecord.durationMs });
+      await persistResults();
+      throw error;
+    } finally {
+      ctx.currentPhaseRecord = previousPhaseRecord;
+    }
+  };
+
   async function runStep(id, title, fn) {
     const started = Date.now();
-    currentStep = { id, title, status: "failed", durationMs: 0, details: {} };
-    results.steps.push(currentStep);
+    const stepRecord = {
+      id,
+      title,
+      status: "failed",
+      durationMs: 0,
+      details: {},
+      phases: [],
+      assertions: null,
+      error: null,
+      failureEvidence: null,
+    };
+    results.steps.push(stepRecord);
+    currentStep = stepRecord;
+    const label = `step ${id}`;
+    const recorder = createAssertionRecorder();
+    ctx.assertions = recorder;
+    ctx.currentPhaseRecord = null;
+    progress.start(label);
+    progress.setWait(title);
+    const resolveAssertions = async () => {
+      const manifest = await loadRequiredAssertions(id);
+      const recorded = recorder.results();
+      if (!manifest) {
+        return {
+          declared: false,
+          ok: true,
+          required: 0,
+          passed: 0,
+          missing: [],
+          failed: [],
+          notApplicable: [],
+          disallowedNotApplicable: [],
+          extra: recorded.map((entry) => entry.id),
+        };
+      }
+      return checkRequiredAssertions(manifest, recorded);
+    };
     try {
-      const details = (await fn(ctx)) ?? {};
-      currentStep.status = "passed";
-      currentStep.details = details;
-      currentStep.durationMs = Date.now() - started;
+      const details = await withWatchdog(
+        Promise.resolve().then(() => fn(ctx)),
+        stepTimeoutMs(id),
+        label,
+      );
+      const assertionCheck = await resolveAssertions();
+      stepRecord.assertions = assertionCheck;
+      if (!assertionCheck.ok) {
+        const problems = [];
+        if (assertionCheck.missing.length > 0) {
+          problems.push(`missing required: ${assertionCheck.missing.join(", ")}`);
+        }
+        if (assertionCheck.failed.length > 0) {
+          problems.push(`failed: ${assertionCheck.failed.join(", ")}`);
+        }
+        if (assertionCheck.disallowedNotApplicable.length > 0) {
+          problems.push(`disallowed not_applicable: ${assertionCheck.disallowedNotApplicable.join(", ")}`);
+        }
+        throw new Error(`Required assertion check failed for step "${id}": ${problems.join("; ")}`);
+      }
+      stepRecord.status = "passed";
+      stepRecord.details = details ?? {};
+      stepRecord.durationMs = Date.now() - started;
+      progress.pass(label, {
+        durationMs: stepRecord.durationMs,
+        required: formatRequired(assertionCheck),
+      });
+      await persistResults();
       return details;
     } catch (error) {
-      currentStep.status = "failed";
-      currentStep.details = {
-        error: sanitizeText(error instanceof Error ? error.message : String(error), replacements),
-      };
-      currentStep.durationMs = Date.now() - started;
+      stepRecord.status = "failed";
+      stepRecord.durationMs = Date.now() - started;
+      stepRecord.error = sanitize(error instanceof Error ? error.message : String(error));
+      try {
+        stepRecord.assertions = await resolveAssertions();
+      } catch {
+        // Keep the assertion record null when the manifest itself is broken.
+      }
+      try {
+        stepRecord.failureEvidence = await captureFailureEvidence(ctx, {
+          label,
+          error,
+          sanitize,
+          tails: ctx.pageTails,
+        });
+      } catch {
+        // Failure capture is best-effort; the original error is authoritative.
+      }
+      progress.fail(label, error, { durationMs: stepRecord.durationMs });
+      await persistResults();
       throw error;
+    } finally {
+      ctx.assertions = null;
+      ctx.currentPhaseRecord = null;
     }
   }
 
@@ -407,10 +535,13 @@ async function main() {
     // The first Engine start after a fresh checkout or boot loads the server
     // modules cold before it logs or listens. Wait on the process and the
     // health route together; an exited Engine fails fast with its log tail.
+    progress.start("engine startup");
+    progress.setWait("waiting for Engine health route");
     await waitForHealth(engineBase, 180_000, {
       engineProcess: ctx.engineProcess,
       logPath: ctx.engineProcess.logPath,
     });
+    progress.pass("engine startup", { durationMs: Date.now() - engineStarted });
     results.preparation = {
       durationMs: Date.now() - prepStarted,
       engineStartupMs: Date.now() - engineStarted,
@@ -424,12 +555,24 @@ async function main() {
     }
     currentStep = null;
     results.status = "passed";
+    results.runState = "completed";
   } catch (error) {
     results.status = "failed";
-    results.error = sanitizeText(error instanceof Error ? error.message : String(error), replacements);
+    results.runState = "failed";
+    results.error = sanitize(error instanceof Error ? error.message : String(error));
     if (currentStep && currentStep.status !== "failed") currentStep.status = "failed";
   } finally {
-    if (ctx.browserContext) await ctx.browserContext.close().catch(() => undefined);
+    progress.stop();
+    // Stop and discard any tracing on the shared context when the run did not
+    // already save a failure trace. Successful runs carry no trace files.
+    if (ctx.browserContext) {
+      try {
+        await ctx.browserContext.tracing.stop();
+      } catch {
+        // Already stopped (failure capture saved it) or never started.
+      }
+      await ctx.browserContext.close().catch(() => undefined);
+    }
     if (ctx.browser) await ctx.browser.close().catch(() => undefined);
     const stopResult = await stopEngine(ctx.engineProcess, ctx.engineBase).catch(() => ({
       stopped: false,
@@ -487,15 +630,6 @@ async function main() {
     if (results.status === "passed" && !results.outputIsolation.workingTreeDistUnchangedByRun) {
       results.status = "failed";
     }
-    const evidenceFiles = new Set(["platform-results.json", "platform-summary.md"]);
-    for (const step of results.steps) {
-      for (const name of [...(step.details?.screenshots ?? []), ...(step.details?.evidenceFiles ?? [])]) {
-        evidenceFiles.add(name);
-      }
-    }
-    results.evidenceFiles = [...evidenceFiles];
-    const resultsPath = path.join(evidenceDir, "platform-results.json");
-    const summaryPath = path.join(evidenceDir, "platform-summary.md");
     const secrets = [
       { label: "basic_auth_username", value: credentials.username },
       { label: "basic_auth_password", value: credentials.password },
@@ -505,7 +639,15 @@ async function main() {
       { label: "evidence", dir: evidenceDir, skipNames: new Set() },
       { label: "repo", dir: ROOT, skipNames: new Set(["node_modules", ".git"]), scanAllText: false },
     ];
-    await writeFile(resultsPath, jsonPretty(results), "utf8");
+    // Discover the actual current-run evidence files (including nested
+    // artifacts) instead of trusting only the paths steps reported.
+    const discovered = await discoverEvidenceFiles(evidenceDir).catch(() => []);
+    const evidenceFiles = new Set(["platform-results.json", "platform-summary.md"]);
+    for (const entry of discovered) {
+      if (entry.kind === "file") evidenceFiles.add(entry.path);
+    }
+    results.evidenceFiles = [...evidenceFiles].sort();
+    await writeJsonAtomic(resultsPath, results);
     await writeFile(summaryPath, summaryMarkdown(results), "utf8");
     const scanStarted = Date.now();
     const scan = await scanForSecrets({ roots: scanRoots, secrets });
@@ -532,8 +674,20 @@ async function main() {
       method: scan.method,
     };
     if (!scan.passed) results.status = "failed";
-    await writeFile(resultsPath, jsonPretty(results), "utf8");
+    results.runState = results.status === "passed" ? "completed" : "failed";
+    await writeJsonAtomic(resultsPath, results);
     await writeFile(summaryPath, summaryMarkdown(results), "utf8");
+    // Atomic artifact manifest with current-run file sizes and hashes. Written
+    // on failed runs too, so a partial run still leaves a consistent record.
+    try {
+      const artifactManifest = await buildArtifactManifest(evidenceDir, {
+        generatedAt: new Date().toISOString(),
+        status: results.status,
+      });
+      await writeArtifactManifest(evidenceDir, artifactManifest);
+    } catch {
+      // The artifact manifest is best-effort; the results file is authoritative.
+    }
   }
   if (results.status !== "passed") process.exitCode = 1;
   console.log(

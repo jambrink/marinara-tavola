@@ -1,0 +1,16 @@
+{
+  "flow": "catalog",
+  "required": [
+    "catalog.http_200",
+    "catalog.provenance_custom",
+    "catalog.provenance_url",
+    "catalog.tavola_entry_present",
+    "catalog.version_matches_build",
+    "catalog.artifact_url_matches",
+    "catalog.artifact_sha256_matches",
+    "catalog.artifact_bytes_match",
+    "catalog.manifest_matches_build",
+    "catalog.fetched_through_https"
+  ],
+  "allowNotApplicable": []
+}

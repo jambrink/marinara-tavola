@@ -1,0 +1,22 @@
+{
+  "flow": "install",
+  "required": [
+    "install.http_200",
+    "install.response_identity",
+    "install.restart_required",
+    "install.artifact_downloaded",
+    "install.restart_boot_id_changed",
+    "install.active_and_ready",
+    "install.health_ok",
+    "install.client_bundle_matches",
+    "install.icon_asset_matches",
+    "install.route_empty_campaigns",
+    "install.probe_campaign_created",
+    "install.uninstall_http_200",
+    "install.route_absent_after_uninstall",
+    "install.probe_row_retained",
+    "install.reinstall_http_200",
+    "install.campaign_restored"
+  ],
+  "allowNotApplicable": []
+}
