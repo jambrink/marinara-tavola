@@ -7,6 +7,7 @@ import { makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
 import * as browserProof from "../browser-proof.mjs";
 import { restartEngine } from "../support.mjs";
 import {
+  ensureBrowserPage,
   openActiveCampaign,
   parseStoredData,
   readCampaignDetail,
@@ -201,6 +202,7 @@ async function storedArt(ctx, campaignId, minimumAssets = 0) {
 }
 
 export async function runCp8ArtGenerationProof(ctx, cp7) {
+  await ensureBrowserPage(ctx);
   const campaignId = cp7.campaignId;
   const personId = cp7.linkedPersonId;
   assert.ok(campaignId && personId, "CP8 reuses the CP7 campaign and linked person");

@@ -10,6 +10,7 @@ import { ownerOptionValue } from "../../../src/client/art/owner-draft.ts";
 import * as browserProof from "../browser-proof.mjs";
 import { createEngineProcess, delay, randomCredential, stopEngine, waitForHealth } from "../support.mjs";
 import {
+  ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
   parseStoredData,
@@ -340,6 +341,7 @@ async function selectNarratorViaSetupPicker(page, element) {
 }
 
 export async function runCp7ArtProof(ctx) {
+  await ensureBrowserPage(ctx);
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider available for CP7 acts");
@@ -2717,6 +2719,7 @@ export async function runCp7Step(ctx) {
 // Turn so the latest base Turn row projects the correction hereNow. Each CP8
 // run builds its own foundation; no mutable campaign is shared with CP7.
 export async function setupCp8ArtFoundation(ctx) {
+  await ensureBrowserPage(ctx);
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider available for the CP8 foundation");

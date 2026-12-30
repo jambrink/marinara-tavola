@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import {
+  ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
   readCampaignDetail,
@@ -24,6 +25,7 @@ import { importFixtureEnvelope } from "./fixture-kit.mjs";
 // finite-story earlier-page fixture. Desktop textarea-focus assertions stay
 // in the CP4 flow.
 async function runTouchFocusSitesProof(ctx, captureOn, finite) {
+  await ensureBrowserPage(ctx);
   const evidence = { checks: [], screenshots: [] };
   assert.ok(
     finite?.campaignId && finite?.campaignTitle,
