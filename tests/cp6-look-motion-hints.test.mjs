@@ -1471,10 +1471,16 @@ test("changelog qualifies the arrival protection as unfollowed ordinary Say/Do s
     false,
     "the overbroad never-scrolls claim is gone from the 0.4.1 notes",
   );
-  assert.ok(
-    /Say or Do action while you reread/u.test(zeroFourOne),
-    "the protection is qualified as ordinary Say/Do sends sent while rereading",
+  assert.equal(
+    zeroFourOne.includes("Your own send never moves you while you reread"),
+    false,
+    "the duplicated broad own-send claim is gone from the 0.4.1 notes",
   );
+  assert.ok(
+    /unfollowed ordinary Say or Do send/u.test(zeroFourOne),
+    "the notes qualify the no-move protection with the explicit unfollowed wording",
+  );
+  assert.ok(/while you reread/iu.test(zeroFourOne), "the notes tie the protection to rereading older turns");
   assert.ok(
     /regeneration, a Roll, a Back off, or a head move/u.test(zeroFourOne),
     "the notes state that regeneration, Roll, Back off, and head-move arrivals keep near-end framing",

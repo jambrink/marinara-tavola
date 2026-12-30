@@ -6998,14 +6998,18 @@ export function reconcileUnreadArrivedMarker(input: {
 }
 
 // An arrival marker records a Turn that arrived while the reader was away. It
-// is recorded only for a genuine append — the previous latest Turn still on
-// the current loaded chain. A chain replacement (line switch, diverged head
-// move) records no marker, so the sign falls back to the actual current
-// latest Turn instead of a stale arrival.
+// is recorded only for a genuine append on the same campaign and line: the
+// previous latest Turn still on the current loaded chain. A campaign or line
+// change records no marker even when the previous latest Turn remains on the
+// new chain (a shared chain), and a chain replacement within one line
+// (diverged head move) records none either, so the sign falls back to the
+// actual current latest Turn instead of a stale arrival.
 export function shouldRecordArrivalMarker(input: {
   previousLatestTurnId: string | null;
   chainTurnIds: ReadonlySet<string>;
+  scopeChanged: boolean;
 }): boolean {
+  if (input.scopeChanged) return false;
   if (input.previousLatestTurnId === null) return true;
   return input.chainTurnIds.has(input.previousLatestTurnId);
 }

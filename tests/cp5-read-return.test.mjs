@@ -1728,22 +1728,91 @@ test("New-turn arrival marker clears on campaign and line changes and ignores of
     null,
   );
 
-  // The arrival recorder records a marker only for a genuine append: the
-  // previous latest Turn still on the current chain.
+  // The arrival recorder records a marker only for a genuine append on the
+  // same campaign and line: the previous latest Turn still on the current
+  // chain, with no scope change.
   assert.equal(
-    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:b", chainTurnIds: chain }),
+    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:b", chainTurnIds: chain, scopeChanged: false }),
     true,
     "an ordinary arrival appends after the previous latest Turn",
   );
   assert.equal(
-    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:old-line", chainTurnIds: chain }),
+    shouldRecordArrivalMarker({
+      previousLatestTurnId: "turn:old-line",
+      chainTurnIds: chain,
+      scopeChanged: false,
+    }),
     false,
-    "a chain replacement (line switch, diverged head move) records no marker",
+    "a chain replacement within one line (diverged head move) records no marker",
   );
   assert.equal(
-    shouldRecordArrivalMarker({ previousLatestTurnId: null, chainTurnIds: chain }),
+    shouldRecordArrivalMarker({ previousLatestTurnId: null, chainTurnIds: chain, scopeChanged: false }),
     true,
     "no previous latest Turn yet still records the arrival",
+  );
+  assert.equal(
+    shouldRecordArrivalMarker({ previousLatestTurnId: "turn:b", chainTurnIds: chain, scopeChanged: true }),
+    false,
+    "a campaign or line change records no marker even when the previous latest Turn is on the new chain",
+  );
+});
+
+test("New-turn arrival marker records nothing on a line switch whose new chain still contains the previous latest Turn", () => {
+  // Line A chain: turn:a1 -> turn:a2 -> turn:a3, with turn:a3 the latest.
+  // Line B was created at turn:a3 and extended to turn:b1, so line A's latest
+  // Turn is an ancestor of line B's latest and stays on line B's loaded chain
+  // (a shared chain).
+  const lineBChain = new Set(["turn:a1", "turn:a2", "turn:a3", "turn:b1"]);
+
+  // The product transition on the line-switch commit, in effect order. The
+  // scope effect reconciles the held marker first: the scope change clears it.
+  const heldMarker = reconcileUnreadArrivedMarker({
+    markerTurnId: "turn:a3",
+    scopeChanged: true,
+    chainTurnIds: lineBChain,
+  });
+  assert.equal(heldMarker, null, "the scope change clears any held marker");
+
+  // The arrival effect then sees the previous latest Turn (line A's turn:a3)
+  // differ from the new latest (line B's turn:b1) and assigns the marker from
+  // the recorder's answer. The recorder must refuse: this is a line switch,
+  // not a genuine append, even though turn:a3 is still on the new chain.
+  const recorded = shouldRecordArrivalMarker({
+    previousLatestTurnId: "turn:a3",
+    chainTurnIds: lineBChain,
+    scopeChanged: true,
+  });
+  assert.equal(
+    recorded,
+    false,
+    "a line switch records no arrival marker even when the previous latest Turn remains on the new chain",
+  );
+  const markerAfterSwitch = recorded ? "turn:b1" : null;
+  assert.equal(markerAfterSwitch, null, "no New-turn marker survives the line-switch commit");
+
+  // A genuine same-line append still records: the scope is unchanged and the
+  // previous latest Turn is on the chain.
+  const lineBChainAfterAppend = new Set(["turn:a1", "turn:a2", "turn:a3", "turn:b1", "turn:b2"]);
+  assert.equal(
+    shouldRecordArrivalMarker({
+      previousLatestTurnId: "turn:b1",
+      chainTurnIds: lineBChainAfterAppend,
+      scopeChanged: false,
+    }),
+    true,
+    "a genuine same-line append still records its arrival marker",
+  );
+
+  // The off-chain reconciliation still refuses a chain replacement within one
+  // line (a diverged head move): the previous latest Turn left the chain.
+  assert.equal(
+    shouldRecordArrivalMarker({
+      previousLatestTurnId: "turn:b1",
+      chainTurnIds: new Set(["turn:a1", "turn:a2", "turn:x1"]),
+      scopeChanged: false,
+    }),
+    false,
+    "an off-chain previous latest Turn still records no marker",
   );
 });
 

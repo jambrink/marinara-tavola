@@ -1808,12 +1808,24 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // Initial placement and new-turn framing.
   const initialFramedRef = useRef<string | null>(null);
   const previousLatestIdRef = useRef<string | null>(null);
+  // The campaign and line scope of the previous run of this effect that
+  // processed the page. A campaign or line change between two processing runs
+  // replaces the loaded chain, so the arrival is a chain replacement, never a
+  // genuine append: it records no New-turn marker even when the previous
+  // latest Turn is still on the new chain (a shared chain). Runs that return
+  // early above leave the scope untouched, so a switch made while the reader
+  // was away still counts as a scope change on the next processing run.
+  const arrivalScopeRef = useRef({ campaignId, lineKey });
   useEffect(() => {
     if (campaignTab !== "play" || !currentPage || currentPage.turns.length === 0) return;
     const lastTurn = currentPage.turns[currentPage.turns.length - 1];
     if (!lastTurn) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
+
+    const previousScope = arrivalScopeRef.current;
+    const scopeChanged = previousScope.campaignId !== campaignId || previousScope.lineKey !== lineKey;
+    arrivalScopeRef.current = { campaignId, lineKey };
 
     if (initialFramedRef.current === null && !readerLoading) {
       initialFramedRef.current = `${currentPage.key}:${lastTurn.id}`;
@@ -1882,14 +1894,16 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       // correct sign appears when the overlay closes. The sign model hides
       // under overlays and the state-driven re-measure shows the correct sign
       // when the overlay closes, so the arrival is never forgotten. Record
-      // only for a genuine append (the previous latest Turn still on the
-      // current chain): a chain replacement such as a line switch records no
-      // marker, so eligibility falls back to the actual current latest Turn.
+      // only for a genuine append on the same campaign and line (the previous
+      // latest Turn still on the current chain, no scope change): a chain
+      // replacement such as a line switch records no marker, even on a shared
+      // chain, so eligibility falls back to the actual current latest Turn.
       const framedActually = frame && !drawerOpen && !returnCardOpen;
       if (!framedActually) {
         unreadArrivedTurnIdRef.current = shouldRecordArrivalMarker({
           previousLatestTurnId: previousLatestId,
           chainTurnIds: chainTurnIdSet,
+          scopeChanged,
         })
           ? lastTurn.id
           : null;
@@ -1905,6 +1919,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     drawerOpen,
     returnCardOpen,
     chainTurnIdSet,
+    campaignId,
+    lineKey,
     measureScrollState,
     measureReadMarks,
   ]);
