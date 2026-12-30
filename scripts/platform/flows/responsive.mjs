@@ -2306,8 +2306,6 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
 
 export async function runResponsiveStep(ctx) {
   const page = await ensureBrowserPage(ctx);
-  // Focused selections start on about:blank; load the Engine home first.
-  await ensureEngineHome(page, ctx.engineBase);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
   // A focused selection has no earlier flow that started the scripted
@@ -2356,6 +2354,12 @@ export async function runResponsiveStep(ctx) {
   );
   const storyCampaignId = storyFixture.campaignId;
   const storyTitle = storyFixture.campaignTitle;
+  // The fixture imports above went through the API. Load the Engine home now
+  // so the campaigns list fetches with the fixture rows present: a focused
+  // run starts on about:blank, and a full run may hold a stale list fetched
+  // before the imports, which backToCampaigns would not refetch.
+  await ensureEngineHome(page, ctx.engineBase);
+  await browserProof.reloadTavola(page);
   await grantClipboardPermissions(ctx);
   await page.mouse.move(2, 2);
   const screenshotChecks = [];

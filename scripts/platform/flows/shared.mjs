@@ -61,31 +61,6 @@ export async function readCampaignDetail(ctx, campaignId) {
   return response.json;
 }
 
-// Restores the built-in Tavola settings baseline through one CAS write, so a
-// flow that assumes no model defaults does not inherit defaults an earlier
-// flow saved. Returns the settings read after the write.
-export async function resetTavolaSettingsDefaults(ctx) {
-  const read = await ctx.api("/api/tavola/settings");
-  assert.equal(read.status, 200, `settings read before reset: ${read.status}`);
-  const write = await ctx.api("/api/tavola/settings", {
-    method: "PUT",
-    body: { ...DEFAULT_TAVOLA_SETTINGS, expectedRevision: read.json?.revision ?? null },
-  });
-  assert.equal(write.status, 200, `settings reset write: ${write.status} ${JSON.stringify(write.json)}`);
-  const after = await ctx.api("/api/tavola/settings");
-  assert.equal(after.status, 200, "settings read after reset");
-  for (const field of [
-    "narratorConnectionId",
-    "planConnectionId",
-    "recordsConnectionId",
-    "speakerConnectionId",
-    "imageConnectionId",
-  ]) {
-    assert.equal(after.json?.settings?.[field], null, `reset clears ${field}`);
-  }
-  return after.json;
-}
-
 // Snapshots the current Tavola settings values and revision so a flow that
 // exercises global-defaults behavior can restore the exact prior values in a
 // finally block, even when the flow under test fails mid-write. The snapshot
