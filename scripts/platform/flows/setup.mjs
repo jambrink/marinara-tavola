@@ -677,9 +677,9 @@ export async function runSetupStep(ctx) {
   const settingsScreenText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
   assert.ok(!settingsScreenText.includes("Automatic painting"), "no automatic painting row yet");
   assert.ok(!settingsScreenText.includes("Portraits"), "no portraits row yet");
-  assert.equal(
-    await ui.textOf("tavola-settings-narrator-value"),
-    SCRIPTED_MODEL_ID,
+  await waitForCondition(
+    async () => (await ui.textOf("tavola-settings-narrator-value")) === SCRIPTED_MODEL_ID,
+    15_000,
     "Narrator default from the first campaign save",
   );
   assert.equal(await ui.textOf("tavola-settings-planning-value"), "Same as Narrator", "Planning default");
@@ -814,9 +814,9 @@ export async function runSetupStep(ctx) {
     15_000,
     "Reload latest replaces the conflicting edit",
   );
-  assert.equal(
-    await ui.textOf("tavola-settings-image-value"),
-    SCRIPTED_MODEL_ID,
+  await waitForCondition(
+    async () => (await ui.textOf("tavola-settings-image-value")) === SCRIPTED_MODEL_ID,
+    15_000,
     "Reload latest shows the newer image default",
   );
 
@@ -854,9 +854,10 @@ export async function runSetupStep(ctx) {
   const callsBeforeNewDraft = provider.totalCalls();
   await browserProof.backToCampaigns(page);
   await browserProof.newCampaignViaUi(page);
-  assert.equal(
-    await ui.textOf("setup-connection-value"),
-    SCRIPTED_MODEL_ID,
+  // The copied connection ids resolve their model names asynchronously.
+  await waitForCondition(
+    async () => (await ui.textOf("setup-connection-value")) === SCRIPTED_MODEL_ID,
+    15_000,
     "new draft copies the Narrator default",
   );
   assert.equal(
@@ -864,9 +865,9 @@ export async function runSetupStep(ctx) {
     1,
     "Narrator label",
   );
-  assert.equal(
-    await ui.textOf("setup-speaker-selection-model"),
-    SCRIPTED_MODEL_ID,
+  await waitForCondition(
+    async () => (await ui.textOf("setup-speaker-selection-model")) === SCRIPTED_MODEL_ID,
+    15_000,
     "new draft copies the Speaker default",
   );
   assert.equal(

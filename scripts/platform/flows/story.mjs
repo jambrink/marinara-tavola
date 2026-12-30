@@ -1422,6 +1422,11 @@ export async function runStoryStep(ctx) {
   // provider call, and Back to the story restores the reading position.
   const callsBeforeTavolaSettings = provider.totalCalls();
   await browserProof.openCampaignTab(page, "tavola-settings");
+  await waitForCondition(
+    async () => (await element.locator('[data-testid="tavola-settings-narrator-row"]').count()) === 1,
+    15_000,
+    "Menu Tavola settings finishes loading",
+  );
   assert.equal(await ui.textOf("subview-title"), "Tavola settings", "Menu opens the Tavola settings subview");
   for (const role of ["narrator", "planning", "records", "speaker", "image"]) {
     assert.equal(
