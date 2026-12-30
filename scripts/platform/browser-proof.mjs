@@ -623,25 +623,58 @@ export async function selectSetupRoleConnectionViaUi(page, role, connectionName)
 }
 
 // Picks an image connection on the Setup art row through the host picker and
-// waits for the row to show the selection.
-export async function selectSetupImageConnectionViaUi(page, connectionName) {
+// waits for the row to show the selection. The Engine switcher opens drilled
+// into the current value's group, so the helper steps back to the full list
+// and drills into the account when the row is not directly visible.
+export async function selectSetupImageConnectionViaUi(page, connectionName, accountName) {
   const element = tavolaElement(page);
   await element.locator('[data-testid="setup-art-connection-picker"]').click();
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
-  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
-  await row.waitFor({ state: "visible", timeout: 20_000 }).catch(async (error) => {
+  const dump = async (stage) => {
     const snapshot = await dialog.evaluate((node) => ({
-      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1500),
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 600),
       buttons: [...node.querySelectorAll("button")].map((button) => ({
         label: button.getAttribute("aria-label"),
-        text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 90),
+        visible: Boolean(button.offsetWidth || button.offsetHeight || button.getClientRects().length),
       })),
     }));
-    throw new Error(`Image picker row ${connectionName} not found: ${JSON.stringify(snapshot)}`, {
-      cause: error,
-    });
-  });
+    return `${stage} ${JSON.stringify(snapshot)}`;
+  };
+  const stages = [];
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  const rowVisible = async (timeoutMs) => {
+    try {
+      await row.waitFor({ state: "visible", timeout: timeoutMs });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (!(await rowVisible(6000))) {
+    stages.push(await dump("initial"));
+    const back = dialog.getByRole("button", { name: "All connections" }).first();
+    if (await back.isVisible().catch(() => false)) {
+      await back.click();
+      await page.waitForTimeout(400);
+      stages.push(await dump("after-back"));
+    }
+    if (!(await rowVisible(4000))) {
+      const account = accountName
+        ? dialog.getByRole("button", { name: new RegExp(escapeRegExp(accountName)) }).first()
+        : null;
+      if (account && (await account.isVisible().catch(() => false))) {
+        await account.click();
+        await page.waitForTimeout(400);
+        stages.push(await dump("after-account"));
+      }
+      if (!(await rowVisible(4000))) {
+        stages.push(await dump("final"));
+        throw new Error(`Image picker row ${connectionName} not found. ${stages.join(" || ")}`);
+      }
+    }
+  }
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
   const value = element.locator('[data-testid="setup-art-connection-value"]');

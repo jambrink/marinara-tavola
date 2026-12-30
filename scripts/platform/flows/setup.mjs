@@ -1072,7 +1072,11 @@ export async function runSetupStep(ctx) {
   await browserProof.selectSetupRoleConnectionViaUi(page, "planning", connection.displayName);
   await browserProof.selectSetupRecordsConnectionViaUi(page, connection.displayName);
   await browserProof.selectSetupRoleConnectionViaUi(page, "speaker", connection.displayName);
-  await browserProof.selectSetupImageConnectionViaUi(page, "Setup Multi Image Model");
+  await browserProof.selectSetupImageConnectionViaUi(
+    page,
+    "Setup Multi Image Model",
+    "Setup Multi Image Account",
+  );
   for (const testId of multiCheckboxIds) {
     const box = element.locator(`[data-testid="${testId}"]`);
     assert.equal(await box.count(), 1, `${testId} appears with a concrete choice`);
