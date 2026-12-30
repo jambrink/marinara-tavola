@@ -631,8 +631,16 @@ export async function selectSetupImageConnectionViaUi(page, connectionName) {
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
   const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
   await row.waitFor({ state: "visible", timeout: 20_000 }).catch(async (error) => {
-    const text = await dialog.evaluate((node) => (node.textContent ?? "").slice(0, 1000));
-    throw new Error(`Image picker row ${connectionName} not found: ${text}`, { cause: error });
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1500),
+      buttons: [...node.querySelectorAll("button")].map((button) => ({
+        label: button.getAttribute("aria-label"),
+        text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+      })),
+    }));
+    throw new Error(`Image picker row ${connectionName} not found: ${JSON.stringify(snapshot)}`, {
+      cause: error,
+    });
   });
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
