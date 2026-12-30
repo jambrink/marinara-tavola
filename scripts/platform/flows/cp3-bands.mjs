@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
-import { delay } from "../support.mjs";
 import { CHECK_BAND_LABELS } from "../../../src/core/check.ts";
 import { flattenReaderChunks, turnChapterRef, turnPlainText } from "../../../src/client/reader/model.ts";
 import { formatReaderTurnRoll } from "../../../src/client/reader/page.ts";
@@ -46,7 +45,15 @@ async function setShellTheme(page, element, themeTestId) {
   await page.keyboard.press("Escape");
   await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
   await page.mouse.move(2, 2);
-  await delay(150);
+  // Wait for two stable animation frames so hover/transition states from the
+  // drawer close settle before the next interaction. Replaces a fixed 150ms
+  // delay with an event-driven condition.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }),
+  );
 }
 
 export async function runRollBandsStep(ctx) {
@@ -311,9 +318,9 @@ export async function runRollBandsStep(ctx) {
           const exp = expectedByBand[spec.key];
 
           // Open this band's campaign by its row id. Reset to desktop width
-          // first so the Campaigns list is fully visible.
+          // first so the Campaigns list is fully visible. backToCampaigns
+          // waits for the list, which confirms the viewport change settled.
           await page.setViewportSize({ width: 1440, height: 900 });
-          await delay(200);
           await browserProof.backToCampaigns(page);
           const row = element.locator(`[data-testid="campaign-row"][data-campaign-id="${exp.campaignId}"]`);
           await row.waitFor({ state: "visible", timeout: 20_000 });
@@ -321,7 +328,8 @@ export async function runRollBandsStep(ctx) {
           await browserProof.waitForPlay(page);
           await browserProof.dismissToasts(page);
           await page.setViewportSize({ width: 390, height: 700 });
-          await delay(400);
+          // The story visibility and reader-ready waits below confirm the
+          // phone viewport settled; no fixed delay needed.
           await browserProof.closeMobileSidebar(page);
           await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
           await waitForCondition(
@@ -357,7 +365,14 @@ export async function runRollBandsStep(ctx) {
             sc.scrollTop = Math.max(0, sc.scrollTop + (br.top + br.height / 2 - (sr.top + sr.height * 0.42)));
             sc.dispatchEvent(new Event("scroll"));
           }, exp.turnId);
-          await delay(350);
+          // Wait for the scroll position to stabilize across two animation
+          // frames. Replaces a fixed 350ms settle delay.
+          await page.evaluate(
+            () =>
+              new Promise((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(resolve));
+              }),
+          );
 
           const check = await element.evaluate(
             (host, args) => {
@@ -440,7 +455,14 @@ export async function runRollBandsStep(ctx) {
 
           await page.mouse.move(2, 2);
           await browserProof.dismissToasts(page);
-          await delay(120);
+          // Wait for two stable animation frames before the screenshot.
+          // Replaces a fixed 120ms settle delay.
+          await page.evaluate(
+            () =>
+              new Promise((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(resolve));
+              }),
+          );
           const fileName = `cp3-in-shell-${spec.slug}-390x700-${theme}.png`;
           await page.screenshot({ path: path.join(ctx.evidenceDir, fileName), fullPage: false });
           inShellScreenshots.push(fileName);

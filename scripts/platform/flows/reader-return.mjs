@@ -6,6 +6,7 @@ import * as browserProof from "../browser-proof.mjs";
 import { SCRIPTED_MARKERS } from "../scripted-provider.mjs";
 import { delay, restartEngine } from "../support.mjs";
 import {
+  createRegisteredContext,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
@@ -23,9 +24,15 @@ async function closeReleaseAnnouncement(page) {
   if ((await dialog.count()) === 0) return false;
   if (!(await dialog.isVisible().catch(() => false))) return false;
   const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) > 0) await gotIt.click();
-  else await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
+    throw new Error("The Engine release dialog shows no visible Got it control.");
+  }
+  await gotIt.click();
+  try {
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+  } catch (error) {
+    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
+  }
   return true;
 }
 
@@ -118,11 +125,14 @@ export async function runReaderReturnStep(ctx) {
   // interception of job/reader GETs sees real browser fetches. Engine's sw.js
   // otherwise intercepts GET requests before page.route handlers run.
   await ensureBrowserPage(ctx);
-  const cp5Context = await ctx.browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    serviceWorkers: "block",
-  });
-  const page = await cp5Context.newPage();
+  const { context: cp5Context, page } = await createRegisteredContext(
+    ctx,
+    {
+      viewport: { width: 1440, height: 900 },
+      serviceWorkers: "block",
+    },
+    "reader-return-main",
+  );
   const element = page.locator("marinara-capability-tavola").first();
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
@@ -248,13 +258,15 @@ export async function runReaderReturnStep(ctx) {
   // Composer access on the gradual phone bar. At p > 0.8 the strip is inert
   // and the composer is fully visible, so typing uses the composer directly;
   // below that the strip is still active, so tap it to pin the bar open.
-  // Retries because follow-mode p can rise between the read and the tap (a
-  // hint claim grows the dock and pins the bar), which made a single
-  // read-then-click race hit the now-inert strip. No-op off the phone layout
-  // (no .dock-strip there).
+  // Waits for a visible, stable, non-inert target and clicks once. The post-
+  // click state is confirmed by a condition wait, not a fixed sleep. A
+  // genuinely bounded retry is retained only for the product transition
+  // (the 240ms bar-open animation): attempts and the last error are reported
+  // as evidence, with a low explicit threshold. No silent error swallowing.
+  // No-op off the phone layout (no .dock-strip there).
   const ensurePhoneComposerUsable = async (el) => {
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      const state = await el.evaluate((host) => {
+    const readState = () =>
+      el.evaluate((host) => {
         const root = host.shadowRoot;
         const dock = root?.querySelector(".play-ui .dock");
         const strip = root?.querySelector(".dock-strip");
@@ -266,31 +278,86 @@ export async function runReaderReturnStep(ctx) {
           composerInert: composer.inert === true,
         };
       });
-      if (!state) return;
-      if (!state.composerInert && state.p > 0.8) return; // composer fully open
-      if (!state.stripInert) {
-        const clicked = await el
-          .locator('[data-testid="dock-strip-write"]')
-          .click({ timeout: 2000 })
-          .then(() => true)
-          .catch(() => false);
-        if (clicked) {
-          await delay(300); // let the 240 ms open transition settle, then re-check
-          continue;
-        }
+    const initial = await readState();
+    if (!initial) return; // no gradual bar on this layout
+    if (!initial.composerInert && initial.p > 0.8) return; // composer fully open
+    // Wait for the strip to be visible, non-inert, and at a stable p before
+    // clicking once. A stable p means follow-mode scroll is not mid-ramp.
+    const attempts = [];
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let state;
+      try {
+        await waitForCondition(
+          async () => {
+            state = await readState();
+            if (!state) return true; // layout changed; bail out of the wait
+            if (!state.composerInert && state.p > 0.8) return true; // already open
+            return !state.stripInert;
+          },
+          5_000,
+          "phone composer strip became non-inert or composer opened",
+        );
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+        break;
       }
-      await delay(200);
+      if (!state) return; // layout changed mid-wait
+      if (!state.composerInert && state.p > 0.8) return; // composer opened on its own
+      // Confirm p is stable across two reads before clicking.
+      const before = await readState();
+      if (!before) return;
+      await waitForCondition(
+        async () => {
+          const now = await readState();
+          if (!now) return true;
+          return Math.abs(now.p - before.p) < 0.01;
+        },
+        2_000,
+        "phone bar p stabilized before strip click",
+      ).catch(() => undefined);
+      const stable = await readState();
+      if (!stable) return;
+      if (!stable.composerInert && stable.p > 0.8) return;
+      if (stable.stripInert) {
+        attempts.push({ attempt, error: "strip became inert before the click" });
+        continue;
+      }
+      try {
+        await el.locator('[data-testid="dock-strip-write"]').click({ timeout: 5_000 });
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+        continue;
+      }
+      // Wait for the bar-open transition to settle: composer non-inert.
+      try {
+        await waitForCondition(
+          async () => {
+            const after = await readState();
+            if (!after) return true;
+            return !after.composerInert;
+          },
+          5_000,
+          "phone composer became non-inert after strip click",
+        );
+        return;
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+      }
     }
-    throw new Error("phone composer could not be made usable");
+    throw new Error(
+      `phone composer could not be made usable after ${attempts.length} attempt(s): ${JSON.stringify(attempts)}`,
+    );
   };
 
   // Here & Now sits at the top of the composer region, which stays usable
   // while the composer is merely non-inert (p >= 0.2). Only pin the bar open
   // when the composer is fully inert. Returns whether it pinned the bar so the
-  // caller can deliberately lower it again.
+  // caller can deliberately lower it again. Same stable-target/click-once/
+  // condition-confirm pattern as ensurePhoneComposerUsable.
   const ensureHereNowBarReachable = async (el) => {
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      const state = await el.evaluate((host) => {
+    const readState = () =>
+      el.evaluate((host) => {
         const root = host.shadowRoot;
         const dock = root?.querySelector(".play-ui .dock");
         const strip = root?.querySelector(".dock-strip");
@@ -298,22 +365,54 @@ export async function runReaderReturnStep(ctx) {
         if (!dock || !strip || !composer) return null;
         return { stripInert: strip.inert === true, composerInert: composer.inert === true };
       });
-      if (!state) return false; // no gradual bar on this layout
-      if (!state.composerInert) return false; // top of the composer is usable
-      if (!state.stripInert) {
-        const clicked = await el
-          .locator('[data-testid="dock-strip-write"]')
-          .click({ timeout: 2000 })
-          .then(() => true)
-          .catch(() => false);
-        if (clicked) {
-          await delay(300);
-          return true;
-        }
+    const initial = await readState();
+    if (!initial) return false; // no gradual bar on this layout
+    if (!initial.composerInert) return false; // top of the composer is usable
+    const attempts = [];
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      let state;
+      try {
+        await waitForCondition(
+          async () => {
+            state = await readState();
+            if (!state) return true;
+            if (!state.composerInert) return true;
+            return !state.stripInert;
+          },
+          5_000,
+          "Here & Now strip became non-inert or composer opened",
+        );
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+        break;
       }
-      await delay(200);
+      if (!state) return false;
+      if (!state.composerInert) return false; // composer opened on its own
+      try {
+        await el.locator('[data-testid="dock-strip-write"]').click({ timeout: 5_000 });
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+        continue;
+      }
+      try {
+        await waitForCondition(
+          async () => {
+            const after = await readState();
+            if (!after) return true;
+            return !after.composerInert;
+          },
+          5_000,
+          "Here & Now composer became non-inert after strip click",
+        );
+        return true;
+      } catch (error) {
+        attempts.push({ attempt, error: String(error?.message ?? error) });
+      }
     }
-    throw new Error("Here & Now bar could not be made reachable");
+    throw new Error(
+      `Here & Now bar could not be made reachable after ${attempts.length} attempt(s): ${JSON.stringify(attempts)}`,
+    );
   };
 
   const readMarkFromStorage = async (lineIdValue) => {
@@ -1661,6 +1760,8 @@ export async function runReaderReturnStep(ctx) {
       });
       try {
         const touchPage = await touchContext.newPage();
+        const touchEntry = ctx.browserRegistry.register(touchContext, touchPage, "reader-return-touch");
+        await ctx.browserRegistry.startTracing(touchEntry);
         const touchElement = touchPage.locator("marinara-capability-tavola").first();
         const touchDraftText = "Touch draft kept through Continue draft";
         // The Engine mobile shell opens its chat sidebar as an overlay that

@@ -3,6 +3,7 @@
   "required": [
     "story.pitch_approval",
     "story.opening_phases",
+    "story.provider_hold_release",
     "story.say_do_turns",
     "story.checks_and_rolls",
     "story.records_failure",

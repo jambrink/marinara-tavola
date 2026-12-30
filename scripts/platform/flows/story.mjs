@@ -185,7 +185,24 @@ export async function runStoryStep(ctx) {
   assert.equal(picked.connectionText, SCRIPTED_MODEL_ID, "host picker shows the scripted model name");
 
   const callsBeforeStart = provider.totalCalls();
-  const started = await browserProof.startCampaignViaUi(page);
+  // Hold the opening Plan and Narrator calls so the proof observes the
+  // Planning and Writing phases while each call is held, then releases
+  // immediately. No fixed provider sleeps make the phases visible.
+  provider.holdCalls(
+    "opening-plan",
+    ({ scenario, callKind }) => scenario === "opening" && callKind === "plan",
+  );
+  provider.holdCalls(
+    "opening-writing",
+    ({ scenario, callKind }) => scenario === "opening" && callKind === "narrator",
+  );
+  let started;
+  try {
+    started = await browserProof.startCampaignViaUi(page);
+  } catch (error) {
+    provider.releaseAllCalls();
+    throw error;
+  }
   const campaignId = started.createBody.campaign.id;
   const openingJobId = started.openingBody.jobId;
   const openingTurnId = started.openingBody.turnId;
@@ -223,48 +240,64 @@ export async function runStoryStep(ctx) {
   const elapsedLocator = element.locator('[data-testid="play-elapsed"]');
   await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
   const openingPhase = element.locator('[data-testid="play-phase"]');
-  await waitForCondition(
-    async () => {
-      if ((await openingPhase.count()) === 0) return false;
-      return (
-        (await openingPhase.first().getAttribute("data-phase")) === "planning" &&
-        ((await openingPhase.first().textContent()) ?? "").trim() === "Planning the story"
-      );
-    },
-    12_000,
-    "opening showed the Planning the story phase",
-  );
-  assert.equal(
-    await element.locator('[data-testid="play-cancel"]').count(),
-    1,
-    "Cancel is shown while planning",
-  );
-  await waitForCondition(
-    async () => {
-      if ((await openingPhase.count()) === 0) return false;
-      return (
-        (await openingPhase.first().getAttribute("data-phase")) === "writing" &&
-        ((await openingPhase.first().textContent()) ?? "").trim() === "Writing the story"
-      );
-    },
-    15_000,
-    "opening showed the Writing the story phase",
-  );
-  assert.equal(((await openingPhase.textContent()) ?? "").trim(), "Writing the story", "opening phase label");
-  assert.equal(await openingPhase.getAttribute("data-phase"), "writing", "opening phase attribute");
-  const elapsedBeforeReload = ((await elapsedLocator.textContent()) ?? "").trim();
-  assert.match(elapsedBeforeReload, /^\d+:\d{2}$/u, "play elapsed time is formatted");
-  const runningJob = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(openingJobId)}`);
-  assert.equal(runningJob.status, 200, "opening job view while running");
-  assert.equal(runningJob.json?.status, "running", "opening job is running before reload");
-  assert.equal(runningJob.json?.phase, "writing", "opening job phase is writing");
+  let elapsedBeforeReload = "";
+  let elapsedAfterReload = "";
+  try {
+    await waitForCondition(
+      async () => {
+        if ((await openingPhase.count()) === 0) return false;
+        return (
+          (await openingPhase.first().getAttribute("data-phase")) === "planning" &&
+          ((await openingPhase.first().textContent()) ?? "").trim() === "Planning the story"
+        );
+      },
+      12_000,
+      "opening showed the Planning the story phase",
+    );
+    assert.equal(
+      await element.locator('[data-testid="play-cancel"]').count(),
+      1,
+      "Cancel is shown while planning",
+    );
+    // The Planning phase was observed while the Plan call was held. Release it
+    // so the Narrator call can start and the Writing phase can begin.
+    provider.releaseCalls("opening-plan");
+    await waitForCondition(
+      async () => {
+        if ((await openingPhase.count()) === 0) return false;
+        return (
+          (await openingPhase.first().getAttribute("data-phase")) === "writing" &&
+          ((await openingPhase.first().textContent()) ?? "").trim() === "Writing the story"
+        );
+      },
+      15_000,
+      "opening showed the Writing the story phase",
+    );
+    assert.equal(
+      ((await openingPhase.textContent()) ?? "").trim(),
+      "Writing the story",
+      "opening phase label",
+    );
+    assert.equal(await openingPhase.getAttribute("data-phase"), "writing", "opening phase attribute");
+    elapsedBeforeReload = ((await elapsedLocator.textContent()) ?? "").trim();
+    assert.match(elapsedBeforeReload, /^\d+:\d{2}$/u, "play elapsed time is formatted");
+    const runningJob = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(openingJobId)}`);
+    assert.equal(runningJob.status, 200, "opening job view while running");
+    assert.equal(runningJob.json?.status, "running", "opening job is running before reload");
+    assert.equal(runningJob.json?.phase, "writing", "opening job phase is writing");
 
-  await browserProof.reloadTavola(page);
-  await browserProof.waitForPlay(page);
-  await element.locator('[data-testid="play-running"]').waitFor({ state: "visible", timeout: 15_000 });
-  await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
-  const elapsedAfterReload = ((await elapsedLocator.textContent()) ?? "").trim();
-  assert.match(elapsedAfterReload, /^\d+:\d{2}$/u, "play elapsed time after reload");
+    await browserProof.reloadTavola(page);
+    await browserProof.waitForPlay(page);
+    await element.locator('[data-testid="play-running"]').waitFor({ state: "visible", timeout: 15_000 });
+    await elapsedLocator.waitFor({ state: "visible", timeout: 15_000 });
+    elapsedAfterReload = ((await elapsedLocator.textContent()) ?? "").trim();
+    assert.match(elapsedAfterReload, /^\d+:\d{2}$/u, "play elapsed time after reload");
+  } finally {
+    // Release any still-held opening calls so a failure above never leaves the
+    // provider holding a response open into later phases.
+    provider.releaseCalls("opening-plan");
+    provider.releaseCalls("opening-writing");
+  }
 
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
   await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -439,8 +472,14 @@ export async function runStoryStep(ctx) {
     true,
     "opening made no repair call",
   );
-  assert.ok((openingCalls[0].durationMs ?? 0) >= 2_000, "opening Plan call used the phase delay");
-  assert.ok((openingCalls[1].durationMs ?? 0) >= 9_000, "opening Narrator call used the scripted delay");
+  // The opening Plan and Narrator calls were held by the proof and released
+  // after each phase was observed, so both show a non-zero held duration. The
+  // old fixed 2.5s/10s phase delays are gone; hold/release replaces them.
+  assert.ok((openingCalls[0].durationMs ?? 0) > 0, "opening Plan call was held and released by the proof");
+  assert.ok(
+    (openingCalls[1].durationMs ?? 0) > 0,
+    "opening Narrator call was held and released by the proof",
+  );
 
   const seed = await readRawCampaignSeed(ctx, campaignId);
 
@@ -951,41 +990,65 @@ export async function runStoryStep(ctx) {
   // Act 2: one Do Turn with phase labels and streaming-free wait states.
   const callsBeforeAct2 = provider.totalCalls();
   const act2Text = `Check the lock chain with Sister Halden. ${SCRIPTED_MARKERS.act2}`;
-  const act2Ui = await browserProof.sendActViaUi(page, { kind: "do", text: act2Text });
+  // Hold each Act 2 phase call so the proof observes the phase while held,
+  // then releases immediately. No fixed provider sleeps.
+  provider.holdCalls(
+    "act2-deciding",
+    ({ scenario, callKind }) => scenario === "act2" && callKind === "decision",
+  );
+  provider.holdCalls(
+    "act2-writing",
+    ({ scenario, callKind }) => scenario === "act2" && callKind === "narrator",
+  );
+  provider.holdCalls(
+    "act2-recording",
+    ({ scenario, callKind }) => scenario === "act2" && callKind === "records",
+  );
+  let act2Ui;
+  try {
+    act2Ui = await browserProof.sendActViaUi(page, { kind: "do", text: act2Text });
+    assert.equal(act2Ui.requestBody?.expectedHeadRequestId, act1RequestId, "Act 2 expected head");
+    assert.deepEqual(act2Ui.requestBody?.action, { kind: "do", text: act2Text }, "Act 2 action payload");
+    await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
+    await waitForActPhase(element, "deciding", "Act 2");
+    assert.equal(
+      ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+      "Deciding…",
+      "Act 2 deciding phase label",
+    );
+    assert.equal(
+      await element.locator('[data-testid="act-cancel"]').count(),
+      1,
+      "Cancel is shown while deciding",
+    );
+    provider.releaseCalls("act2-deciding");
+    await waitForActPhase(element, "writing", "Act 2");
+    assert.equal(
+      ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+      "Writing the story",
+      "Act 2 writing phase label",
+    );
+    provider.releaseCalls("act2-writing");
+    await waitForActPhase(element, "recording", "Act 2");
+    assert.equal(
+      ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
+      "Updating records",
+      "Act 2 recording phase label",
+    );
+    provider.releaseCalls("act2-recording");
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="act-cancel"]').count()) === 0,
+      5_000,
+      "Cancel is hidden from recording on",
+    );
+    await browserProof.waitForPlayAction(page, act2Text, 40_000);
+  } finally {
+    provider.releaseCalls("act2-deciding");
+    provider.releaseCalls("act2-writing");
+    provider.releaseCalls("act2-recording");
+  }
   const act2TurnId = act2Ui.body.turnId;
   const act2RequestId = act2Ui.body.requestId;
-  assert.equal(act2Ui.requestBody?.expectedHeadRequestId, act1RequestId, "Act 2 expected head");
-  assert.deepEqual(act2Ui.requestBody?.action, { kind: "do", text: act2Text }, "Act 2 action payload");
-  await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
-  await waitForActPhase(element, "deciding", "Act 2");
-  assert.equal(
-    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
-    "Deciding…",
-    "Act 2 deciding phase label",
-  );
-  assert.equal(
-    await element.locator('[data-testid="act-cancel"]').count(),
-    1,
-    "Cancel is shown while deciding",
-  );
-  await waitForActPhase(element, "writing", "Act 2");
-  assert.equal(
-    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
-    "Writing the story",
-    "Act 2 writing phase label",
-  );
-  await waitForActPhase(element, "recording", "Act 2");
-  assert.equal(
-    ((await element.locator('[data-testid="act-phase"]').textContent()) ?? "").trim(),
-    "Updating records",
-    "Act 2 recording phase label",
-  );
-  await waitForCondition(
-    async () => (await element.locator('[data-testid="act-cancel"]').count()) === 0,
-    5_000,
-    "Cancel is hidden from recording on",
-  );
-  await browserProof.waitForPlayAction(page, act2Text, 40_000);
   await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 15_000 });
   const act2Detail = await waitForCampaignDetail(
     ctx,
@@ -1023,10 +1086,13 @@ export async function runStoryStep(ctx) {
     ["act2", "act2", "act2"],
     "Act 2 provider scenarios",
   );
+  // Each Act 2 phase call was held by the proof and released after the phase
+  // was observed, so every call shows a non-zero held duration. The old fixed
+  // 2.5s phase delays are gone; the hold/release evidence replaces them.
   assert.equal(
-    act2Calls.every((call) => (call.durationMs ?? 0) >= 2_000),
+    act2Calls.every((call) => (call.durationMs ?? 0) > 0),
     true,
-    "Act 2 provider calls used the phase delays",
+    "Act 2 provider calls were held and released by the proof",
   );
 
   // GM notes show plans only on demand. A UI correction edits a record with no model call.
@@ -2696,55 +2762,77 @@ export async function runStoryStep(ctx) {
   const check4StoryPoint = 11;
   const check4Text = `Cross the flooded stair before the surge climbs higher. ${SCRIPTED_MARKERS.checkInstant}`;
   const callsBeforeCheck4 = provider.totalCalls();
-  const check4Ui = await browserProof.sendActViaUi(page, { kind: "do", text: check4Text });
-  const check4TurnId = check4Ui.body.turnId;
-  const check4RequestId = check4Ui.body.requestId;
-  const check4JobId = check4Ui.body.jobId;
-  assert.equal(check4Ui.requestBody?.expectedHeadRequestId, forcedRollRequestId, "check 4 expected head");
-  assert.deepEqual(check4Ui.requestBody?.action, { kind: "do", text: check4Text }, "check 4 payload");
-  await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
-  await element.locator('[data-testid="job-roll"]').waitFor({ state: "visible", timeout: 10_000 });
-  const check4Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkInstant);
-  assert.equal(check4Offer.backOff, "allowed", "instant check offer allows Back off");
-  assert.equal("onBackOff" in check4Offer, false, "instant check offer carries no back off cost");
-  const check4CheckId = checkIdFor(check4StoryPoint, deriveRngKey(seed, check4TurnId));
-  const expectedCheck4Result = rollCheck({
-    seed,
-    checkId: check4CheckId,
-    offer: check4Offer,
-    sha256: sha256Hex,
-  });
-  const expectedCheck4BandLabel = CHECK_BAND_LABELS[expectedCheck4Result.band];
-  const expectedCheck4RollLine = `Easy roll: ${d20FaceText(expectedCheck4Result.dice[0])} (needs ${CHECK_TIER_TABLE.easy.successAt}+) — ${expectedCheck4BandLabel}`;
-  assert.equal(
-    ((await element.locator('[data-testid="job-roll"]').textContent()) ?? "").trim(),
-    expectedCheck4RollLine,
-    "instant act waiting block shows the job roll",
+  // Hold the rollResolution Narrator call so the proof can observe the job
+  // roll line and read the job API while the Narrator call is held, then
+  // release immediately. No fixed 10s provider sleep.
+  provider.holdCalls(
+    "instant-writing",
+    ({ scenario, callKind }) => scenario === "rollResolution" && callKind === "narrator",
   );
-  assert.equal(
-    await element.locator('[data-testid="pending-check"]').count(),
-    0,
-    "instant act shows no Roll panel while running",
-  );
+  let check4Ui;
+  let check4TurnId;
+  let check4RequestId;
+  let check4JobId;
+  let check4Offer;
+  let check4CheckId;
+  let expectedCheck4Result;
+  let expectedCheck4RollLine;
   let check4JobRoll = null;
-  await waitForCondition(
-    async () => {
-      const jobResponse = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(check4JobId)}`);
-      check4JobRoll = jobResponse.json?.roll ?? null;
-      return check4JobRoll !== null;
-    },
-    10_000,
-    "instant act job roll is visible before the Narrator call",
-  );
-  assert.equal(check4JobRoll.flow, "instant", "instant job roll flow");
-  assert.equal(check4JobRoll.tier, "easy", "instant job roll tier");
-  assert.equal(check4JobRoll.edge, null, "instant job roll has no edge");
-  assert.equal(check4JobRoll.checkId, check4CheckId, "instant job roll check id");
-  assert.deepEqual(check4JobRoll.dice, expectedCheck4Result.dice, "instant job roll dice");
-  assert.equal(check4JobRoll.total, expectedCheck4Result.total, "instant job roll total");
-  assert.equal(check4JobRoll.band, expectedCheck4Result.band, "instant job roll band");
-  assert.equal(check4JobRoll.stake, check4Offer.stake, "instant job roll stake");
-  await browserProof.waitForPlayAction(page, check4Text, 40_000);
+  try {
+    check4Ui = await browserProof.sendActViaUi(page, { kind: "do", text: check4Text });
+    check4TurnId = check4Ui.body.turnId;
+    check4RequestId = check4Ui.body.requestId;
+    check4JobId = check4Ui.body.jobId;
+    assert.equal(check4Ui.requestBody?.expectedHeadRequestId, forcedRollRequestId, "check 4 expected head");
+    assert.deepEqual(check4Ui.requestBody?.action, { kind: "do", text: check4Text }, "check 4 payload");
+    await element.locator('[data-testid="act-running"]').waitFor({ state: "visible", timeout: 10_000 });
+    await element.locator('[data-testid="job-roll"]').waitFor({ state: "visible", timeout: 10_000 });
+    check4Offer = offerForScriptedDecision(SCRIPTED_DECISIONS.checkInstant);
+    assert.equal(check4Offer.backOff, "allowed", "instant check offer allows Back off");
+    assert.equal("onBackOff" in check4Offer, false, "instant check offer carries no back off cost");
+    check4CheckId = checkIdFor(check4StoryPoint, deriveRngKey(seed, check4TurnId));
+    expectedCheck4Result = rollCheck({
+      seed,
+      checkId: check4CheckId,
+      offer: check4Offer,
+      sha256: sha256Hex,
+    });
+    const expectedCheck4BandLabel = CHECK_BAND_LABELS[expectedCheck4Result.band];
+    expectedCheck4RollLine = `Easy roll: ${d20FaceText(expectedCheck4Result.dice[0])} (needs ${CHECK_TIER_TABLE.easy.successAt}+) — ${expectedCheck4BandLabel}`;
+    assert.equal(
+      ((await element.locator('[data-testid="job-roll"]').textContent()) ?? "").trim(),
+      expectedCheck4RollLine,
+      "instant act waiting block shows the job roll",
+    );
+    assert.equal(
+      await element.locator('[data-testid="pending-check"]').count(),
+      0,
+      "instant act shows no Roll panel while running",
+    );
+    await waitForCondition(
+      async () => {
+        const jobResponse = await ctx.api(`/api/tavola/jobs/${encodeURIComponent(check4JobId)}`);
+        check4JobRoll = jobResponse.json?.roll ?? null;
+        return check4JobRoll !== null;
+      },
+      10_000,
+      "instant act job roll is visible before the Narrator call",
+    );
+    assert.equal(check4JobRoll.flow, "instant", "instant job roll flow");
+    assert.equal(check4JobRoll.tier, "easy", "instant job roll tier");
+    assert.equal(check4JobRoll.edge, null, "instant job roll has no edge");
+    assert.equal(check4JobRoll.checkId, check4CheckId, "instant job roll check id");
+    assert.deepEqual(check4JobRoll.dice, expectedCheck4Result.dice, "instant job roll dice");
+    assert.equal(check4JobRoll.total, expectedCheck4Result.total, "instant job roll total");
+    assert.equal(check4JobRoll.band, expectedCheck4Result.band, "instant job roll band");
+    assert.equal(check4JobRoll.stake, check4Offer.stake, "instant job roll stake");
+    // The job roll was observed while the Narrator call was held. Release it
+    // so the prose arrives and the staged instant card can appear.
+    provider.releaseCalls("instant-writing");
+    await browserProof.waitForPlayAction(page, check4Text, 40_000);
+  } finally {
+    provider.releaseCalls("instant-writing");
+  }
   await element.locator('[data-testid="instant-check-card"]').waitFor({ state: "visible", timeout: 15_000 });
   const check4Detail = await waitForCampaignDetail(
     ctx,
@@ -3129,6 +3217,7 @@ export async function runStoryStep(ctx) {
   // means every node:assert check in that area passed.
   ctx.assertions?.record("story.pitch_approval", "pass");
   ctx.assertions?.record("story.opening_phases", "pass");
+  ctx.assertions?.record("story.provider_hold_release", "pass");
   ctx.assertions?.record("story.say_do_turns", "pass");
   ctx.assertions?.record("story.checks_and_rolls", "pass");
   ctx.assertions?.record("story.records_failure", "pass");

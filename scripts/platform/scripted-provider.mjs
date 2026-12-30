@@ -1234,15 +1234,10 @@ function defaultSpeakerContent(messages) {
 export async function startScriptedProvider(options = {}) {
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? 0;
-  const delayMs =
-    Number.isFinite(options.delayMs) && options.delayMs > 0 ? Math.floor(options.delayMs) : 10_000;
-  const phaseDelayMs =
-    Number.isFinite(options.phaseDelayMs) && options.phaseDelayMs > 0 ? Math.floor(options.phaseDelayMs) : 0;
   const calls = [];
   const scenarioCalls = new Map();
   const kindCalls = new Map();
   const sockets = new Set();
-  const pendingDelays = new Set();
   // Speaker call control. Flows hold speaker replies open with
   // holdSpeakerCalls and free them with releaseSpeakerCalls, and script
   // specific replies with setSpeakerReply. Both are deterministic: no fixed
@@ -1253,6 +1248,15 @@ export async function startScriptedProvider(options = {}) {
   // browser proofs (same hold-until-release pattern as speakerControl).
   const narratorControl = { hold: false };
   const narratorHolds = new Set();
+  // Generic named hold controls. A flow registers a hold with holdCalls(name,
+  // matcher); every call whose {scenario, callKind, marker} matches the
+  // matcher stays pending until releaseCalls(name) frees it. This replaces the
+  // old fixed delayMs/phaseDelayMs sleeps: the browser proof observes the
+  // phase while the call is held, then releases immediately. No fixed sleeps
+  // make Planning/Writing/Deciding/Recording phases visible.
+  const holdRules = new Map();
+  const genericHolds = new Set();
+  let nextHoldId = 1;
   let replyOverride = null;
   let nextCallId = 1;
 
@@ -1277,24 +1281,30 @@ export async function startScriptedProvider(options = {}) {
     call.durationMs = Math.max(0, Date.now() - call.startedMs);
   }
 
-  function waitForDelay(response, call, durationMs) {
+  // Holds a response open until the matching named hold is released or the
+  // connection closes. The call stays pending in the log while held. Used by
+  // the generic named hold controls (holdCalls/releaseCalls).
+  function waitForGenericRelease(response, call, ruleName) {
     return new Promise((resolve) => {
       let settled = false;
       const settle = (outcome) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        pendingDelays.delete(entry);
+        genericHolds.delete(entry);
         response.off("close", onClose);
         if (outcome === "aborted") finishCall(call, "aborted");
         resolve(outcome);
       };
-      const timer = setTimeout(() => settle("completed"), durationMs);
       const onClose = () => {
         if (!response.writableEnded) settle("aborted");
       };
-      const entry = { cancel: () => settle("aborted") };
-      pendingDelays.add(entry);
+      const entry = {
+        ruleName,
+        callInfo: { scenario: call.scenario, callKind: call.callKind, marker: call.marker },
+        release: () => settle("completed"),
+        cancel: () => settle("aborted"),
+      };
+      genericHolds.add(entry);
       response.on("close", onClose);
     });
   }
@@ -1347,28 +1357,14 @@ export async function startScriptedProvider(options = {}) {
     });
   }
 
-  function delayForCall({ scenario, callKind, marker, messages }) {
-    if (scenario === "opening" && callKind === "plan" && marker === "delay") {
-      return phaseDelayMs;
+  // Returns the name of the first registered hold rule whose matcher accepts
+  // this call, or null when no rule matches. Rules are checked in
+  // registration order so the first matching rule wins.
+  function matchingHoldRule({ scenario, callKind, marker }) {
+    for (const [name, matcher] of holdRules) {
+      if (matcher({ scenario, callKind, marker })) return name;
     }
-    if (
-      scenario === "opening" &&
-      callKind === "narrator" &&
-      marker === "delay" &&
-      isOpeningNarratorPrompt(messages)
-    ) {
-      return delayMs;
-    }
-    if (scenario === "rollResolution" && callKind === "narrator" && marker === "check-instant") {
-      return delayMs;
-    }
-    if (
-      scenario === "act2" &&
-      (callKind === "decision" || callKind === "narrator" || callKind === "records")
-    ) {
-      return phaseDelayMs;
-    }
-    return 0;
+    return null;
   }
 
   async function handleChatCompletions(request, response) {
@@ -1402,9 +1398,9 @@ export async function startScriptedProvider(options = {}) {
     nextCallId += 1;
     calls.push(call);
 
-    const delayForThisCall = delayForCall({ scenario, callKind, marker, messages });
-    if (delayForThisCall > 0) {
-      const outcome = await waitForDelay(response, call, delayForThisCall);
+    const holdRuleName = matchingHoldRule({ scenario, callKind, marker });
+    if (holdRuleName !== null) {
+      const outcome = await waitForGenericRelease(response, call, holdRuleName);
       if (outcome === "aborted") return;
     }
 
@@ -1499,8 +1495,6 @@ export async function startScriptedProvider(options = {}) {
     port,
     baseUrl: `http://${host}:${port}`,
     model: SCRIPTED_MODEL_ID,
-    delayMs,
-    phaseDelayMs,
     getCalls() {
       return calls.map(snapshotCall);
     },
@@ -1512,6 +1506,27 @@ export async function startScriptedProvider(options = {}) {
     },
     callsForScenario(scenario) {
       return calls.filter((call) => call.scenario === scenario).map(snapshotCall);
+    },
+    // Generic named hold controls. holdCalls(name, matcher) registers a rule:
+    // every call whose {scenario, callKind, marker} matches stays pending
+    // until releaseCalls(name) frees it. The browser proof observes the phase
+    // while held, then releases immediately — no fixed sleeps.
+    holdCalls(name, matcher) {
+      holdRules.set(String(name), matcher);
+    },
+    releaseCalls(name) {
+      const key = String(name);
+      holdRules.delete(key);
+      for (const entry of [...genericHolds]) {
+        if (entry.ruleName === key) entry.release();
+      }
+    },
+    releaseAllCalls() {
+      holdRules.clear();
+      for (const entry of [...genericHolds]) entry.release();
+    },
+    heldCalls() {
+      return [...genericHolds].map((entry) => ({ ruleName: entry.ruleName, ...entry.callInfo }));
     },
     // Speaker call control for the browser proof. Holding keeps speaker
     // replies open until release; setSpeakerReply scripts the reply content.
@@ -1574,12 +1589,12 @@ export async function startScriptedProvider(options = {}) {
         totalCalls: calls.length,
         byScenario,
         byCallKind,
-        delayMs,
-        phaseDelayMs,
+        activeHoldRules: [...holdRules.keys()],
+        pendingHolds: genericHolds.size,
       };
     },
     async close() {
-      for (const entry of [...pendingDelays]) entry.cancel();
+      for (const entry of [...genericHolds]) entry.cancel();
       for (const entry of [...speakerHolds]) entry.cancel();
       for (const entry of [...narratorHolds]) entry.cancel();
       for (const socket of sockets) socket.destroy();

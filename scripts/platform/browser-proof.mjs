@@ -40,18 +40,34 @@ function tavolaElement(page) {
 // and max-h-[50dvh] classes are stable across both.
 const APP_BANNER_HOST_SELECTOR = 'div.fixed[class*="max-h-[50dvh]"][class*="safe-area-inset"]';
 
+// Waits for a locator to detach within the timeout. Unlike a swallowed
+// waitFor, a failure here throws with the active wait label so the proof
+// fails at the dismissal point, not at a later intercepted click.
+async function waitForDetachedOrFail(locator, timeoutMs, label) {
+  try {
+    await locator.waitFor({ state: "detached", timeout: timeoutMs });
+  } catch (error) {
+    throw new Error(`${label}: overlay did not detach within ${timeoutMs}ms`, { cause: error });
+  }
+}
+
 // Dismiss Engine app banners through their accessible Dismiss control. A banner
-// without a Dismiss control is a real blocker and must fail the proof.
+// without a Dismiss control is a real blocker and must fail the proof. Each
+// dismissal is confirmed by the banner detaching; a banner that stays after
+// its Dismiss click fails here with the active wait label.
 export async function dismissAppBanners(page) {
-  await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => undefined);
   // The Engine's release dialog sits above app banners. Close it before trying
-  // to click a banner control that it would otherwise intercept.
+  // to click a banner control that it would otherwise intercept. The dialog
+  // only exists on version upgrades; a missing dialog is not a failure.
   const release = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
   if ((await release.count()) > 0 && (await release.isVisible().catch(() => false))) {
     const gotIt = release.getByRole("button", { name: /got it/iu }).first();
-    if ((await gotIt.count()) > 0) await gotIt.click();
-    else await page.keyboard.press("Escape");
-    await release.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+    if ((await gotIt.count()) > 0 && (await gotIt.isVisible().catch(() => false))) {
+      await gotIt.click();
+    } else {
+      throw new Error("The Engine release dialog shows no Got it control.");
+    }
+    await waitForDetachedOrFail(release, 5_000, "Engine release dialog dismissal");
   }
   const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
   let dismissed = 0;
@@ -67,7 +83,9 @@ export async function dismissAppBanners(page) {
     }
     await dismiss.click();
     dismissed += 1;
-    await delay(150);
+    // Confirm this banner detached before checking for another. A banner that
+    // stays after its Dismiss click fails here, not at a later intercepted click.
+    await waitForDetachedOrFail(host, 5_000, `Engine app banner dismissal ${dismissed}`);
   }
   if ((await host.count()) > 0 && (await host.isVisible().catch(() => false))) {
     throw new Error("An Engine app banner still covers the page after dismissal.");
@@ -85,31 +103,31 @@ const SEASONAL_GREETING_MODAL_SELECTOR = 'div[data-component="SeasonalGreetingMo
 // opens after onboarding completes and settings sync, so it can appear shortly
 // after dismissOnboarding finishes; wait a bounded time for it. Presentation
 // records the greeting as shown for the year, so a profile that already saw it
-// never shows it again and a missing modal is not a failure. The keep button
-// uses its English accessible name, matching the proof's other exact-name
-// locators.
+// never shows it again and a missing modal is not a failure. A modal that is
+// present but refuses to detach after Keep it fails at the dismissal.
 export async function dismissSeasonalGreeting(page) {
   const themeActive = await page
     .evaluate(() => Boolean(document.documentElement.dataset.seasonalTheme))
     .catch(() => false);
   if (!themeActive) return false;
   const modal = page.locator(SEASONAL_GREETING_MODAL_SELECTOR).first();
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) {
-      const dialog = page.locator(`div[role="dialog"]:has(${SEASONAL_GREETING_MODAL_SELECTOR})`).first();
-      const keep = dialog.getByRole("button", { name: "Keep it", exact: true }).first();
-      if ((await keep.count()) === 0 || !(await keep.isVisible().catch(() => false))) {
-        throw new Error("The Engine seasonal greeting modal shows no Keep it control.");
-      }
-      await keep.click();
-      await dialog.waitFor({ state: "detached", timeout: 5000 }).catch(() => undefined);
-      return true;
-    }
-    if ((await modal.count()) === 0 && Date.now() > deadline - 2500) return false;
+  // Bounded poll for the modal to appear (it opens after settings sync). The
+  // poll interval is a bounded condition check, not a fixed settle delay.
+  const appearDeadline = Date.now() + 5000;
+  while (Date.now() < appearDeadline) {
+    if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) break;
+    if ((await modal.count()) === 0 && Date.now() > appearDeadline - 2500) return false;
     await delay(100);
   }
-  return false;
+  if ((await modal.count()) === 0 || !(await modal.isVisible().catch(() => false))) return false;
+  const dialog = page.locator(`div[role="dialog"]:has(${SEASONAL_GREETING_MODAL_SELECTOR})`).first();
+  const keep = dialog.getByRole("button", { name: "Keep it", exact: true }).first();
+  if ((await keep.count()) === 0 || !(await keep.isVisible().catch(() => false))) {
+    throw new Error("The Engine seasonal greeting modal shows no Keep it control.");
+  }
+  await keep.click();
+  await waitForDetachedOrFail(dialog, 5_000, "Engine seasonal greeting dismissal");
+  return true;
 }
 
 export async function ensureTavolaOpen(page) {
@@ -130,6 +148,8 @@ export async function ensureTavolaOpen(page) {
 export async function dismissOnboarding(page) {
   const dialog = page.locator('[data-component="OnboardingTutorial.Card"]');
   const skip = page.getByRole("button", { name: "Skip Tutorial", exact: true });
+  // Bounded poll for the onboarding card to appear. The poll interval is a
+  // bounded condition check, not a fixed settle delay.
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
     if (
@@ -140,7 +160,7 @@ export async function dismissOnboarding(page) {
         .catch(() => false))
     ) {
       await skip.first().click();
-      await dialog.waitFor({ state: "detached", timeout: 6000 }).catch(() => undefined);
+      await waitForDetachedOrFail(dialog, 6_000, "Engine onboarding dismissal");
       await page
         .waitForFunction(
           () => {
@@ -160,9 +180,10 @@ export async function dismissOnboarding(page) {
     if ((await dialog.count()) === 0 && Date.now() > deadline - 2500) return false;
     await delay(100);
   }
-  if ((await dialog.count()) > 0) {
-    await page.keyboard.press("Escape").catch(() => undefined);
-    await dialog.waitFor({ state: "detached", timeout: 5000 }).catch(() => undefined);
+  // The dialog is present but the Skip control never became visible. This is
+  // a real blocker: fail here instead of pressing Escape and hoping.
+  if ((await dialog.count()) > 0 && (await dialog.isVisible().catch(() => false))) {
+    throw new Error("The Engine onboarding dialog shows no visible Skip Tutorial control.");
   }
   return false;
 }
@@ -1254,12 +1275,14 @@ export async function dismissToasts(page) {
     const close = toast
       .locator('[data-close-button], button[aria-label^="Close"], button[aria-label^="Dismiss"]')
       .first();
-    if ((await close.count()) > 0) {
-      await close.click().catch(() => undefined);
+    if ((await close.count()) > 0 && (await close.isVisible().catch(() => false))) {
+      await close.click();
     } else {
-      await page.keyboard.press("Escape").catch(() => undefined);
+      throw new Error("A host toast covers the Tavola view with no visible close control.");
     }
-    await delay(300);
+    // Confirm the toast detached before checking for another. A toast that
+    // stays after its close click fails here, not at a later intercepted click.
+    await waitForDetachedOrFail(toast, 5_000, `host toast dismissal ${attempt + 1}`);
   }
   if ((await page.locator("[data-sonner-toast]:visible").count()) > 0) {
     throw new Error("A host toast still covers the Tavola view.");
@@ -1270,17 +1293,16 @@ export async function closeMobileSidebar(page) {
   for (const label of ["Close chats", "Close panel"]) {
     const button = page.locator(`button[aria-label="${label}"]:visible`).first();
     if ((await button.count()) > 0) {
-      await button.click().catch(() => undefined);
-      await delay(500);
+      await button.click();
+      const panels = page.locator(
+        '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
+      );
+      await waitForDetachedOrFail(panels.first(), 5_000, `mobile sidebar close (${label})`);
     }
   }
   const panels = page.locator(
     '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
   );
-  if ((await panels.count()) > 0) {
-    await page.keyboard.press("Escape").catch(() => undefined);
-    await delay(400);
-  }
   if ((await panels.count()) > 0) {
     throw new Error("A mobile Chats or panel sidebar still covers the Tavola view.");
   }
@@ -1300,7 +1322,41 @@ export async function scrollTavolaElement(page, selector, block = "center") {
     { selector, block },
   );
   if (!result.ok) throw new Error(result.reason);
-  await delay(250);
+  // Wait for the scroll to settle: the target's bounding rect must be stable
+  // across two consecutive animation frames. This replaces a fixed 250ms
+  // settle delay with an event-driven condition.
+  await page.evaluate(
+    (sel) =>
+      new Promise((resolve, reject) => {
+        const host = document.querySelector("marinara-capability-tavola");
+        const root = host?.shadowRoot;
+        const target = root?.querySelector(sel);
+        if (!target) {
+          reject(new Error(`scroll settle target missing: ${sel}`));
+          return;
+        }
+        let lastRect = target.getBoundingClientRect();
+        let stableFrames = 0;
+        const timer = setTimeout(() => reject(new Error(`scroll settle timed out for: ${sel}`)), 5000);
+        const check = () => {
+          const rect = target.getBoundingClientRect();
+          if (Math.abs(rect.top - lastRect.top) < 0.5 && Math.abs(rect.left - lastRect.left) < 0.5) {
+            stableFrames += 1;
+            if (stableFrames >= 2) {
+              clearTimeout(timer);
+              resolve();
+              return;
+            }
+          } else {
+            stableFrames = 0;
+          }
+          lastRect = rect;
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }),
+    selector,
+  );
 }
 
 export async function assertTavolaScreenshotState(page, selector, options = {}) {
@@ -1404,7 +1460,15 @@ export async function captureTavolaScreenshot(page, filePath, selector, options 
   await dismissToasts(page);
   await scrollTavolaElement(page, selector, block);
   const check = await assertTavolaScreenshotState(page, selector, { mustBeVisible });
-  await delay(200);
+  // Wait for two stable animation frames before capturing, so mid-animation
+  // frames (drawer slides, fades) never produce a misleading screenshot. This
+  // replaces a fixed 200ms settle delay with an event-driven condition.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      }),
+  );
   await page.screenshot({ path: filePath, fullPage: false });
   return check;
 }

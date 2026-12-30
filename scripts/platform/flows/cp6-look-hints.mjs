@@ -7,6 +7,7 @@ import { SCRIPTED_MARKERS } from "../scripted-provider.mjs";
 import { formatReaderTurnRoll } from "../../../src/client/reader/page.ts";
 import { delay } from "../support.mjs";
 import {
+  createRegisteredContext,
   ensureBrowserPage,
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
@@ -24,9 +25,15 @@ async function closeReleaseAnnouncement(page) {
   if ((await dialog.count()) === 0) return false;
   if (!(await dialog.isVisible().catch(() => false))) return false;
   const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) > 0) await gotIt.click();
-  else await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
+    throw new Error("The Engine release dialog shows no visible Got it control.");
+  }
+  await gotIt.click();
+  try {
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+  } catch (error) {
+    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
+  }
   return true;
 }
 
@@ -237,11 +244,14 @@ export async function runCp6LookMotionHintsProof(ctx) {
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
 
-  const cp6Context = await ctx.browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    serviceWorkers: "block",
-  });
-  const page = await cp6Context.newPage();
+  const { context: cp6Context, page } = await createRegisteredContext(
+    ctx,
+    {
+      viewport: { width: 1440, height: 900 },
+      serviceWorkers: "block",
+    },
+    "cp6-main",
+  );
   const element = page.locator("marinara-capability-tavola").first();
 
   const pageErrors = [];
@@ -1952,11 +1962,14 @@ export async function runCp6LookMotionHintsProof(ctx) {
     // I. Fresh 390x700 phone first-turn hint on tucked dock, Here & Now target,
     //    phone Got it focus (no keyboard), r20 hint-slot bounds at 200% zoom with
     //    prose still visible, and no-keyboard dismiss on expanded dock.
-    const phoneContext = await ctx.browser.newContext({
-      viewport: { width: 390, height: 700 },
-      serviceWorkers: "block",
-    });
-    const pPage = await phoneContext.newPage();
+    const { context: phoneContext, page: pPage } = await createRegisteredContext(
+      ctx,
+      {
+        viewport: { width: 390, height: 700 },
+        serviceWorkers: "block",
+      },
+      "cp6-phone",
+    );
     const pElement = pPage.locator("marinara-capability-tavola").first();
     pPage.on("pageerror", (error) => pageErrors.push(String(error?.message ?? error)));
     pPage.on("console", (message) => {
@@ -2130,24 +2143,74 @@ export async function runCp6LookMotionHintsProof(ctx) {
       await browserProof.closeMobileSidebar(pPage);
       const hereHint = pElement.locator('[data-testid="hint-here"]');
       await hereHint.waitFor({ state: "visible", timeout: 15_000 });
-      const hereTuckedTarget = await pElement.evaluate((host) => {
-        const root = host.shadowRoot;
-        const mast = root.querySelector('[data-testid="masthead-here-button"]');
-        const dock = root.querySelector(".play-ui .dock");
-        return {
-          // After a new Turn the gradual bar resets to follow mode (not
-          // pinned or hidden); p then follows the scroll position, so at the
-          // live bottom it is open rather than stuck at a fixed value. The
-          // approved invariant is that the bar responds to scroll, not that
-          // it returns to a hard-coded compact p.
-          dockP: dock ? parseFloat(dock.getAttribute("data-p") ?? "") : null,
-          mastHighlighted: Boolean(mast?.classList.contains("hint-point")),
-          mastVisible: Boolean(mast && mast.getClientRects().length > 0),
-        };
-      });
+
+      // The proof intends the tucked-phone masthead case: on compact phones
+      // the "here" hint targets masthead-here-button when the dock is tucked
+      // (p < 0.2, composer inert) and here-bar when the dock is open
+      // (p >= 0.2). After the second Turn commits at the live bottom the bar
+      // is in follow mode at p=1, so the hint initially targets here-bar.
+      // Establish the tucked state deterministically with real wheel input:
+      // scroll up away from the live bottom until p drops below 0.2, then
+      // wait for the hint target to flip to the masthead control. The "here"
+      // hint stays relevant while tucked because mastHereVisible remains true
+      // and the Turn slot is already claimed by "here".
+      const wheelStoryUp = async (dy, steps = 1) => {
+        const box = await pElement.evaluate((host) => {
+          const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+          if (!sc) return null;
+          const r = sc.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        });
+        if (!box) throw new Error("phone story scroller not found for wheel input");
+        await pPage.mouse.move(box.x, box.y);
+        for (let step = 0; step < steps; step += 1) {
+          await pPage.mouse.wheel(0, dy);
+          await delay(80);
+        }
+      };
+
+      // Scroll up in bounded increments until the dock tucks (p < 0.2) and
+      // the masthead Here & Now button carries the hint-point highlight.
+      // Each wheel step is real input; the condition wait between steps is
+      // bounded polling, not a fixed settle delay.
+      let tuckedState = null;
+      const tuckDeadline = Date.now() + 15_000;
+      while (Date.now() < tuckDeadline) {
+        tuckedState = await pElement.evaluate((host) => {
+          const root = host.shadowRoot;
+          const mast = root.querySelector('[data-testid="masthead-here-button"]');
+          const dock = root.querySelector(".play-ui .dock");
+          return {
+            dockP: dock ? parseFloat(dock.getAttribute("data-p") ?? "") : null,
+            mastHighlighted: Boolean(mast?.classList.contains("hint-point")),
+            mastVisible: Boolean(mast && mast.getClientRects().length > 0),
+            hintStillVisible: Boolean(root.querySelector('[data-testid="hint-here"]')),
+          };
+        });
+        if (
+          tuckedState.dockP !== null &&
+          tuckedState.dockP < 0.2 &&
+          tuckedState.mastHighlighted &&
+          tuckedState.hintStillVisible
+        ) {
+          break;
+        }
+        await wheelStoryUp(-240, 2);
+      }
+
+      const hereTuckedTarget = tuckedState;
       assert.ok(
         hereTuckedTarget.dockP !== null && !Number.isNaN(hereTuckedTarget.dockP),
         `phone dock exposes gradual data-p on second Turn (got ${hereTuckedTarget.dockP})`,
+      );
+      assert.ok(
+        hereTuckedTarget.dockP < 0.2,
+        `phone dock tucked below p=0.2 for the masthead hint case (got ${hereTuckedTarget.dockP})`,
+      );
+      assert.equal(
+        hereTuckedTarget.hintStillVisible,
+        true,
+        "Here & Now hint stays visible while the dock is tucked",
       );
       assert.equal(
         hereTuckedTarget.mastHighlighted,
@@ -2703,11 +2766,14 @@ export async function runCp6LookMotionHintsProof(ctx) {
     // K. Same-chapter reader pagination in a real browser: more chunks in Chapter 1
     //    (hasOlderUnloaded true then false via Load earlier turns) never trigger the
     //    Chapters hint; two real chapters do. Zero model calls (reader GET intercepted).
-    const chapterContext = await ctx.browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      serviceWorkers: "block",
-    });
-    const cPage = await chapterContext.newPage();
+    const { context: chapterContext, page: cPage } = await createRegisteredContext(
+      ctx,
+      {
+        viewport: { width: 1440, height: 900 },
+        serviceWorkers: "block",
+      },
+      "cp6-chapter",
+    );
     const cElement = cPage.locator("marinara-capability-tavola").first();
     cPage.on("pageerror", (error) => pageErrors.push(String(error?.message ?? error)));
     cPage.on("console", (message) => {

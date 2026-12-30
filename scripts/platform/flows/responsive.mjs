@@ -2103,6 +2103,8 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
   });
   try {
     const touchPage = await touchContext.newPage();
+    const touchEntry = ctx.browserRegistry.register(touchContext, touchPage, "responsive-touch");
+    await ctx.browserRegistry.startTracing(touchEntry);
     const touchElement = touchPage.locator("marinara-capability-tavola").first();
 
     const openTavolaByKeyboard = async () => {

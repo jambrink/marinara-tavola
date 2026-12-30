@@ -163,9 +163,15 @@ async function closeReleaseAnnouncement(page) {
   if ((await dialog.count()) === 0) return false;
   if (!(await dialog.isVisible().catch(() => false))) return false;
   const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) > 0) await gotIt.click();
-  else await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
+    throw new Error("The Engine release dialog shows no visible Got it control.");
+  }
+  await gotIt.click();
+  try {
+    await dialog.waitFor({ state: "detached", timeout: 5_000 });
+  } catch (error) {
+    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
+  }
   return true;
 }
 
@@ -401,6 +407,8 @@ export async function runCp7ArtProof(ctx) {
     serviceWorkers: "block",
   });
   const page = await cp7Context.newPage();
+  const cp7Entry = ctx.browserRegistry.register(cp7Context, page, "cp7-main");
+  await ctx.browserRegistry.startTracing(cp7Entry);
   const element = page.locator("marinara-capability-tavola").first();
   const pageErrors = [];
   const consoleErrors = [];
@@ -2430,6 +2438,8 @@ export async function runCp7ArtProof(ctx) {
       serviceWorkers: "block",
     });
     adminPage = await adminContext.newPage();
+    const adminEntry = ctx.browserRegistry.register(adminContext, adminPage, "cp7-admin");
+    await ctx.browserRegistry.startTracing(adminEntry);
     await adminPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await adminPage.evaluate(async (secret) => {
       const res = await fetch("/api/access/admin-browser", {

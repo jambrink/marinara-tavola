@@ -209,6 +209,8 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
   });
   await context.addInitScript(fakeGatewayScript(images));
   const page = await context.newPage();
+  const cp8Entry = ctx.browserRegistry.register(context, page, "cp8-main");
+  await ctx.browserRegistry.startTracing(cp8Entry);
   const element = page.locator("marinara-capability-tavola").first();
   const pageErrors = [];
   const consoleErrors = [];

@@ -345,6 +345,8 @@ export async function runStoryEndStep(ctx) {
     });
     try {
       const touchPage = await touchContext.newPage();
+      const touchEntry = ctx.browserRegistry.register(touchContext, touchPage, "story-end-touch");
+      await ctx.browserRegistry.startTracing(touchEntry);
       const touchElement = touchPage.locator("marinara-capability-tavola").first();
 
       // The Engine mobile shell opens its chat sidebar as an overlay that

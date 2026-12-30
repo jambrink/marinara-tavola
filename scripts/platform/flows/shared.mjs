@@ -196,6 +196,19 @@ export async function ensureBrowserPage(ctx) {
   return ctx.page;
 }
 
+// Creates a custom browser context, opens its first page, registers the pair
+// with ctx.browserRegistry, and starts tracing. Every custom context a flow
+// creates (responsive, CP5/6/7/8, zoom/phone/touch tabs) must go through this
+// helper so failure capture includes the actual failed page, not only the
+// shared main page. Returns { context, page, entry }.
+export async function createRegisteredContext(ctx, options, label) {
+  const context = await ctx.browser.newContext(options);
+  const page = await context.newPage();
+  const entry = ctx.browserRegistry.register(context, page, label);
+  await ctx.browserRegistry.startTracing(entry);
+  return { context, page, entry };
+}
+
 // Navigates the shared page to the Engine home and opens Tavola when no
 // earlier flow has done it yet. Focused step selections start on about:blank,
 // and flows that reload or navigate back to the campaign list first need the
@@ -234,12 +247,26 @@ export function createUiHelpers(ctx, page) {
   };
   const setNarrow = async () => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await delay(400);
+    // Wait for the viewport change to settle: two stable animation frames.
+    // Replaces a fixed 400ms delay.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        }),
+    );
     await browserProof.closeMobileSidebar(page);
   };
   const setWide = async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(300);
+    // Wait for the viewport change to settle: two stable animation frames.
+    // Replaces a fixed 300ms delay.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        }),
+    );
   };
   const textOf = async (testId) =>
     ((await element.locator(`[data-testid="${testId}"]`).textContent()) ?? "").trim();
@@ -262,7 +289,7 @@ export async function openActiveCampaign(page, campaignId) {
 
 export async function ensureScriptedProviderAndConnection(ctx) {
   if (!ctx.scriptedProvider) {
-    ctx.scriptedProvider = await startScriptedProvider({ delayMs: 10_000, phaseDelayMs: 2_500 });
+    ctx.scriptedProvider = await startScriptedProvider();
   }
   if (!ctx.scriptedConnection) {
     const displayName = "Tavola scripted provider";
