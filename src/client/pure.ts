@@ -7014,6 +7014,115 @@ export function shouldRecordArrivalMarker(input: {
   return input.chainTurnIds.has(input.previousLatestTurnId);
 }
 
+// The New-turn arrival baseline: the previous latest Turn ID kept TOGETHER
+// with the campaign and durable line scope it was processed under, as one
+// object. A campaign or line change cannot consume the new scope against the
+// previous chain, because the baseline advances only when the arrival effect
+// processes a page that reflects the current scope.
+export interface ArrivalBaseline {
+  campaignId: string;
+  lineKey: string;
+  latestTurnId: string | null;
+}
+
+export type ArrivalRunKind = "initial" | "arrival" | "none";
+
+export interface ArrivalRunDecision {
+  baseline: ArrivalBaseline;
+  kind: ArrivalRunKind;
+  scopeChanged: boolean;
+  previousLatestTurnId: string | null;
+  recordMarker: boolean;
+}
+
+// One arrival-effect run, decided purely so the two-phase render timing is
+// testable without a component harness. scopeCurrent is false while a
+// campaign or line change's replacement chunks are still in flight and the
+// loaded page still shows the previous chain; such a run consumes nothing,
+// so the baseline still names the previous scope and latest Turn when the
+// replacement chain arrives and the switch records no marker even on a
+// shared chain. A run that processes a page advances the scope and the
+// latest Turn ID together; a scope change whose page ends at the same latest
+// Turn (a shared tip keeps one loaded chain) advances the scope alone, so a
+// later genuine append on the new line still records normally.
+export function decideArrivalRun(input: {
+  baseline: ArrivalBaseline;
+  campaignId: string;
+  lineKey: string;
+  lastTurnId: string;
+  chainTurnIds: ReadonlySet<string>;
+  isLiveView: boolean;
+  initialFramed: boolean;
+  scopeCurrent: boolean;
+}): ArrivalRunDecision {
+  if (!input.scopeCurrent) {
+    return {
+      baseline: input.baseline,
+      kind: "none",
+      scopeChanged: false,
+      previousLatestTurnId: input.baseline.latestTurnId,
+      recordMarker: false,
+    };
+  }
+  const scopeChanged =
+    input.baseline.campaignId !== input.campaignId || input.baseline.lineKey !== input.lineKey;
+  if (!input.initialFramed) {
+    return {
+      baseline: {
+        campaignId: input.campaignId,
+        lineKey: input.lineKey,
+        latestTurnId: input.lastTurnId,
+      },
+      kind: "initial",
+      scopeChanged,
+      previousLatestTurnId: null,
+      recordMarker: false,
+    };
+  }
+  if (input.baseline.latestTurnId === input.lastTurnId) {
+    return {
+      baseline: scopeChanged
+        ? {
+            campaignId: input.campaignId,
+            lineKey: input.lineKey,
+            latestTurnId: input.baseline.latestTurnId,
+          }
+        : input.baseline,
+      kind: "none",
+      scopeChanged,
+      previousLatestTurnId: input.baseline.latestTurnId,
+      recordMarker: false,
+    };
+  }
+  if (!input.isLiveView) {
+    // Reading an earlier page: the baseline stays put so the live page
+    // processes the arrival when it is shown again.
+    return {
+      baseline: input.baseline,
+      kind: "none",
+      scopeChanged,
+      previousLatestTurnId: input.baseline.latestTurnId,
+      recordMarker: false,
+    };
+  }
+  const previousLatestTurnId = input.baseline.latestTurnId;
+  return {
+    baseline: {
+      campaignId: input.campaignId,
+      lineKey: input.lineKey,
+      latestTurnId: input.lastTurnId,
+    },
+    kind: "arrival",
+    scopeChanged,
+    previousLatestTurnId,
+    recordMarker: shouldRecordArrivalMarker({
+      previousLatestTurnId,
+      chainTurnIds: input.chainTurnIds,
+      scopeChanged,
+    }),
+  };
+}
+
 // Build the sign model from the current state. Priority: writing (when the
 // waiting block is out of view) > failed (when the failure block is out of
 // view) > new-turn (a Turn arrived while the reader was away and its first

@@ -81,16 +81,17 @@ import {
   selectSceneContextTurn,
   cancelSendFollowForNavigation,
   captureOrdinarySendFollow,
+  decideArrivalRun,
   initialSendFollowState,
   noteSendFollowScroll,
   reconcileUnreadArrivedMarker,
   shouldFrameArrival,
-  shouldRecordArrivalMarker,
   shouldShowWelcomeBack,
   signModel,
   signTimerHome,
   stepTurnJump,
   unreadArrivalSignEligible,
+  type ArrivalBaseline,
   type ComposerDraftState,
   type FindItem,
   type FindSearchResult,
@@ -1807,15 +1808,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   // Initial placement and new-turn framing.
   const initialFramedRef = useRef<string | null>(null);
-  const previousLatestIdRef = useRef<string | null>(null);
-  // The campaign and line scope of the previous run of this effect that
-  // processed the page. A campaign or line change between two processing runs
-  // replaces the loaded chain, so the arrival is a chain replacement, never a
-  // genuine append: it records no New-turn marker even when the previous
-  // latest Turn is still on the new chain (a shared chain). Runs that return
-  // early above leave the scope untouched, so a switch made while the reader
-  // was away still counts as a scope change on the next processing run.
-  const arrivalScopeRef = useRef({ campaignId, lineKey });
+  // The New-turn arrival baseline keeps the previous latest Turn ID together
+  // with the campaign and line scope it was processed under, as one object.
+  // A campaign or line change cannot consume the new scope against the
+  // previous chain: the baseline advances only when this effect processes a
+  // page that reflects the current scope (decideArrivalRun in pure.ts), so a
+  // line switch records no marker even when the previous latest Turn is
+  // still on the new chain (a shared chain).
+  const arrivalBaselineRef = useRef<ArrivalBaseline>({ campaignId, lineKey, latestTurnId: null });
   useEffect(() => {
     if (campaignTab !== "play" || !currentPage || currentPage.turns.length === 0) return;
     const lastTurn = currentPage.turns[currentPage.turns.length - 1];
@@ -1823,13 +1823,24 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const scroller = scrollRef.current;
     if (!scroller) return;
 
-    const previousScope = arrivalScopeRef.current;
-    const scopeChanged = previousScope.campaignId !== campaignId || previousScope.lineKey !== lineKey;
-    arrivalScopeRef.current = { campaignId, lineKey };
+    const decision = decideArrivalRun({
+      baseline: arrivalBaselineRef.current,
+      campaignId,
+      lineKey,
+      lastTurnId: lastTurn.id,
+      chainTurnIds: chainTurnIdSet,
+      isLiveView,
+      initialFramed: initialFramedRef.current !== null,
+      // The loaded page reflects the current head only when no reader fetch
+      // is in flight and the loaded tip is the current head. While a campaign
+      // or line change's replacement chunks are still in flight the page
+      // still shows the previous chain, and the run must consume nothing.
+      scopeCurrent: !readerLoading && loadedTipTurnId === headTurnId,
+    });
+    arrivalBaselineRef.current = decision.baseline;
 
-    if (initialFramedRef.current === null && !readerLoading) {
+    if (decision.kind === "initial") {
       initialFramedRef.current = `${currentPage.key}:${lastTurn.id}`;
-      previousLatestIdRef.current = lastTurn.id;
       lookInstantUntilRef.current = Date.now() + LOOK_INSTANT_WINDOW_MS;
       const raf = requestAnimationFrame(() => {
         if (returnOpenRef.current) {
@@ -1861,55 +1872,44 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       });
       return () => cancelAnimationFrame(raf);
     }
+    if (decision.kind !== "arrival") return;
 
-    if (previousLatestIdRef.current !== lastTurn.id && isLiveView) {
-      // Ordinary Say/Do send arrivals frame only while that send is still
-      // followed — an unfollowed send never uses the proximity rule, so a
-      // rereading player is never moved. Any other arrival keeps the
-      // near-bottom rule.
-      const previousLatestId = previousLatestIdRef.current;
-      const frame = shouldFrameArrival({
-        ordinarySendArrival: sendFollowRef.current.ordinaryPending,
-        stillFollowing: sendFollowRef.current.following,
-        distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+    // Ordinary Say/Do send arrivals frame only while that send is still
+    // followed — an unfollowed send never uses the proximity rule, so a
+    // rereading player is never moved. Any other arrival keeps the
+    // near-bottom rule.
+    const frame = shouldFrameArrival({
+      ordinarySendArrival: sendFollowRef.current.ordinaryPending,
+      stillFollowing: sendFollowRef.current.following,
+      distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+    });
+    clearSendFollowState();
+    if (frame && !drawerOpen && !returnCardOpen) {
+      const raf = requestAnimationFrame(() => {
+        const article = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(lastTurn.id)}"]`);
+        if (article) {
+          scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
+          const sr = scroller.getBoundingClientRect();
+          const r = article.getBoundingClientRect();
+          scroller.scrollTop = Math.max(0, scroller.scrollTop + (r.top - sr.top) - 18);
+        }
       });
-      previousLatestIdRef.current = lastTurn.id;
-      clearSendFollowState();
-      if (frame && !drawerOpen && !returnCardOpen) {
-        const raf = requestAnimationFrame(() => {
-          const article = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(lastTurn.id)}"]`);
-          if (article) {
-            scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
-            const sr = scroller.getBoundingClientRect();
-            const r = article.getBoundingClientRect();
-            scroller.scrollTop = Math.max(0, scroller.scrollTop + (r.top - sr.top) - 18);
-          }
-        });
-        return () => cancelAnimationFrame(raf);
-      }
-      // The reader was away: record the arrived Turn so the sign can offer
-      // "New turn ↓" until its first line comes into view. Record based on
-      // whether framing ACTUALLY happened — when frame=true but a drawer or
-      // Welcome back prevented it, the arrival is still recorded so the
-      // correct sign appears when the overlay closes. The sign model hides
-      // under overlays and the state-driven re-measure shows the correct sign
-      // when the overlay closes, so the arrival is never forgotten. Record
-      // only for a genuine append on the same campaign and line (the previous
-      // latest Turn still on the current chain, no scope change): a chain
-      // replacement such as a line switch records no marker, even on a shared
-      // chain, so eligibility falls back to the actual current latest Turn.
-      const framedActually = frame && !drawerOpen && !returnCardOpen;
-      if (!framedActually) {
-        unreadArrivedTurnIdRef.current = shouldRecordArrivalMarker({
-          previousLatestTurnId: previousLatestId,
-          chainTurnIds: chainTurnIdSet,
-          scopeChanged,
-        })
-          ? lastTurn.id
-          : null;
-      }
-      measureSignRef.current();
+      return () => cancelAnimationFrame(raf);
     }
+    // The reader was away: record the arrived Turn so the sign can offer
+    // "New turn ↓" until its first line comes into view. Record based on
+    // whether framing ACTUALLY happened — when frame=true but a drawer or
+    // Welcome back prevented it, the arrival is still recorded so the
+    // correct sign appears when the overlay closes. The sign model hides
+    // under overlays and the state-driven re-measure shows the correct sign
+    // when the overlay closes, so the arrival is never forgotten. The
+    // decision records only for a genuine append on the same campaign and
+    // line (the previous latest Turn still on the current chain, no scope
+    // change): a chain replacement such as a line switch records no marker,
+    // even on a shared chain, so eligibility falls back to the actual
+    // current latest Turn.
+    unreadArrivedTurnIdRef.current = decision.recordMarker ? lastTurn.id : null;
+    measureSignRef.current();
   }, [
     campaignTab,
     currentPage,
@@ -1921,6 +1921,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     chainTurnIdSet,
     campaignId,
     lineKey,
+    loadedTipTurnId,
+    headTurnId,
     measureScrollState,
     measureReadMarks,
   ]);

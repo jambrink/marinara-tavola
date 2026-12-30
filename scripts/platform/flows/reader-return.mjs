@@ -199,6 +199,52 @@ export async function runReaderReturnStep(ctx) {
       return sc ? sc.scrollTop : -1;
     });
 
+  // Park the reader above the story end but inside the old 560px near-bottom
+  // arrival window (and above the 90px follow zone), so a recovery arrival
+  // misclassified as non-ordinary would still frame and move the reader.
+  // The scroll regressions fail whenever the position moves.
+  const parkStoryInNearBottomWindow = async (label) => {
+    const geometry = () =>
+      element.evaluate((host) => {
+        const root = host.shadowRoot;
+        const sc = root?.querySelector('[data-testid="story-scroll"]');
+        if (!sc) return null;
+        const articles = sc.querySelectorAll("article[data-turn-id]");
+        const last = articles[articles.length - 1];
+        if (!last) return null;
+        const sr = sc.getBoundingClientRect();
+        const lr = last.getBoundingClientRect();
+        return {
+          distFromBottom: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight),
+          storyEndBelowViewport: lr.bottom - sr.top > sr.height,
+        };
+      });
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const g = await geometry();
+      if (g && g.distFromBottom >= 150 && g.distFromBottom <= 500 && g.storyEndBelowViewport) return g;
+      if (g && g.distFromBottom > 500) await wheelStory(160, 1);
+      else await wheelStory(-220, 1);
+    }
+    const g = await geometry();
+    assert.ok(
+      g && g.distFromBottom >= 150 && g.distFromBottom <= 500 && g.storyEndBelowViewport,
+      `${label}: reader parked inside the near-bottom window: ${JSON.stringify(g)}`,
+    );
+    return g;
+  };
+
+  // The first line of a Turn article stays out of the scroller viewport.
+  const firstLineOutOfView = (turnId) =>
+    element.evaluate((host, turnIdValue) => {
+      const root = host.shadowRoot;
+      const sc = root?.querySelector('[data-testid="story-scroll"]');
+      const art = root?.querySelector(`article[data-turn-id="${turnIdValue}"]`);
+      if (!sc || !art) return null;
+      const sr = sc.getBoundingClientRect();
+      const ar = art.getBoundingClientRect();
+      return { visible: ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40 };
+    }, turnId);
+
   // Composer access on the gradual phone bar. At p > 0.8 the strip is inert
   // and the composer is fully visible, so typing uses the composer directly;
   // below that the strip is still active, so tap it to pin the bar open.
@@ -1883,6 +1929,14 @@ export async function runReaderReturnStep(ctx) {
     await element.locator('[data-testid="composer-text"]').fill("");
     await switchLineViaUi(mainLineId, MAIN_LINE_NAME, "");
 
+    // Scroll regression for the ordinary Say/Do Retry and Check again: park
+    // the reader above the story end but inside the old 560px near-bottom
+    // window (above the 90px follow zone), so a recovery arrival
+    // misclassified as non-ordinary would still frame and move the reader.
+    const parkedRetry = await parkStoryInNearBottomWindow("ordinary Retry");
+    const scrollTopParkedRetry = await readStoryScrollTop();
+    assert.ok(parkedRetry.distFromBottom < 560, "the parked reader is inside the old near-bottom window");
+
     // Switch back to Main line for Retry/Check again (mainLineId tip is lineB tip's shared head? Line B
     // and Main line still share the same tip H because we only branched without sending turns).
     // --- Retry vs Check again with drafts ---
@@ -1922,6 +1976,11 @@ export async function runReaderReturnStep(ctx) {
       '[data-testid="act-retry"]',
       '[data-testid="composer-text"]',
     ]);
+    const scrollTopAfterRetryFailure = await readStoryScrollTop();
+    assert.ok(
+      Math.abs(scrollTopAfterRetryFailure - scrollTopParkedRetry) <= 8,
+      `the failed unfollowed send keeps the parked reader (${scrollTopParkedRetry} -> ${scrollTopAfterRetryFailure})`,
+    );
 
     const retryStartPromise = page.waitForResponse(
       (candidate) =>
@@ -1930,11 +1989,29 @@ export async function runReaderReturnStep(ctx) {
       { timeout: 30_000 },
     );
     void retryStartPromise.catch(() => undefined);
+    // Hold the Narrator so the waiting phase is asserted before the commit.
+    provider.holdNarratorCalls();
+    const callsBeforeHeldRetry = provider.totalCalls();
     await element.locator('[data-testid="act-retry"]').click();
     const retryResp = await retryStartPromise;
     assert.equal(retryResp.status(), 202);
     const retryBody = await retryResp.json();
     assert.notEqual(retryBody.requestId, failedStartBody.requestId, "Retry sends a fresh request id");
+    await waitForCondition(
+      () =>
+        provider
+          .callsSince(callsBeforeHeldRetry)
+          .some((call) => call.callKind === "narrator" && call.outcome === "pending"),
+      15_000,
+      "Narrator reply held for the ordinary Retry",
+    );
+    await delay(600);
+    const scrollTopDuringRetry = await readStoryScrollTop();
+    assert.ok(
+      Math.abs(scrollTopDuringRetry - scrollTopParkedRetry) <= 8,
+      `the ordinary Retry keeps the parked reader while waiting (${scrollTopParkedRetry} -> ${scrollTopDuringRetry})`,
+    );
+    provider.releaseNarratorCalls();
     await waitForCampaignDetail(
       ctx,
       campaignId,
@@ -1948,6 +2025,22 @@ export async function runReaderReturnStep(ctx) {
       "draft cleared from box once Retry turn commits",
     );
     custom.enabled = false;
+    // The committed Retry Turn arrives as an ordinary unfollowed recovery:
+    // the reader stays parked and the new Turn's first line stays out of view.
+    await element
+      .locator(`article[data-turn-id="${retryBody.turnId}"]`)
+      .waitFor({ state: "attached", timeout: 15_000 });
+    await delay(600);
+    const scrollTopAfterRetryCommit = await readStoryScrollTop();
+    assert.ok(
+      Math.abs(scrollTopAfterRetryCommit - scrollTopParkedRetry) <= 8,
+      `the ordinary Retry arrival keeps the parked reader (${scrollTopParkedRetry} -> ${scrollTopAfterRetryCommit})`,
+    );
+    assert.equal(
+      (await firstLineOutOfView(retryBody.turnId))?.visible,
+      false,
+      "the Retry Turn first line stays out of view after commit",
+    );
 
     // Check again: real Turn commits on server while job status GET reports unverified.
     custom.prose =
@@ -1959,6 +2052,14 @@ export async function runReaderReturnStep(ctx) {
     });
     custom.failNarratorOnce = false;
     custom.enabled = true;
+
+    // Park inside the same near-bottom window for the Check again regression.
+    const parkedCheckAgain = await parkStoryInNearBottomWindow("ordinary Check again");
+    const scrollTopParkedCheckAgain = await readStoryScrollTop();
+    assert.ok(
+      parkedCheckAgain.distFromBottom < 560,
+      "the parked reader is inside the old near-bottom window",
+    );
 
     const checkAgainDraft = "Draft kept through unverified Check again";
     await element.locator('[data-testid="composer-text"]').fill(checkAgainDraft);
@@ -2004,11 +2105,24 @@ export async function runReaderReturnStep(ctx) {
     assert.equal(interceptedJobId, unverifiedBody.jobId, "intercepted status GET belonged to this Turn job");
     assert.equal(await element.locator('[data-testid="act-retry"]').count(), 0);
     assert.equal(await element.locator('[data-testid="composer-text"]').inputValue(), checkAgainDraft);
+    const scrollTopAfterUnverified = await readStoryScrollTop();
+    assert.ok(
+      Math.abs(scrollTopAfterUnverified - scrollTopParkedCheckAgain) <= 8,
+      `the unverified send keeps the parked reader (${scrollTopParkedCheckAgain} -> ${scrollTopAfterUnverified})`,
+    );
+    // The unverified Turn committed on the server but the reader has not
+    // loaded it: its arrival is processed only when Check again confirms.
+    assert.equal(
+      await element.locator(`article[data-turn-id="${unverifiedBody.turnId}"]`).count(),
+      0,
+      "the unverified Turn is not in the reader before Check again",
+    );
 
     const beforeCheckDetail = await readCampaignDetail(ctx, campaignId);
     assert.equal(beforeCheckDetail.progress?.headTurnId, unverifiedBody.turnId);
     const nodesBeforeCheck = beforeCheckDetail.progress?.nodeCount;
     const callsBeforeCheckAgain = provider.totalCalls();
+    const scrollTopBeforeCheckAgain = await readStoryScrollTop();
 
     const checkAgainReplayPromise = page.waitForResponse(
       (candidate) =>
@@ -2032,6 +2146,22 @@ export async function runReaderReturnStep(ctx) {
       (await readCampaignDetail(ctx, campaignId)).progress?.nodeCount,
       nodesBeforeCheck,
       "Check again created no duplicate Turn",
+    );
+    // The confirmed Turn arrives as an ordinary unfollowed recovery: the
+    // reader stays parked and the Turn's first line stays out of view.
+    await element
+      .locator(`article[data-turn-id="${unverifiedBody.turnId}"]`)
+      .waitFor({ state: "attached", timeout: 15_000 });
+    await delay(600);
+    const scrollTopAfterCheckAgain = await readStoryScrollTop();
+    assert.ok(
+      Math.abs(scrollTopAfterCheckAgain - scrollTopBeforeCheckAgain) <= 8,
+      `the ordinary Check again arrival keeps the parked reader (${scrollTopBeforeCheckAgain} -> ${scrollTopAfterCheckAgain})`,
+    );
+    assert.equal(
+      (await firstLineOutOfView(unverifiedBody.turnId))?.visible,
+      false,
+      "the Check again Turn first line stays out of view after commit",
     );
 
     // Draft through reader refresh failure and Retry of reader load on same head.

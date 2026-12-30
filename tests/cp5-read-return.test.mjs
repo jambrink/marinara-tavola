@@ -22,6 +22,7 @@ import {
   createFindTextCache,
   decideActEntry,
   decideActStartError,
+  decideArrivalRun,
   decideTerminalFailure,
   draftCommitClearPlan,
   draftMapGet,
@@ -1814,6 +1815,140 @@ test("New-turn arrival marker records nothing on a line switch whose new chain s
     false,
     "an off-chain previous latest Turn still records no marker",
   );
+});
+
+test("New-turn arrival baseline keeps scope and latest together across the two-phase line switch", () => {
+  // Line A chain: turn:a1 -> turn:a2 -> turn:a3, with turn:a3 the latest.
+  // Line B branched at turn:a3 and extended to turn:b1, so line A's latest
+  // Turn is an ancestor of line B's latest and stays on line B's loaded
+  // chain (a shared chain). The component drives decideArrivalRun once per
+  // arrival-effect run; these are the exact two phases of a real line
+  // switch, which the one-commit simulation above cannot express.
+  const lineAChain = new Set(["turn:a1", "turn:a2", "turn:a3"]);
+  const lineBChain = new Set(["turn:a1", "turn:a2", "turn:a3", "turn:b1"]);
+  const baselineA = { campaignId: "camp:1", lineKey: "line:a", latestTurnId: "turn:a3" };
+
+  // Phase 1: the line selection changes lineKey while the loaded page still
+  // shows line A's chunks ending at the same last Turn (the replacement
+  // reader fetch is in flight, so the page does not reflect the new scope).
+  // The run must consume nothing: the baseline still says line A / turn:a3.
+  const phase1 = decideArrivalRun({
+    baseline: baselineA,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:a3",
+    chainTurnIds: lineAChain,
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: false,
+  });
+  assert.equal(phase1.kind, "none", "phase 1 processes no arrival against the old chain");
+  assert.deepEqual(phase1.baseline, baselineA, "phase 1 leaves the baseline on line A with latest turn:a3");
+  assert.equal(phase1.recordMarker, false);
+
+  // Phase 2: line B's replacement chunks arrive with a new latest Turn on
+  // the shared chain. The baseline still says line A / turn:a3, so the scope
+  // change records no marker even though turn:a3 is an ancestor on B.
+  const phase2 = decideArrivalRun({
+    baseline: phase1.baseline,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:b1",
+    chainTurnIds: lineBChain,
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(phase2.kind, "arrival");
+  assert.equal(phase2.scopeChanged, true, "phase 2 still sees the line A -> line B scope change");
+  assert.equal(phase2.previousLatestTurnId, "turn:a3");
+  assert.equal(phase2.recordMarker, false, "the shared-chain line switch records no New-turn marker");
+  assert.deepEqual(phase2.baseline, {
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    latestTurnId: "turn:b1",
+  });
+
+  // Contrast: a genuine same-line append on line B still records normally.
+  const appendChain = new Set([...lineBChain, "turn:b2"]);
+  const append = decideArrivalRun({
+    baseline: phase2.baseline,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:b2",
+    chainTurnIds: appendChain,
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(append.kind, "arrival");
+  assert.equal(append.scopeChanged, false);
+  assert.equal(append.recordMarker, true, "a genuine same-line append still records its marker");
+
+  // A shared-tip switch (both lines end at the same latest Turn) advances
+  // the scope alone with no marker, so the next genuine append on the new
+  // line still records.
+  const sharedTip = decideArrivalRun({
+    baseline: baselineA,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:a3",
+    chainTurnIds: lineAChain,
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(sharedTip.kind, "none");
+  assert.equal(sharedTip.recordMarker, false, "a shared-tip switch records no marker");
+  assert.deepEqual(sharedTip.baseline, {
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    latestTurnId: "turn:a3",
+  });
+  const afterSharedTipAppend = decideArrivalRun({
+    baseline: sharedTip.baseline,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:b1",
+    chainTurnIds: lineBChain,
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(
+    afterSharedTipAppend.recordMarker,
+    true,
+    "a genuine append after a shared-tip switch still records",
+  );
+
+  // Off-chain reconciliation within one line still records nothing: the
+  // previous latest Turn left the loaded chain (a diverged head move).
+  const diverged = decideArrivalRun({
+    baseline: phase2.baseline,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:x1",
+    chainTurnIds: new Set(["turn:a1", "turn:x1"]),
+    isLiveView: true,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(diverged.kind, "arrival");
+  assert.equal(diverged.recordMarker, false, "an off-chain previous latest Turn still records no marker");
+
+  // Reading an earlier page leaves the baseline for the live page to process.
+  const earlierPage = decideArrivalRun({
+    baseline: phase2.baseline,
+    campaignId: "camp:1",
+    lineKey: "line:b",
+    lastTurnId: "turn:a2",
+    chainTurnIds: lineBChain,
+    isLiveView: false,
+    initialFramed: true,
+    scopeCurrent: true,
+  });
+  assert.equal(earlierPage.kind, "none");
+  assert.deepEqual(earlierPage.baseline, phase2.baseline);
 });
 
 test("fresh line read state before any scroll: seeded branch read prefix vs unread branch point", () => {
