@@ -2310,9 +2310,11 @@ export async function runResponsiveStep(ctx) {
   await ensureEngineHome(page, ctx.engineBase);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
+  // A focused selection has no earlier flow that started the scripted
+  // provider, so start it (and its Engine connection) here.
+  const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider is available for the responsive step");
-  const connection = await ensureScriptedProviderAndConnection(ctx);
 
   // The layout proofs run on two independent fixture campaigns imported
   // through the real API, not on other flows' campaigns. The story-layout
