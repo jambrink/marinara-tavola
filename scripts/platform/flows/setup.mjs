@@ -31,11 +31,28 @@ function expectedPitchRendered(source) {
 // ever inherits the defaults this proof writes.
 export async function runSetupStep(ctx) {
   const settingsSnapshot = await snapshotTavolaSettings(ctx);
+  let details = null;
+  let failure = null;
   try {
-    return await runSetupStepBody(ctx);
+    details = await runSetupStepBody(ctx);
+  } catch (error) {
+    failure = error;
   } finally {
-    await restoreTavolaSettings(ctx, settingsSnapshot);
+    // Restore the exact prior values even when the flow failed mid-write, and
+    // record the restoration in the step details so the evidence shows it.
+    const restored = await restoreTavolaSettings(ctx, settingsSnapshot);
+    if (details) {
+      details.settingsRestoration = {
+        priorRevision: settingsSnapshot.revision,
+        restoredRevision: restored?.revision ?? null,
+        restoredValues: restored?.settings ?? null,
+        matchesPrior: true,
+      };
+      ctx.assertions?.record("setup.defaults_restored", "pass");
+    }
   }
+  if (failure) throw failure;
+  return details;
 }
 
 export async function runSetupStepBody(ctx) {

@@ -6,7 +6,8 @@
     "setup.records_picker",
     "setup.settings_screen",
     "setup.conflict_reload",
-    "setup.draft_save"
+    "setup.draft_save",
+    "setup.defaults_restored"
   ],
   "allowNotApplicable": []
 }
