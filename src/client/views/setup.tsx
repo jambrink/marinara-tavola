@@ -211,13 +211,11 @@ export function SetupView({
   const [tavolaSettingsRevision, setTavolaSettingsRevision] = useState<number | null>(null);
   const [settingsError, setSettingsError] = useState<MappedError | null>(null);
   const [settingsReloadKey, setSettingsReloadKey] = useState(0);
-  const [saveAsDefault, setSaveAsDefault] = useState({
-    narrator: true,
-    planning: true,
-    records: true,
-    speaker: true,
-    image: true,
-  });
+  // Offered on the Narrator row while no Narrator default exists yet: the
+  // first campaign's pick can become the default. Planning, Records, Speaker
+  // and Image defaults are managed on the Tavola settings screen; their null
+  // defaults already mean Same as Narrator, Off, and no image connection.
+  const [saveNarratorAsDefault, setSaveNarratorAsDefault] = useState(true);
   const [imageFromDefaults, setImageFromDefaults] = useState(false);
   const [defaultsNotice, setDefaultsNotice] = useState<string | null>(null);
   const [blockedState, setBlockedState] = useState<CampaignState | null>(null);
@@ -660,22 +658,16 @@ export function SetupView({
     );
   };
 
-  // After a successful campaign write, checked Save as Tavola default rows
-  // update the global settings through one CAS write. The campaign save has
-  // already succeeded, so a settings conflict or failure never loses campaign
-  // edits; it only reports that the default was not saved.
-  const applySaveAsDefault = async (currentDraft: CampaignDraftState, currentArt: ArtFoundationDraft) => {
+  // After a successful campaign write, a checked Save as Tavola default on the
+  // Narrator row updates the global settings through one CAS write. The
+  // campaign save has already succeeded, so a settings conflict or failure
+  // never loses campaign edits; it only reports that the default was not saved.
+  const applySaveAsDefault = async (currentDraft: CampaignDraftState) => {
     if (settingsStatus !== "ready" || !tavolaSettings) return;
-    const choices: Array<{
-      role: "narrator" | "planning" | "records" | "speaker" | "image";
-      value: string | null;
-    }> = [];
-    if (saveAsDefault.narrator) choices.push({ role: "narrator", value: currentDraft.narratorConnectionId });
-    if (saveAsDefault.planning) choices.push({ role: "planning", value: currentDraft.planConnectionId });
-    if (saveAsDefault.records) choices.push({ role: "records", value: currentDraft.recordsConnectionId });
-    if (saveAsDefault.speaker) choices.push({ role: "speaker", value: currentDraft.speakerConnectionId });
-    if (saveAsDefault.image) choices.push({ role: "image", value: currentArt.imageConnectionId });
-    const body = buildSaveAsDefaultSettingsBody(tavolaSettings, tavolaSettingsRevision, choices);
+    if (!saveNarratorAsDefault || currentDraft.narratorConnectionId === null) return;
+    const body = buildSaveAsDefaultSettingsBody(tavolaSettings, tavolaSettingsRevision, [
+      { role: "narrator", value: currentDraft.narratorConnectionId },
+    ]);
     if (!body) return;
     try {
       const response = await putTavolaSettings(body);
@@ -733,7 +725,7 @@ export function SetupView({
         writeSessionValue(setupScratchStorageKey(null), null);
         writeSessionValue(campaignDraftStorageKey(campaignId), serializeCampaignDraft(nextDraft));
         onRouteChange({ screen: "setup", campaignId });
-        await applySaveAsDefault(nextDraft, artDraft);
+        await applySaveAsDefault(nextDraft);
         if (notifySaved) {
           setSaveNotice("Campaign saved.");
           announce("Campaign saved.");
@@ -759,7 +751,7 @@ export function SetupView({
       revisionRef.current = response.revision;
       setDraft(nextDraft);
       writeSessionValue(campaignDraftStorageKey(activeCampaignId), serializeCampaignDraft(nextDraft));
-      await applySaveAsDefault(nextDraft, artDraft);
+      await applySaveAsDefault(nextDraft);
       if (notifySaved) {
         setSaveNotice("Campaign saved.");
         announce("Campaign saved.");
@@ -2231,11 +2223,9 @@ export function SetupView({
                   {saveAsDefaultVisible(tavolaSettings, "narrator", draft.narratorConnectionId) ? (
                     <SaveAsDefaultCheckbox
                       testId="setup-narrator-save-default"
-                      checked={saveAsDefault.narrator}
+                      checked={saveNarratorAsDefault}
                       disabled={busy}
-                      onChange={(checked) =>
-                        setSaveAsDefault((previous) => ({ ...previous, narrator: checked }))
-                      }
+                      onChange={setSaveNarratorAsDefault}
                     />
                   ) : null}
                   {connectionError ? (
@@ -2325,16 +2315,6 @@ export function SetupView({
                       testId="setup-planning-error"
                     />
                   ) : null}
-                  {saveAsDefaultVisible(tavolaSettings, "planning", draft.planConnectionId) ? (
-                    <SaveAsDefaultCheckbox
-                      testId="setup-planning-save-default"
-                      checked={saveAsDefault.planning}
-                      disabled={busy}
-                      onChange={(checked) =>
-                        setSaveAsDefault((previous) => ({ ...previous, planning: checked }))
-                      }
-                    />
-                  ) : null}
                   {planningNotice ? (
                     <p className="tavola-muted" data-testid="setup-planning-notice">
                       {planningNotice}
@@ -2411,16 +2391,6 @@ export function SetupView({
                       testId="setup-records-error"
                     />
                   ) : null}
-                  {saveAsDefaultVisible(tavolaSettings, "records", draft.recordsConnectionId) ? (
-                    <SaveAsDefaultCheckbox
-                      testId="setup-records-save-default"
-                      checked={saveAsDefault.records}
-                      disabled={busy}
-                      onChange={(checked) =>
-                        setSaveAsDefault((previous) => ({ ...previous, records: checked }))
-                      }
-                    />
-                  ) : null}
                   {recordsNotice ? (
                     <p className="tavola-muted" data-testid="setup-records-notice">
                       {recordsNotice}
@@ -2490,16 +2460,6 @@ export function SetupView({
                       ) : null}
                     </div>
                   )}
-                  {saveAsDefaultVisible(tavolaSettings, "speaker", draft.speakerConnectionId) ? (
-                    <SaveAsDefaultCheckbox
-                      testId="setup-speaker-save-default"
-                      checked={saveAsDefault.speaker}
-                      disabled={busy}
-                      onChange={(checked) =>
-                        setSaveAsDefault((previous) => ({ ...previous, speaker: checked }))
-                      }
-                    />
-                  ) : null}
                   {speakerError ? (
                     <ErrorBox
                       title="Could not choose the Speaker labels connection"
@@ -2542,16 +2502,6 @@ export function SetupView({
                   showNpcLinks={false}
                   capabilityProps={capabilityProps}
                   imageNote={imageFromDefaults ? "From Tavola settings" : null}
-                  imageSaveAsDefault={
-                    saveAsDefaultVisible(tavolaSettings, "image", artDraft.imageConnectionId)
-                      ? {
-                          visible: true,
-                          checked: saveAsDefault.image,
-                          onChange: (checked) =>
-                            setSaveAsDefault((previous) => ({ ...previous, image: checked })),
-                        }
-                      : null
-                  }
                 />
               </div>
 

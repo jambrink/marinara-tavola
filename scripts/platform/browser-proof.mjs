@@ -222,6 +222,7 @@ export async function waitForSetup(page) {
   const element = tavolaElement(page);
   await element.locator('[data-testid="setup-screen"]').waitFor({ state: "visible", timeout: 30_000 });
   await waitForTextClear(page, "Loading campaign.");
+  await waitForTextClear(page, "Loading Tavola settings.");
 }
 
 export async function waitForPlay(page) {
@@ -572,6 +573,54 @@ export async function selectSetupRecordsConnectionViaUi(page, connectionName) {
     notice: ((await notice.textContent()) ?? "").trim(),
     modelText: ((await recordsModel.textContent()) ?? "").trim(),
   };
+}
+
+// Opens the Tavola settings screen from the Campaigns screen and waits for the
+// settings read to settle.
+export async function openTavolaSettingsFromCampaigns(page) {
+  const element = tavaElement(page);
+  await waitForList(page);
+  await element.locator('[data-testid="open-tavola-settings"]').click();
+  await element
+    .locator('[data-testid="tavola-settings-screen"]')
+    .waitFor({ state: "visible", timeout: 15_000 });
+  await waitForTextClear(page, "Loading Tavola settings.");
+}
+
+// Picks a connection for one Tavola settings role row through the host picker
+// and returns the row's value text once the model name resolves.
+export async function selectTavolaSettingsConnectionViaUi(page, role, connectionName) {
+  const element = tavaElement(page);
+  await element.locator(`[data-testid="tavola-settings-${role}-picker"]`).click();
+  const dialog = page.locator(".connection-picker-dialog").first();
+  await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  const row = dialog.getByRole("button", { name: new RegExp(escapeRegExp(connectionName)) }).first();
+  try {
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+  } catch (error) {
+    const snapshot = await dialog.evaluate((node) => ({
+      text: (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1200),
+      buttons: [...node.querySelectorAll("button")]
+        .map((button) => ({
+          label: button.getAttribute("aria-label"),
+          text: (button.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 120),
+        }))
+        .slice(0, 40),
+    }));
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `Tavola settings ${role} picker row ${connectionName} not found: ${detail} ${JSON.stringify(snapshot)}`,
+    );
+  }
+  const modelPromise = waitForConnectionModel(page);
+  await row.click();
+  await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+  const model = await modelPromise;
+  const value = element.locator(`[data-testid="tavola-settings-${role}-value"]`);
+  if (model) {
+    await value.filter({ hasText: model }).waitFor({ state: "visible", timeout: 10_000 });
+  }
+  return { modelText: ((await value.textContent()) ?? "").trim() };
 }
 
 export async function selectSettingsConnectionViaUi(page, connectionName) {
@@ -991,6 +1040,7 @@ const TAB_ROOT_TEST_IDS = {
   play: "play-turn",
   history: "history-screen",
   settings: "settings-screen",
+  "tavola-settings": "tavola-settings-screen",
 };
 
 const RECORDS_SECTIONS = ["people", "quests", "world", "facts"];
@@ -1036,6 +1086,8 @@ export async function openCampaignTab(page, tab) {
     await element.locator('[data-testid="menu-history"]').click();
   } else if (tab === "settings") {
     await element.locator('[data-testid="menu-settings"]').click();
+  } else if (tab === "tavola-settings") {
+    await element.locator('[data-testid="menu-tavola-settings"]').click();
   } else {
     throw new Error(`Unknown campaign tab: ${tab}`);
   }
