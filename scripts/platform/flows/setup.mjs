@@ -1014,6 +1014,42 @@ export async function runSetupStep(ctx) {
   ]) {
     assert.equal(multiBaseline.json?.settings?.[field], null, `baseline ${field} is null`);
   }
+  // The image-kind picker lists image generation connections, so create a
+  // dedicated local one (never called by this proof) like the art proof does.
+  const multiImageAccountRes = await ctx.api("/api/connection-accounts", {
+    method: "POST",
+    body: {
+      name: "Setup Multi Image Account",
+      provider: "custom",
+      baseUrl: provider.baseUrl,
+      apiKey: "setup-multi-local-key",
+      model: "setup-multi-placeholder-chat",
+      treatAsLocalEndpoint: true,
+    },
+  });
+  assert.ok(
+    multiImageAccountRes.status === 200 || multiImageAccountRes.status === 201,
+    `multi image account HTTP ${multiImageAccountRes.status}`,
+  );
+  const multiImageAccountId = multiImageAccountRes.json?.account?.id;
+  assert.ok(typeof multiImageAccountId === "string", "multi image account id");
+  const multiImageRowRes = await ctx.api("/api/connections", {
+    method: "POST",
+    body: {
+      name: "Setup Multi Image Model",
+      provider: "image_generation",
+      imageGenerationSource: "openai",
+      baseUrl: provider.baseUrl,
+      model: "setup-multi-image-model",
+      accountId: multiImageAccountId,
+    },
+  });
+  assert.ok(
+    multiImageRowRes.status === 200 || multiImageRowRes.status === 201,
+    `multi image row HTTP ${multiImageRowRes.status}`,
+  );
+  const multiImageRowId = multiImageRowRes.json?.id;
+  assert.ok(typeof multiImageRowId === "string", "multi image row id");
   await browserProof.newCampaignViaUi(page);
   const multiCheckboxIds = [
     "setup-narrator-save-default",
@@ -1034,7 +1070,7 @@ export async function runSetupStep(ctx) {
   await browserProof.selectSetupRoleConnectionViaUi(page, "planning", connection.displayName);
   await browserProof.selectSetupRecordsConnectionViaUi(page, connection.displayName);
   await browserProof.selectSetupRoleConnectionViaUi(page, "speaker", connection.displayName);
-  await browserProof.selectSetupImageConnectionViaUi(page, connection.displayName);
+  await browserProof.selectSetupImageConnectionViaUi(page, "Setup Multi Image Model");
   for (const testId of multiCheckboxIds) {
     const box = element.locator(`[data-testid="${testId}"]`);
     assert.equal(await box.count(), 1, `${testId} appears with a concrete choice`);
@@ -1087,7 +1123,7 @@ export async function runSetupStep(ctx) {
   assert.equal(multiCreatedBody.campaign?.planConnectionId, connection.id, "campaign keeps Planning");
   assert.equal(multiCreatedBody.campaign?.recordsConnectionId, connection.id, "campaign keeps Records");
   assert.equal(multiCreatedBody.campaign?.speakerConnectionId, connection.id, "campaign keeps Speaker");
-  assert.equal(multiCreatedBody.campaign?.imageConnectionId, connection.id, "campaign keeps Image");
+  assert.equal(multiCreatedBody.campaign?.imageConnectionId, multiImageRowId, "campaign keeps Image");
   const multiSettingsPut = await multiSettingsPutPromise;
   const multiPutBody = multiSettingsPut.request().postDataJSON();
   assert.equal(
@@ -1099,7 +1135,7 @@ export async function runSetupStep(ctx) {
   assert.equal(multiPutBody?.planConnectionId, connection.id, "Planning default saved");
   assert.equal(multiPutBody?.recordsConnectionId, connection.id, "Records default saved");
   assert.equal(multiPutBody?.speakerConnectionId, null, "unchecked Speaker saves no default");
-  assert.equal(multiPutBody?.imageConnectionId, connection.id, "Image default saved");
+  assert.equal(multiPutBody?.imageConnectionId, multiImageRowId, "Image default saved");
   assert.equal(
     multiPutBody?.expectedRevision,
     multiBaseline.json?.revision,
@@ -1167,7 +1203,11 @@ export async function runSetupStep(ctx) {
     null,
     "settings Speaker default stays null",
   );
-  assert.equal(settingsAfterMulti.json?.settings?.imageConnectionId, connection.id, "settings Image default");
+  assert.equal(
+    settingsAfterMulti.json?.settings?.imageConnectionId,
+    multiImageRowId,
+    "settings Image default",
+  );
   // Restore the built-in baseline so later flows start from a known state.
   await resetTavolaSettingsDefaults(ctx);
 
