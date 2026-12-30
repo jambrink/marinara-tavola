@@ -3,7 +3,6 @@
   "required": [
     "responsive.phone_bar",
     "responsive.visual_shell",
-    "responsive.roll_bands",
     "responsive.cp4_lines_bookmarks",
     "responsive.cp6_look_hints",
     "responsive.cp7_art",

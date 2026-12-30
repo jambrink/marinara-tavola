@@ -2897,17 +2897,26 @@ test("rail Due line uses sceneBarTurn so unread due records stay hidden until Tu
   assert.equal(readerSource.includes("readerDueLine(currentLiveForUi ?? latestReaderTurn)"), false);
 });
 
-test("platform Load earlier keeps strict click and real advancement checks", () => {
-  const src = readFileSync(new URL("../scripts/platform/flows/cp3-bands.mjs", import.meta.url), "utf8");
-  const start = src.indexOf("const loadBtn = element.locator('[data-testid=\"load-earlier-turns\"]');");
-  const end = src.indexOf("if (!navigatedToFirstLoaded)", start);
-  assert.ok(start >= 0 && end > start);
+test("platform Load earlier keeps strict click and response-backed advancement checks", () => {
+  // Guard the strict load-earlier pattern in cp6-look-hints.mjs. The pattern
+  // moved here from cp3-bands.mjs when the roll-band proof was rewritten to
+  // use deterministic fixtures. See docs/evidence/tavola-ui/platform-harness/coverage-moves.md.
+  const src = readFileSync(new URL("../scripts/platform/flows/cp6-look-hints.mjs", import.meta.url), "utf8");
+  const start = src.indexOf("// Click real Load earlier turns");
+  const end = src.indexOf("// Positive control:", start);
+  assert.ok(start >= 0 && end > start, "load-earlier block exists in cp6-look-hints.mjs");
   const block = src.slice(start, end);
-  assert.ok(block.includes("await loadBtn.click({ timeout: 10_000 });"));
-  assert.equal(block.includes(".catch(() => undefined);\n      await waitForCondition"), false);
-  assert.ok(block.includes("const loadedResp = await responsePromise;"));
-  assert.ok(block.includes("advanced && !state.disabled"));
+  // Strict click: one click, no error swallowing.
+  assert.ok(block.includes("await cElement.locator('[data-testid=\"load-earlier-turns\"]').click();"));
+  assert.equal(block.includes(".catch(() => undefined)"), false);
+  // Advancement: article count must genuinely grow, never a vacuous pass.
+  assert.ok(block.includes("count()) > articlesBefore"));
   assert.equal(block.includes("return !state.present || !state.disabled;"), false);
+  // Settled state: the button unmounts after the earlier chunk is exhausted.
+  assert.ok(block.includes("older cursor exhausted"));
+  assert.ok(block.includes(".count()) === 0"));
+  // Request-backed: exactly one earlier-chunk reader request is counted.
+  assert.ok(block.includes("chapterReaderServedEarlier, 1"));
 });
 
 test("unread Story so far metadata and Places never expose unread location or time (no-spoiler over r20)", () => {

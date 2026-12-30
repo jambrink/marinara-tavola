@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { SAVE_VERSION } from "../../src/core/save-version.ts";
 import { runBackupStep } from "./flows/backup.mjs";
+import { runRollBandsStep } from "./flows/cp3-bands.mjs";
 import { runBeta9Step } from "./flows/due-knows.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
@@ -109,9 +110,15 @@ const FLOW_STEPS = [
     run: runReaderReturnStep,
   },
   {
+    id: "roll_bands",
+    title:
+      "Deterministic roll-band fixture: four real Roll paths with computed styles, hit testing, clipboard, and Dark/Light rendering",
+    run: runRollBandsStep,
+  },
+  {
     id: "responsive",
     title:
-      "Play at 390 CSS px and 200% text, stored roll bands, and CP4 bookmarks, Marked, named lines, and earlier-page branch",
+      "Play at 390 CSS px and 200% text, and CP4 bookmarks, Marked, named lines, and earlier-page branch",
     run: runResponsiveStep,
   },
 ];

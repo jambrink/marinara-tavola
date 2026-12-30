@@ -1,0 +1,18 @@
+{
+  "flow": "roll_bands",
+  "required": [
+    "roll_bands.fixture_import",
+    "roll_bands.ui_roll_critical_success",
+    "roll_bands.ui_roll_success",
+    "roll_bands.ui_roll_miss",
+    "roll_bands.ui_roll_critical_miss",
+    "roll_bands.four_roll_paths",
+    "roll_bands.computed_styles",
+    "roll_bands.hit_testing",
+    "roll_bands.clipboard_copy",
+    "roll_bands.dark_light_rendering",
+    "roll_bands.phone_shell",
+    "roll_bands.no_model_calls_during_browse"
+  ],
+  "allowNotApplicable": []
+}
