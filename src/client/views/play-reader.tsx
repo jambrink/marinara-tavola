@@ -4340,7 +4340,6 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (currentDrawer.kind === "menu") {
       return (
         <MenuDrawerBody
-          campaignTitle={campaignTitle}
           onSelect={(destination) => {
             closeDrawer();
             if (destination === "campaigns") {

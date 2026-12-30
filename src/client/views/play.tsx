@@ -84,6 +84,7 @@ import {
   isEmptyRegenerateState,
   isForeignJob,
   isUnsupportedCampaignState,
+  MENU_DESTINATIONS,
   nextPollDelayMs,
   openingStorageKey,
   outcomeForHead,
@@ -104,6 +105,7 @@ import {
   serializeGmNotesFlag,
   serializeOpeningState,
   serializeRegenerateState,
+  subviewForMenuDestination,
   turnJobKindForAction,
   type ActStartDecision,
   type ActStorageState,
@@ -2594,31 +2596,47 @@ export function PlayView({
                   The story head could not be loaded. Open History to branch or load a save point.
                 </p>
                 <ul className="menu-list">
-                  <li>
-                    <button
-                      type="button"
-                      className="menu-row"
-                      data-testid="menu-history"
-                      onClick={() => setSubview({ kind: "history" })}
-                    >
-                      History
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      type="button"
-                      className="menu-row"
-                      data-testid="menu-settings"
-                      onClick={() => setSubview({ kind: "settings" })}
-                    >
-                      Campaign settings
-                    </button>
-                  </li>
-                  <li>
-                    <button type="button" className="menu-row" data-testid="menu-campaigns" onClick={onBack}>
-                      All campaigns
-                    </button>
-                  </li>
+                  {MENU_DESTINATIONS.map((entry) => {
+                    if (entry.id === "campaigns") {
+                      return (
+                        <li key={entry.id}>
+                          <button
+                            type="button"
+                            className="menu-row"
+                            data-testid={entry.testId}
+                            onClick={onBack}
+                          >
+                            {entry.label}
+                          </button>
+                        </li>
+                      );
+                    }
+                    // Records needs a loaded head turn, which the recovery
+                    // state does not have. The row stays visible but disabled
+                    // with its reason instead of being silently omitted.
+                    const recordsUnavailable = entry.id === "records";
+                    const target = subviewForMenuDestination(entry.id);
+                    return (
+                      <li key={entry.id}>
+                        <button
+                          type="button"
+                          className="menu-row"
+                          data-testid={entry.testId}
+                          disabled={recordsUnavailable}
+                          onClick={() => {
+                            if (target) setSubview(target);
+                          }}
+                        >
+                          {entry.label}
+                        </button>
+                        {recordsUnavailable ? (
+                          <p className="tavola-muted" data-testid="recovery-records-unavailable">
+                            Records needs a loaded story head. Recover the head in History first.
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
                 <div className="tavola-actions">
                   <button type="button" data-testid="play-open-setup" onClick={() => onOpenSetup(campaignId)}>
