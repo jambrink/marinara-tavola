@@ -4630,10 +4630,15 @@ test("History GM-notes section renders internal notices from gmTurn.notices with
 });
 
 test("quest Correct form status options use the shared player-facing label", () => {
-  const campaignSource = readFileSync(new URL("../src/client/views/campaign.tsx", import.meta.url), "utf8");
+  const formSource = readFileSync(
+    new URL("../src/client/views/correction-form.tsx", import.meta.url),
+    "utf8",
+  );
   // The questStatus option branch must use playerQuestStatusLabel for the
   // option label, not capitalize. The option value stays the raw stored status.
-  const questStatusBranch = campaignSource.match(/optionSource === "questStatus"[\s\S]*?\)\);/u);
+  // The branch lives in the shared correction-form module used by both the
+  // Records forms and the correction drawer.
+  const questStatusBranch = formSource.match(/optionSource === "questStatus"[\s\S]*?\)\);/u);
   assert.ok(questStatusBranch, "questStatus option branch exists");
   assert.ok(
     questStatusBranch[0].includes("playerQuestStatusLabel"),

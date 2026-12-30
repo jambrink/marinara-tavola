@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   getPlans,
   startCorrection,
   toMappedError,
   type CampaignDetailResponse,
-  type PublicNpcView,
   type TurnPlansView,
   type TurnView,
 } from "../api.ts";
@@ -17,15 +16,11 @@ import {
   clientError,
   correctionDraftKey,
   correctionDraftsStorageKey,
-  correctionFactKindOptions,
-  correctionFields,
   correctionGating,
   correctionRecordKey,
   correctionRecordTestId,
   correctionSaveBlockReason,
   carryingSummary,
-  correctionStatusOptions,
-  correctionTimePartOptions,
   dueTimeLabel,
   formatPressureClock,
   sceneTimeLabel,
@@ -46,59 +41,39 @@ import {
   pressureDisplayName,
   recentCauseEntries,
   serializeCorrectionDrafts,
-  staleDraftRows,
   storyPlanCastLine,
   storyPlanThreadStartedLabel,
   turnMoveLine,
   withoutPlanFields,
   type CorrectionDraft,
-  type CorrectionFieldDescriptor,
   type CorrectionRecordKind,
   type MappedError,
   type PendingCorrectionSave,
 } from "../pure.ts";
 import type { CampaignTraits } from "../../core/traits.ts";
 import { ErrorBox, PitchHistorySection } from "./shared.tsx";
+import {
+  CorrectionFieldInputs,
+  CorrectionFormFooter,
+  CorrectionStaleNotice,
+  EMPTY_CORRECTION_FORM_STATE,
+  createCorrectionFieldOptions,
+  factCorrectionBaseValues,
+  npcCorrectionBaseValues,
+  questCorrectionBaseValues,
+  sceneCorrectionBaseValues,
+  type CorrectionFieldOptionsFn,
+  type CorrectionFormState,
+} from "./correction-form.tsx";
 
 export type CampaignTab = "people" | "quests" | "world" | "facts";
 
-interface FormState {
-  busy: boolean;
-  error: MappedError | null;
-  message: string | null;
-}
+type FormState = CorrectionFormState;
 
-const EMPTY_FORM_STATE: FormState = { busy: false, error: null, message: null };
+const EMPTY_FORM_STATE: FormState = EMPTY_CORRECTION_FORM_STATE;
 
 function display(value: string | undefined): string {
   return value && value.length > 0 ? value : "Not recorded.";
-}
-
-function capitalize(value: string): string {
-  if (value.length === 0) return value;
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-function npcBaseValues(
-  npc: PublicNpcView,
-  plan: { want?: string; nextAction?: string; knows?: string[] } | undefined,
-  showPlans: boolean,
-): Record<string, string> {
-  const values: Record<string, string> = {
-    name: npc.name,
-    knownToPlayer: npc.knownToPlayer ? "true" : "false",
-    role: npc.role ?? "",
-    summary: npc.summary ?? "",
-    appearance: npc.appearance ?? "",
-    speech: npc.speech ?? "",
-    status: npc.status,
-  };
-  if (showPlans) {
-    values.want = plan?.want ?? "";
-    values.nextAction = plan?.nextAction ?? "";
-    values.knows = (plan?.knows ?? []).join("\n");
-  }
-  return values;
 }
 
 interface CorrectionFormProps {
@@ -112,10 +87,7 @@ interface CorrectionFormProps {
   formState: FormState;
   stale: CorrectionDraft | null;
   locked: boolean;
-  fieldOptions: (
-    descriptor: CorrectionFieldDescriptor,
-    baseValues: Record<string, string>,
-  ) => Array<{ value: string; label: string }>;
+  fieldOptions: CorrectionFieldOptionsFn;
   onChange: (field: string, value: string) => void;
   onSave: () => void;
   onReopen: () => void;
@@ -139,40 +111,19 @@ function CorrectionForm({
   onOpenChange,
 }: CorrectionFormProps) {
   if (stale) {
-    const staleRows = staleDraftRows(kind, stale, showPlans);
     return (
-      <div
-        className="tavola-notice tavola-conflict"
-        data-testid={`correction-stale-${testId}`}
-        data-reason="head_conflict"
-      >
-        <p className="tavola-label">Correction draft is stale</p>
-        <p>The story moved. This draft was not applied. Re-open Correct to edit the current head.</p>
-        <dl className="tavola-dl">
-          {staleRows.map((row) => (
-            <div key={row.field}>
-              <dt>{row.label}</dt>
-              <dd>{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-        <div className="tavola-actions">
-          <button
-            type="button"
-            data-testid={`correction-reopen-${testId}`}
-            onClick={onReopen}
-            disabled={locked}
-          >
-            Re-open correction
-          </button>
-        </div>
-      </div>
+      <CorrectionStaleNotice
+        kind={kind}
+        testId={testId}
+        stale={stale}
+        showPlans={showPlans}
+        locked={locked}
+        onReopen={onReopen}
+      />
     );
   }
 
-  const fields = correctionFields(kind, { showPlans });
   const values = draft ? draft.values : baseValues;
-  const inputBase = `tavola-correct-${testId}-`;
   const fieldsDisabled = formState.busy || locked;
 
   return (
@@ -190,95 +141,17 @@ function CorrectionForm({
           onSave();
         }}
       >
-        {fields.map((descriptor) => {
-          const fieldId = `${inputBase}${descriptor.field}`;
-          const value = values[descriptor.field] ?? baseValues[descriptor.field] ?? "";
-          const testIdField = `correction-field-${testId}-${descriptor.field}`;
-          if (descriptor.control === "select") {
-            const options = fieldOptions(descriptor, baseValues);
-            return (
-              <div className="tavola-field" key={descriptor.field}>
-                <label htmlFor={fieldId}>{descriptor.label}</label>
-                <select
-                  id={fieldId}
-                  data-testid={testIdField}
-                  value={value}
-                  disabled={fieldsDisabled}
-                  onChange={(event: ChangeEvent<HTMLSelectElement>) =>
-                    onChange(descriptor.field, event.target.value)
-                  }
-                >
-                  {options.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            );
-          }
-          if (descriptor.control === "textarea") {
-            return (
-              <div className="tavola-field" key={descriptor.field}>
-                <label htmlFor={fieldId}>{descriptor.label}</label>
-                <textarea
-                  id={fieldId}
-                  data-testid={testIdField}
-                  value={value}
-                  rows={descriptor.rows ?? 3}
-                  maxLength={descriptor.maxLength}
-                  disabled={fieldsDisabled}
-                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
-                    onChange(descriptor.field, event.target.value)
-                  }
-                />
-              </div>
-            );
-          }
-          return (
-            <div className="tavola-field" key={descriptor.field}>
-              <label htmlFor={fieldId}>{descriptor.label}</label>
-              <input
-                id={fieldId}
-                type="text"
-                data-testid={testIdField}
-                value={value}
-                maxLength={descriptor.maxLength}
-                disabled={fieldsDisabled}
-                onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                  onChange(descriptor.field, event.target.value)
-                }
-              />
-            </div>
-          );
-        })}
-        {formState.error ? (
-          <ErrorBox
-            title="The correction was not saved"
-            error={formState.error}
-            testId={`correction-error-${testId}`}
-          />
-        ) : null}
-        {formState.message ? (
-          <p className="tavola-muted" data-testid={`correction-message-${testId}`}>
-            {formState.message}
-          </p>
-        ) : null}
-        {locked ? (
-          <p className="tavola-muted" data-testid={`correction-locked-${testId}`}>
-            Unavailable while the running job finishes.
-          </p>
-        ) : null}
-        <div className="tavola-actions">
-          <button
-            type="submit"
-            className="tavola-primary"
-            data-testid={`correction-save-${testId}`}
-            disabled={formState.busy || locked}
-          >
-            {formState.busy ? "Saving..." : "Save correction"}
-          </button>
-        </div>
+        <CorrectionFieldInputs
+          kind={kind}
+          testId={testId}
+          baseValues={baseValues}
+          values={values}
+          showPlans={showPlans}
+          fieldsDisabled={fieldsDisabled}
+          fieldOptions={fieldOptions}
+          onChange={onChange}
+        />
+        <CorrectionFormFooter testId={testId} formState={formState} locked={locked} />
       </form>
     </details>
   );
@@ -427,57 +300,7 @@ export function CampaignView({
     return id;
   };
 
-  const fieldOptions = (
-    descriptor: CorrectionFieldDescriptor,
-    baseValues: Record<string, string>,
-  ): Array<{ value: string; label: string }> => {
-    if (descriptor.optionSource === "questStatus") {
-      return correctionStatusOptions("quest", baseValues.status ?? "").map((value) => ({
-        value,
-        label: playerQuestStatusLabel(value),
-      }));
-    }
-    if (descriptor.optionSource === "pressureStatus") {
-      return correctionStatusOptions("pressure", baseValues.status ?? "").map((value) => ({
-        value,
-        label: capitalize(value),
-      }));
-    }
-    if (descriptor.optionSource === "factStatus") {
-      return correctionStatusOptions("fact", baseValues.status ?? "").map((value) => ({
-        value,
-        label: capitalize(value),
-      }));
-    }
-    if (descriptor.optionSource === "factKind") return correctionFactKindOptions();
-    if (descriptor.optionSource === "timePart") {
-      return descriptor.optional === true
-        ? [{ value: "", label: "None" }, ...correctionTimePartOptions()]
-        : correctionTimePartOptions();
-    }
-    if (descriptor.optionSource === "yesNo") {
-      return [
-        { value: "true", label: "Yes" },
-        { value: "false", label: "No" },
-      ];
-    }
-    if (descriptor.optionSource === "giver") {
-      return [
-        { value: "", label: "None" },
-        ...snapshot.npcs.map((npc) => ({ value: npc.id, label: npcDisplayLabel(npc) })),
-      ];
-    }
-    if (descriptor.optionSource === "pressureId") {
-      return [
-        { value: "", label: "None" },
-        ...(currentPlans?.pressures ?? []).map((pressure) => ({
-          value: pressure.id,
-          label: `${pressure.name} (${pressure.id})`,
-        })),
-      ];
-    }
-    return [];
-  };
+  const fieldOptions = createCorrectionFieldOptions(snapshot, currentPlans);
 
   const updateDraft = (
     kind: CorrectionRecordKind,
@@ -702,7 +525,7 @@ export function CampaignView({
             {snapshot.npcs.map((npc) => {
               const plan = currentPlans?.npcs.find((entry) => entry.id === npc.id);
               const present = snapshot.scene.presentIds.includes(npc.id);
-              const baseValues = npcBaseValues(npc, plan, showPlans);
+              const baseValues = npcCorrectionBaseValues(npc, plan, showPlans);
               return (
                 <li className="tavola-card" key={npc.id} data-testid="npc-record" data-record-id={npc.id}>
                   <h4>{npcDisplayLabel(npc)}</h4>
@@ -753,17 +576,7 @@ export function CampaignView({
             const renderQuest = (quest: TurnView["stateAfter"]["quests"][number]) => {
               const linkedPressureId =
                 currentPlans?.quests?.find((entry) => entry.id === quest.id)?.pressureId ?? "";
-              const baseValues: Record<string, string> = {
-                title: quest.title,
-                objective: quest.objective,
-                stakes: quest.stakes ?? "",
-                status: quest.status,
-                giver: quest.giverId ?? "",
-                involved: quest.involvedIds.join(", "),
-                pressureId: linkedPressureId,
-                dueDay: quest.due ? String(quest.due.day) : "",
-                duePart: quest.due ? quest.due.part : "",
-              };
+              const baseValues = questCorrectionBaseValues(quest, linkedPressureId);
               const involvedNames =
                 quest.involvedIds.length > 0 ? quest.involvedIds.map(npcLabel).join(", ") : "None";
               return (
@@ -865,12 +678,7 @@ export function CampaignView({
               </p>
               <p data-testid="traits-line">{playerTraitsLine(traits)}</p>
               {dueLine ? <p data-testid="due-line">{dueLine}</p> : null}
-              {renderCorrection("scene", "", {
-                location: snapshot.scene.location,
-                presentIds: snapshot.scene.presentIds.join(", "),
-                day: String(snapshot.scene.time.day),
-                part: snapshot.scene.time.part,
-              })}
+              {renderCorrection("scene", "", sceneCorrectionBaseValues(snapshot.scene))}
             </li>
             {!gmNotesOn && gating.worldHint ? (
               <li className="tavola-muted" data-testid="world-gm-notes-hint">
@@ -1155,13 +963,7 @@ export function CampaignView({
                             <span className="tavola-label">Due:</span> {dueTimeLabel(fact.due)}
                           </p>
                         ) : null}
-                        {renderCorrection("fact", fact.id, {
-                          text: fact.text,
-                          kind: fact.kind ?? "",
-                          status: fact.status,
-                          dueDay: fact.due ? String(fact.due.day) : "",
-                          duePart: fact.due ? fact.due.part : "",
-                        })}
+                        {renderCorrection("fact", fact.id, factCorrectionBaseValues(fact))}
                       </li>
                     ))}
                   </ul>
