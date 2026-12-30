@@ -78,8 +78,7 @@ export async function runBackupStep(ctx) {
   const provider = ctx.scriptedProvider;
 
   await openActiveCampaign(page, source.campaignTitle);
-  await element.locator('[data-testid="tab-settings"]').waitFor({ state: "visible", timeout: 20_000 });
-  await element.locator('[data-testid="tab-settings"]').click();
+  await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // Export through Settings. Keep the downloaded backup in the work directory.
@@ -487,7 +486,7 @@ export async function runBackupStep(ctx) {
   );
 
   // Select the saved scripted Connection in Settings.
-  await element.locator('[data-testid="tab-settings"]').click();
+  await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
     ((await element.locator('[data-testid="settings-connection-value"]').textContent()) ?? "").trim(),
@@ -564,7 +563,7 @@ export async function runBackupStep(ctx) {
   );
 
   // The imported campaign plays one Act with the saved Connection.
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   const callsBeforeFreshAct = provider.totalCalls();
   const actText = `Leave the quay before the tide. ${SCRIPTED_MARKERS.historyFresh}`;

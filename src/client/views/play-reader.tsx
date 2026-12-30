@@ -91,11 +91,15 @@ import {
   signTimerHome,
   stepTurnJump,
   unreadArrivalSignEligible,
+  PLAY_SUBVIEW_PLAY,
+  RECORDS_SECTIONS,
+  subviewForMenuDestination,
   type ArrivalBaseline,
   type ComposerDraftState,
   type FindItem,
   type FindSearchResult,
   type PhoneBarState,
+  type PlaySubview,
   type ReadLineMark,
   type ScrollIntentState,
   type SendFollowState,
@@ -192,7 +196,8 @@ import { HintCard } from "./hints.tsx";
 import { TurnNotesControl } from "./turn-notes.tsx";
 import { SpeakerLabelStatus, StoryProse, type StoryProseSpeakerLabels } from "./shared.tsx";
 import { WaitingDetails } from "./waiting-details.tsx";
-import type { CampaignTab } from "./campaign.tsx";
+import { MenuDrawerBody } from "./menu-drawer.tsx";
+import { CorrectionDrawerBody, type CorrectionDrawerTarget } from "./correction-drawer.tsx";
 import {
   HereNowDrawerBody,
   LookDrawerBody,
@@ -227,18 +232,6 @@ const VISIT_HEARTBEAT_MS = 5 * 60 * 1000;
 // Window after load and jumps during which look-turn changes apply instantly.
 const LOOK_INSTANT_WINDOW_MS = 500;
 
-export type PlaySectionTab = CampaignTab | "play" | "history" | "settings";
-
-export const PLAY_SECTION_TABS: ReadonlyArray<{ id: PlaySectionTab; label: string }> = [
-  { id: "play", label: "Play" },
-  { id: "people", label: "People" },
-  { id: "quests", label: "Quests" },
-  { id: "world", label: "World" },
-  { id: "facts", label: "Facts" },
-  { id: "history", label: "History" },
-  { id: "settings", label: "Settings" },
-];
-
 type DrawerEntry =
   | { kind: "here"; turnId: string }
   | { kind: "person"; turnId: string; personId: string }
@@ -248,7 +241,9 @@ type DrawerEntry =
   | { kind: "lines" }
   | { kind: "branch"; turnId: string }
   | { kind: "marked" }
-  | { kind: "notes"; turnId: string };
+  | { kind: "notes"; turnId: string }
+  | { kind: "menu" }
+  | { kind: "correction"; target: CorrectionDrawerTarget };
 
 export interface SpeakerStatusProps {
   note: string | null;
@@ -261,11 +256,17 @@ export interface SpeakerStatusProps {
 export interface PlayReaderViewProps {
   campaignId: string;
   detail: CampaignDetailResponse;
-  campaignTab: PlaySectionTab;
-  onCampaignTabChange: (tab: PlaySectionTab) => void;
+  subview: PlaySubview;
+  onSubviewChange: (subview: PlaySubview) => void;
   onBack: () => void;
   onAnnounce: (message: string) => void;
-  nonPlayContent: ReactNode;
+  historyContent: ReactNode;
+  recordsContent: ReactNode;
+  settingsContent: ReactNode;
+  gmNotesOn: boolean;
+  correctionLocked: boolean;
+  onCorrectionCommitted: (nextHeadTurnId: string) => Promise<void>;
+  onRefreshHead: () => Promise<CampaignDetailResponse | null>;
   historyEpoch: number;
   speakerProseLabels: StoryProseSpeakerLabels | null;
   speakerConnectionId: string | null;
@@ -380,11 +381,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const {
     campaignId,
     detail,
-    campaignTab,
-    onCampaignTabChange,
+    subview,
+    onSubviewChange,
     onBack,
     onAnnounce,
-    nonPlayContent,
+    historyContent,
+    recordsContent,
+    settingsContent,
+    gmNotesOn,
+    correctionLocked,
+    onCorrectionCommitted,
+    onRefreshHead,
     historyEpoch,
     speakerProseLabels,
     speakerConnectionId,
@@ -420,6 +427,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     onRefreshCampaignDetail,
     onRetryRecords,
   } = props;
+
+  // Compatibility shim: map the subview to the old tab id so existing effect
+  // deps and play-only guards keep working unchanged.
+  const campaignTab: string =
+    subview.kind === "play" ? "play" : subview.kind === "records" ? subview.section : subview.kind;
+  const isPlayTab = subview.kind === "play";
 
   const headTurnView: TurnView | null = detail.headTurn;
   const headTurnId = detail.progress?.headTurnId ?? null;
@@ -4176,14 +4189,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         <button
                           type="button"
                           data-testid="records-failed-history"
-                          onClick={() => onCampaignTabChange("history")}
+                          onClick={() => onSubviewChange({ kind: "history" })}
                         >
                           History
                         </button>
                         <button
                           type="button"
                           data-testid="records-failed-correct"
-                          onClick={() => onCampaignTabChange(recordsCorrectionTab)}
+                          onClick={() => onSubviewChange({ kind: "records", section: recordsCorrectionTab })}
                         >
                           Correct
                         </button>
@@ -4248,9 +4261,56 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     );
   };
 
+  // Opens the point-of-use correction drawer for a record shown in a drawer.
+  // Corrections always apply to the head turn; the button is only offered
+  // when the drawer's turn is the live current turn.
+  const openCorrectionForTarget = (target: CorrectionDrawerTarget, trigger: HTMLElement | null) => {
+    openDrawer({ kind: "correction", target }, trigger);
+  };
+
   // Drawer content resolution from current loaded reader data only.
   const renderDrawerContent = () => {
     if (!currentDrawer) return null;
+    if (currentDrawer.kind === "menu") {
+      return (
+        <MenuDrawerBody
+          campaignTitle={campaignTitle}
+          onSelect={(destination) => {
+            closeDrawer();
+            if (destination === "campaigns") {
+              onBack();
+              return;
+            }
+            const next = subviewForMenuDestination(destination);
+            if (next) onSubviewChange(next);
+          }}
+        />
+      );
+    }
+    if (currentDrawer.kind === "correction") {
+      const headSnapshot = headTurnView?.stateAfter;
+      if (!headSnapshot || !headTurnView) {
+        return (
+          <p className="drawer-meta" data-testid="correction-drawer-unavailable">
+            The campaign head is not loaded. Open Records from the Menu once the story loads.
+          </p>
+        );
+      }
+      return (
+        <CorrectionDrawerBody
+          campaignId={campaignId}
+          headTurnId={headTurnView.id}
+          headRequestId={headRequestId}
+          snapshot={headSnapshot}
+          target={currentDrawer.target}
+          gmNotesOn={gmNotesOn}
+          locked={correctionLocked}
+          onCorrectionCommitted={onCorrectionCommitted}
+          onRefreshHead={onRefreshHead}
+          onAnnounce={onAnnounce}
+        />
+      );
+    }
     if (currentDrawer.kind === "here") {
       const turn = resolveSafeHereDrawerTurn(currentDrawer.turnId);
       if (!turn) {
@@ -4286,6 +4346,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 { kind: "person", turnId: hereDrawerArtSource?.id ?? turn.id, personId, label },
                 trigger,
               )
+            }
+            onCorrectScene={
+              isNow
+                ? (trigger) => openCorrectionForTarget({ kind: "scene", id: "", label: "the scene" }, trigger)
+                : undefined
+            }
+            onCorrectQuest={
+              isNow
+                ? (questId, label, trigger) =>
+                    openCorrectionForTarget({ kind: "quest", id: questId, label }, trigger)
+                : undefined
+            }
+            onCorrectFact={
+              isNow
+                ? (factId, label, trigger) =>
+                    openCorrectionForTarget({ kind: "fact", id: factId, label }, trigger)
+                : undefined
+            }
+            onCorrectPerson={
+              isNow
+                ? (personId, label, trigger) =>
+                    openCorrectionForTarget({ kind: "npc", id: personId, label }, trigger)
+                : undefined
             }
           />
         </>
@@ -4326,6 +4409,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 },
                 trigger,
               )
+            }
+            onCorrectPerson={
+              isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id && person?.known
+                ? (personId, label, trigger) =>
+                    openCorrectionForTarget({ kind: "npc", id: personId, label }, trigger)
+                : undefined
             }
           />
         </>
@@ -4505,11 +4594,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (currentDrawer.kind === "marked") return "Marked moments";
     if (currentDrawer.kind === "look") return "Look";
     if (currentDrawer.kind === "notes") return "Turn notes";
+    if (currentDrawer.kind === "menu") return campaignTitle;
+    if (currentDrawer.kind === "correction") return `Correct ${currentDrawer.target.label}`;
     return "";
   };
 
   const canLoadEarlier = hasOlderUnloaded && !readerLoadingEarlier;
-  const isPlayTab = campaignTab === "play";
 
   const disabledCheckReason = connectionMissing
     ? "Choose a Narrator connection in Settings before resolving the check."
@@ -4674,33 +4764,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             >
               Look
             </button>
+            <button
+              type="button"
+              className="mast-btn"
+              aria-haspopup="dialog"
+              data-testid="menu-button"
+              onClick={(event) => openDrawer({ kind: "menu" }, event.currentTarget)}
+            >
+              Menu
+            </button>
           </div>
         </header>
-
-        <nav className="campaign-tabbar" aria-label="Campaign navigation">
-          <button type="button" className="camp-tab camp-back" data-testid="play-back" onClick={onBack}>
-            Back to Campaigns
-          </button>
-          <div
-            className="tavola-tabs campaign-tabs"
-            role="group"
-            aria-label="Campaign sections"
-            data-testid="campaign-tabs"
-          >
-            {PLAY_SECTION_TABS.map((entry) => (
-              <button
-                key={entry.id}
-                type="button"
-                className="camp-tab"
-                data-testid={`tab-${entry.id}`}
-                aria-pressed={campaignTab === entry.id}
-                onClick={() => onCampaignTabChange(entry.id)}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-        </nav>
 
         {isPlayTab ? (
           <div
@@ -4930,7 +5004,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                   type="button"
                                   className="btn secondary"
                                   data-testid="play-open-settings"
-                                  onClick={() => onCampaignTabChange("settings")}
+                                  onClick={() => onSubviewChange({ kind: "settings" })}
                                 >
                                   Open Settings
                                 </button>
@@ -5712,7 +5786,49 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           </div>
         ) : (
           <div className="play-subview" data-testid="play-subview">
-            {nonPlayContent}
+            <div className="subview-head">
+              <button
+                type="button"
+                className="btn secondary"
+                data-testid="subview-back"
+                onClick={() => onSubviewChange(PLAY_SUBVIEW_PLAY)}
+              >
+                Back to the story
+              </button>
+              <h2 className="subview-title" data-testid="subview-title">
+                {subview.kind === "history"
+                  ? "History"
+                  : subview.kind === "settings"
+                    ? "Campaign settings"
+                    : "Records"}
+              </h2>
+            </div>
+            {subview.kind === "records" ? (
+              <div
+                className="records-switch"
+                role="group"
+                aria-label="Records sections"
+                data-testid="records-switch"
+              >
+                {RECORDS_SECTIONS.map((section) => (
+                  <button
+                    key={section.id}
+                    type="button"
+                    className="records-switch-btn"
+                    data-testid={`records-${section.id}`}
+                    aria-pressed={subview.section === section.id}
+                    onClick={() => onSubviewChange({ kind: "records", section: section.id })}
+                  >
+                    {section.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {subview.kind === "history"
+              ? historyContent
+              : subview.kind === "settings"
+                ? settingsContent
+                : recordsContent}
           </div>
         )}
       </div>

@@ -225,8 +225,9 @@ async function inspectPlayScreen(page, label) {
       tryRadioCount: root?.querySelectorAll('[data-testid="composer-kind-try"]').length ?? 0,
       textarea: labelOf(find("composer-text")),
       send: textOf(find("composer-send")),
-      back: textOf(find("play-back")),
+      menu: textOf(find("menu-button")),
       tabs: [...(root?.querySelectorAll('[data-testid^="tab-"]') ?? [])].map((tab) => textOf(tab)),
+      tabbarCount: root?.querySelectorAll('[data-testid="campaign-tabbar"], .campaign-tabbar').length ?? 0,
     };
   });
   assert.equal(controls.radioSay, "Say", `${label}: Say radio has a label`);
@@ -234,10 +235,9 @@ async function inspectPlayScreen(page, label) {
   assert.equal(controls.tryRadioCount, 0, `${label}: Try radio is removed`);
   assert.equal(controls.textarea, "Action text", `${label}: composer textarea has a label`);
   assert.equal(controls.send, "Send", `${label}: Send control has a name`);
-  assert.equal(controls.back, "Back to Campaigns", `${label}: back control has a name`);
-  for (const tab of ["Play", "People", "Quests", "World", "Facts", "History", "Settings"]) {
-    assert.ok(controls.tabs.includes(tab), `${label}: ${tab} tab has a name`);
-  }
+  assert.equal(controls.menu, "Menu", `${label}: Menu button has a name`);
+  assert.equal(controls.tabs.length, 0, `${label}: old campaign tabs are absent`);
+  assert.equal(controls.tabbarCount, 0, `${label}: old campaign tab bar is absent`);
 
   const composer = element.locator('[data-testid="composer-text"]');
   const ideasDetails = element.locator('[data-testid="ideas"]');
@@ -3054,13 +3054,13 @@ export async function runResponsiveStep(ctx) {
     await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(zoomPage);
     const zoomShellElement = zoomPage.locator("marinara-capability-tavola").first();
-    if (
-      await zoomShellElement
-        .locator('[data-testid="play-back"]')
-        .isVisible()
-        .catch(() => false)
-    ) {
-      await zoomShellElement.locator('[data-testid="play-back"]').click();
+    // If the play view auto-opened after reload, leave through Menu > All campaigns.
+    const menuButton = zoomShellElement.locator('[data-testid="menu-button"]');
+    if (await menuButton.isVisible().catch(() => false)) {
+      await menuButton.click();
+      const allCampaigns = zoomShellElement.locator('[data-testid="menu-campaigns"]');
+      await allCampaigns.waitFor({ state: "visible", timeout: 15_000 });
+      await allCampaigns.click();
     }
     await browserProof.waitForList(zoomPage);
     await browserProof.closeMobileSidebar(zoomPage);

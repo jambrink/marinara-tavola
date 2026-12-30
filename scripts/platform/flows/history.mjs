@@ -205,7 +205,7 @@ export async function runHistoryStep(ctx) {
   const seed = await readRawCampaignSeed(ctx, campaignId);
 
   // Add one save point at the opening head through the History UI.
-  await element.locator('[data-testid="tab-history"]').click();
+  await browserProof.openCampaignTab(page, "history");
   await waitForHistoryReady(element);
   const savePointName = "Opening checkpoint";
   await element.locator('[data-testid="savepoint-add-name"]').fill(savePointName);
@@ -245,10 +245,10 @@ export async function runHistoryStep(ctx) {
     10_000,
     "History GM notes are on",
   );
-  await element.locator('[data-testid="tab-history"]').click();
+  await browserProof.openCampaignTab(page, "history");
   await waitForHistoryReady(element);
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // Target act: a decided check left pending for regeneration.
@@ -401,7 +401,7 @@ export async function runHistoryStep(ctx) {
   assertNoHiddenKeys(correctionView, HIDDEN_CHECK_KEYS, "correction turn view");
 
   // Regenerate the target through History. The sibling copies the stored check and makes no decision call.
-  await element.locator('[data-testid="tab-history"]').click();
+  await browserProof.openCampaignTab(page, "history");
   await waitForHistoryReady(element);
   const targetEntry = element.locator(`[data-testid="history-entry-${targetTurnId}"]`).first();
   await targetEntry.waitFor({ state: "visible", timeout: 20_000 });

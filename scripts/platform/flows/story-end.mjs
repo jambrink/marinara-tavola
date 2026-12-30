@@ -453,7 +453,7 @@ export async function runStoryEndStep(ctx) {
     }
   }
 
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   const turnPageAfterWorld = element.locator('[data-testid="turn-page-button"]');
   if ((await turnPageAfterWorld.count()) > 0) {
@@ -660,7 +660,7 @@ export async function runStoryEndStep(ctx) {
 
   // Restore GM notes off and return to Play.
   await setGmNotes(false);
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   const campaignCalls = provider.callsSince(callsBeforeOpening);

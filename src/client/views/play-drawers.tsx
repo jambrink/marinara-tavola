@@ -158,6 +158,10 @@ export function HereNowDrawerBody({
   portraits = {},
   onOpenPortrait,
   onPaintPerson,
+  onCorrectScene,
+  onCorrectQuest,
+  onCorrectFact,
+  onCorrectPerson,
 }: {
   turn: ReaderTurnView;
   isNow: boolean;
@@ -170,6 +174,10 @@ export function HereNowDrawerBody({
   portraits?: Record<string, ArtPortraitView>;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
+  onCorrectScene?: (trigger: HTMLElement) => void;
+  onCorrectQuest?: (questId: string, label: string, trigger: HTMLElement) => void;
+  onCorrectFact?: (factId: string, label: string, trigger: HTMLElement) => void;
+  onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
 }) {
   const people = turn.hereNow.people;
   const learned = learnedOnlyFacts(turn);
@@ -185,6 +193,16 @@ export function HereNowDrawerBody({
       <p className="drawer-meta">
         {timeLabel(turn.scene.time)} · {chapterCombinedTitle(ref.story, ref.chapter)}
       </p>
+      {onCorrectScene ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn"
+          data-testid="correct-scene"
+          onClick={(event) => onCorrectScene(event.currentTarget)}
+        >
+          Correct the scene
+        </button>
+      ) : null}
 
       {playerUrls.length > 0 ? (
         <div className="here-player-row" data-testid="here-player-portrait">
@@ -239,6 +257,7 @@ export function HereNowDrawerBody({
             onOpenPerson={onOpenPerson}
             onOpenPortrait={onOpenPortrait}
             onPaintPerson={onPaintPerson}
+            onCorrectPerson={onCorrectPerson}
           />
         ))
       )}
@@ -251,6 +270,16 @@ export function HereNowDrawerBody({
           </p>
           {quest.stakes ? <p className="drawer-meta">{quest.stakes}</p> : null}
           {quest.due ? <p className="drawer-meta">Due: {timeLabel(quest.due)}</p> : null}
+          {onCorrectQuest ? (
+            <button
+              type="button"
+              className="btn secondary small-btn drawer-inline-btn"
+              data-testid={`correct-quest-${quest.id}`}
+              onClick={(event) => onCorrectQuest(quest.id, quest.title, event.currentTarget)}
+            >
+              Correct this quest
+            </button>
+          ) : null}
         </div>
       ))}
 
@@ -264,16 +293,54 @@ export function HereNowDrawerBody({
       ) : null}
 
       <h3>Learned</h3>
-      <TextList items={learned.map((fact) => fact.text)} empty="Nothing new learned is noted here." />
+      {learned.length === 0 ? (
+        <p className="drawer-meta">Nothing new learned is noted here.</p>
+      ) : (
+        <ul className="plain-list">
+          {learned.map((fact) => (
+            <li key={fact.id} className="fact-row-with-action">
+              <span>{fact.text}</span>
+              {onCorrectFact ? (
+                <button
+                  type="button"
+                  className="btn secondary small-btn drawer-inline-btn"
+                  data-testid={`correct-fact-${fact.id}`}
+                  onClick={(event) => onCorrectFact(fact.id, fact.text, event.currentTarget)}
+                >
+                  Correct
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <h3>Promised and owed</h3>
-      <TextList
-        items={owed.map(
-          (fact) =>
-            `${fact.kind === "promise" ? "Promise: " : "Owed: "}${fact.text}${fact.due ? ` (due ${timeLabel(fact.due)})` : ""}`,
-        )}
-        empty="Nothing promised or owed is noted here."
-      />
+      {owed.length === 0 ? (
+        <p className="drawer-meta">Nothing promised or owed is noted here.</p>
+      ) : (
+        <ul className="plain-list">
+          {owed.map((fact) => (
+            <li key={fact.id} className="fact-row-with-action">
+              <span>
+                {fact.kind === "promise" ? "Promise: " : "Owed: "}
+                {fact.text}
+                {fact.due ? ` (due ${timeLabel(fact.due)})` : ""}
+              </span>
+              {onCorrectFact ? (
+                <button
+                  type="button"
+                  className="btn secondary small-btn drawer-inline-btn"
+                  data-testid={`correct-fact-${fact.id}`}
+                  onClick={(event) => onCorrectFact(fact.id, fact.text, event.currentTarget)}
+                >
+                  Correct
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
 
       <h3>Carrying</h3>
       <TextList items={turn.hereNow.carrying} empty="Nothing noted." />
@@ -308,6 +375,7 @@ function HereNowPersonBlock({
   onOpenPerson,
   onOpenPortrait,
   onPaintPerson,
+  onCorrectPerson,
 }: {
   turn: ReaderTurnView;
   person: PersonRow;
@@ -316,6 +384,7 @@ function HereNowPersonBlock({
   onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
+  onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   return (
@@ -380,6 +449,16 @@ function HereNowPersonBlock({
           Paint {person.label}
         </button>
       ) : null}
+      {person.known && onCorrectPerson ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn"
+          data-testid={`correct-person-${person.id}`}
+          onClick={(event) => onCorrectPerson(person.id, person.label, event.currentTarget)}
+        >
+          Correct this person
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -394,6 +473,7 @@ export function PersonDrawerBody({
   portraits = {},
   onOpenPortrait,
   onPaintPerson,
+  onCorrectPerson,
 }: {
   turn: ReaderTurnView;
   person: PersonRow | null;
@@ -404,6 +484,7 @@ export function PersonDrawerBody({
   portraits?: Record<string, ArtPortraitView>;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
+  onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
 }) {
   const label = person?.label ?? turn.introductions.find((p) => p.npcId === personId)?.label ?? "Person";
   const known = person?.known === true;
@@ -470,6 +551,16 @@ export function PersonDrawerBody({
           onClick={(event) => onPaintPerson(personId, label, event.currentTarget)}
         >
           Paint {label}
+        </button>
+      ) : null}
+      {known && onCorrectPerson ? (
+        <button
+          type="button"
+          className="btn secondary small-btn drawer-inline-btn"
+          data-testid={`correct-person-${personId}`}
+          onClick={(event) => onCorrectPerson(personId, label, event.currentTarget)}
+        >
+          Correct this person
         </button>
       ) : null}
       <h3>Notes from public facts</h3>

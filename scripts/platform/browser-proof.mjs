@@ -952,22 +952,63 @@ export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
   );
 }
 
-// Root testid each tab renders after its button click. The play tab's content
-// lives in the play-turn stack that also carries the tab bar, history and
-// settings render their own screen roots, and the record tabs render through
-// the shared campaign view with campaign-<tab> roots.
+// Root testid each subview renders after its Menu destination click. The play
+// view lives in the play-turn stack, history and settings render their own
+// screen roots, and the records sections render through the shared campaign
+// view with campaign-<section> roots.
 const TAB_ROOT_TEST_IDS = {
   play: "play-turn",
   history: "history-screen",
   settings: "settings-screen",
 };
 
+const RECORDS_SECTIONS = ["people", "quests", "world", "facts"];
+
+// Opens a campaign destination through the masthead Menu. Records sections go
+// through Menu > Records > the inner section switch. "play" returns to the
+// story through Back to the story when a subview is open.
 export async function openCampaignTab(page, tab) {
   const element = tavolaElement(page);
-  const button = element.locator(`[data-testid="tab-${tab}"]`);
-  await button.waitFor({ state: "visible", timeout: 15_000 });
-  await button.click();
   const rootTestId = TAB_ROOT_TEST_IDS[tab] ?? `campaign-${tab}`;
+
+  if (tab === "play") {
+    // Already on the story: nothing to do. In a subview: Back to the story.
+    const back = element.locator('[data-testid="subview-back"]');
+    if ((await back.count()) > 0 && (await back.isVisible().catch(() => false))) {
+      await back.click();
+    }
+    await element.locator(`[data-testid="${rootTestId}"]`).waitFor({ state: "visible", timeout: 15_000 });
+    return;
+  }
+
+  // If a subview is already open, go back to the story first so the masthead
+  // Menu button is reachable.
+  const back = element.locator('[data-testid="subview-back"]');
+  if ((await back.count()) > 0 && (await back.isVisible().catch(() => false))) {
+    await back.click();
+    await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });
+  }
+
+  // Open the Menu drawer.
+  const menuButton = element.locator('[data-testid="menu-button"]');
+  await menuButton.waitFor({ state: "visible", timeout: 15_000 });
+  await menuButton.click();
+  const menuPanel = element.locator('[data-testid="menu-panel"]');
+  await menuPanel.waitFor({ state: "visible", timeout: 15_000 });
+
+  if (RECORDS_SECTIONS.includes(tab)) {
+    await element.locator('[data-testid="menu-records"]').click();
+    // The Records subview opens with its inner section switch.
+    await element.locator('[data-testid="records-switch"]').waitFor({ state: "visible", timeout: 15_000 });
+    await element.locator(`[data-testid="records-${tab}"]`).click();
+  } else if (tab === "history") {
+    await element.locator('[data-testid="menu-history"]').click();
+  } else if (tab === "settings") {
+    await element.locator('[data-testid="menu-settings"]').click();
+  } else {
+    throw new Error(`Unknown campaign tab: ${tab}`);
+  }
+
   await element.locator(`[data-testid="${rootTestId}"]`).waitFor({ state: "visible", timeout: 15_000 });
 }
 

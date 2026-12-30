@@ -126,7 +126,7 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   await sourceRow.waitFor({ state: "visible", timeout: 20_000 });
   await sourceRow.locator('[data-testid="campaign-action"]').click();
   await browserProof.waitForPlay(page);
-  await element.locator('[data-testid="tab-settings"]').click();
+  await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
 
   const backupDir = path.join(ctx.workDir, "downloads");
@@ -442,20 +442,16 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   // Readable primary/selected labels: effective color contrast, not just visibility.
   const sendButton = element.locator('[data-testid="composer-send"]');
   const sendContrast = await effectiveContrast(element, sendButton, "forced-colors Send button");
-  const selectedTab = element.locator('button.camp-tab[aria-pressed="true"]').first();
-  const selectedTabContrast = await effectiveContrast(
-    element,
-    selectedTab,
-    "forced-colors selected Play tab",
-  );
+  const menuButton = element.locator('[data-testid="menu-button"]');
+  const menuButtonContrast = await effectiveContrast(element, menuButton, "forced-colors Menu button");
   // Element-specific rendered label captures for visual re-check.
   await ui.capture("cp10-forced-colors-send.png", '[data-testid="composer-send"]', {
     block: "center",
     mustBeVisible: ['[data-testid="composer-send"]'],
   });
-  await ui.capture("cp10-forced-colors-selected-tab.png", 'button.camp-tab[aria-pressed="true"]', {
+  await ui.capture("cp10-forced-colors-menu.png", '[data-testid="menu-button"]', {
     block: "center",
-    mustBeVisible: ['button.camp-tab[aria-pressed="true"]'],
+    mustBeVisible: ['[data-testid="menu-button"]'],
   });
   await ui.capture("cp10-forced-colors-play.png", '[data-testid="story"]', {
     block: "center",
@@ -524,7 +520,7 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
   // Backup: Settings backup section stays visible with enabled export buttons.
-  await element.locator('[data-testid="tab-settings"]').click();
+  await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   const backupSection = element.locator('[aria-labelledby="tavola-settings-backup-heading"]');
   await backupSection.waitFor({ state: "visible", timeout: 10_000 });
@@ -565,7 +561,7 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     storyWithinViewport: true,
     composerFocusVisible,
     sendContrast,
-    selectedTabContrast,
+    menuButtonContrast,
     drawerVisible: true,
     drawerWithinViewport: true,
     drawerFocusVisible,

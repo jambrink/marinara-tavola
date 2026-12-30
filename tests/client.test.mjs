@@ -219,11 +219,20 @@ import {
   RECORDS_MODEL_HELP,
   RECORDS_MODEL_LABEL,
   RECORDS_SAME_AS_NARRATOR_LABEL,
+  MENU_DESTINATIONS,
+  PLAY_SUBVIEW_PLAY,
+  RECORDS_SECTIONS,
   recordsCorrectionTarget,
   recordsFailureNotice,
   recordsRecoveryRegenerateEligible,
   recordsModelDisplayLabel,
   recordsStatusLabel,
+  samePlaySubview,
+  subviewForMenuDestination,
+  personCorrectionTarget,
+  sceneCorrectionTarget,
+  questCorrectionTarget,
+  factCorrectionTarget,
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
@@ -1847,6 +1856,50 @@ test("records failure notices identify the record and point Correct at a populat
   assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [{}] }), "facts");
   assert.equal(recordsCorrectionTarget({ npcs: [], quests: [], facts: [] }), "people");
   assert.equal(recordsCorrectionTarget(null), "people");
+});
+
+test("Menu destinations route to the correct subviews", () => {
+  // Menu rows in display order: History, Records, Campaign settings, All campaigns.
+  assert.deepEqual(
+    MENU_DESTINATIONS.map((entry) => entry.id),
+    ["history", "records", "settings", "campaigns"],
+  );
+  assert.deepEqual(
+    MENU_DESTINATIONS.map((entry) => entry.testId),
+    ["menu-history", "menu-records", "menu-settings", "menu-campaigns"],
+  );
+  // No Play row and no Tavola settings row yet.
+  assert.ok(!MENU_DESTINATIONS.some((entry) => entry.id === "play"));
+  assert.ok(!MENU_DESTINATIONS.some((entry) => entry.label.includes("Tavola")));
+
+  // History, Records and Campaign settings open subviews; All campaigns leaves.
+  assert.deepEqual(subviewForMenuDestination("history"), { kind: "history" });
+  assert.deepEqual(subviewForMenuDestination("records"), { kind: "records", section: "people" });
+  assert.deepEqual(subviewForMenuDestination("settings"), { kind: "settings" });
+  assert.equal(subviewForMenuDestination("campaigns"), null);
+});
+
+test("Records sections and subview comparison", () => {
+  assert.deepEqual(
+    RECORDS_SECTIONS.map((section) => section.id),
+    ["people", "quests", "world", "facts"],
+  );
+  assert.deepEqual(PLAY_SUBVIEW_PLAY, { kind: "play" });
+
+  // Same subview comparison: records sections compare by section.
+  assert.ok(samePlaySubview({ kind: "play" }, { kind: "play" }));
+  assert.ok(samePlaySubview({ kind: "history" }, { kind: "history" }));
+  assert.ok(samePlaySubview({ kind: "records", section: "people" }, { kind: "records", section: "people" }));
+  assert.ok(!samePlaySubview({ kind: "records", section: "people" }, { kind: "records", section: "quests" }));
+  assert.ok(!samePlaySubview({ kind: "play" }, { kind: "history" }));
+  assert.ok(!samePlaySubview({ kind: "records", section: "people" }, { kind: "settings" }));
+});
+
+test("Point-of-use correction targets name the record kind and id", () => {
+  assert.deepEqual(personCorrectionTarget("npc:1"), { kind: "npc", id: "npc:1" });
+  assert.deepEqual(sceneCorrectionTarget(), { kind: "scene", id: "" });
+  assert.deepEqual(questCorrectionTarget("quest:2"), { kind: "quest", id: "quest:2" });
+  assert.deepEqual(factCorrectionTarget("fact:3"), { kind: "fact", id: "fact:3" });
 });
 
 test("Play plan output exhaustion line shows only for an active durable flag", () => {

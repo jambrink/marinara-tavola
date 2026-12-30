@@ -91,6 +91,7 @@ import {
   parseStoredActState,
   parseStoredOpeningState,
   parseStoredRegenerateState,
+  PLAY_SUBVIEW_PLAY,
   recordsCorrectionTarget,
   regenerateErrorOffersCheckAgain,
   regenerateRequestLocked,
@@ -110,6 +111,7 @@ import {
   type MappedError,
   type OpeningStartDecision,
   type PendingSettings,
+  type PlaySubview,
   type RegenerateStorageState,
   type ResolvingAction,
   type TurnJobKind,
@@ -122,22 +124,10 @@ import { ErrorBox, useConnectionModel } from "./shared.tsx";
 import type { StoryProseSpeakerLabels } from "./shared.tsx";
 import { useSpeakerLabels } from "./use-speaker-labels.ts";
 import { WaitingDetails } from "./waiting-details.tsx";
-import { PlayReaderView, type PlaySectionTab } from "./play-reader.tsx";
+import { PlayReaderView } from "./play-reader.tsx";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
 
 type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
-
-type PlayTab = PlaySectionTab;
-
-const TABS: ReadonlyArray<{ id: PlayTab; label: string }> = [
-  { id: "play", label: "Play" },
-  { id: "people", label: "People" },
-  { id: "quests", label: "Quests" },
-  { id: "world", label: "World" },
-  { id: "facts", label: "Facts" },
-  { id: "history", label: "History" },
-  { id: "settings", label: "Settings" },
-];
 
 interface PlayOutcome {
   reason: string;
@@ -310,7 +300,7 @@ export function PlayView({
   const [retrying, setRetrying] = useState(false);
   const [sending, setSending] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
-  const [campaignTab, setCampaignTab] = useState<PlayTab>("play");
+  const [subview, setSubview] = useState<PlaySubview>(PLAY_SUBVIEW_PLAY);
   const [gmNotesOn, setGmNotesOn] = useState<boolean>(() =>
     parseGmNotesFlag(readSessionValue(gmNotesStorageKey(campaignId))),
   );
@@ -2062,7 +2052,7 @@ export function PlayView({
     campaignId,
     turn,
     speakerConnectionId: detail?.campaign?.speakerConnectionId ?? null,
-    active: campaignTab === "play",
+    active: subview.kind === "play",
     onAnnounce,
   });
   const speakerProseLabels: StoryProseSpeakerLabels | null =
@@ -2271,7 +2261,7 @@ export function PlayView({
       onHeadMoved={applyHeadMoved}
       onRefreshHead={refreshDetail}
       onCampaignUpdated={applyCampaignWrite}
-      onOpenCorrection={() => setCampaignTab(recordsCorrectionTab)}
+      onOpenCorrection={() => setSubview({ kind: "records", section: recordsCorrectionTab })}
       onAnnounce={onAnnounce}
     />
   ) : null;
@@ -2510,36 +2500,39 @@ export function PlayView({
             <PlayReaderView
               campaignId={campaignId}
               detail={detail}
-              campaignTab={campaignTab}
-              onCampaignTabChange={setCampaignTab}
+              subview={subview}
+              onSubviewChange={setSubview}
               onBack={onBack}
               onAnnounce={onAnnounce}
-              nonPlayContent={
-                campaignTab === "history" ? (
-                  historyView
-                ) : campaignTab === "settings" ? (
-                  settingsView
-                ) : campaignTab === "play" ? null : (
-                  <CampaignView
-                    campaignId={campaignId}
-                    tab={campaignTab}
-                    headTurn={turn}
-                    headRequestId={headRequestId}
-                    gmNotesOn={gmNotesOn}
-                    onGmNotesChange={setGmNotesOn}
-                    openingPlan={detail.campaign?.openingPlan ?? null}
-                    playerName={detail.campaign?.playerName ?? null}
-                    traits={detail.campaign?.traits ?? null}
-                    locked={correctionFormsLocked({
-                      turnJobActive,
-                      regeneratePending: regenerateWaiting,
-                    })}
-                    onRefreshHead={refreshDetail}
-                    onCorrectionCommitted={handleCorrectionCommitted}
-                    onAnnounce={onAnnounce}
-                  />
-                )
+              historyContent={historyView}
+              recordsContent={
+                <CampaignView
+                  campaignId={campaignId}
+                  tab={subview.kind === "records" ? subview.section : "people"}
+                  headTurn={turn}
+                  headRequestId={headRequestId}
+                  gmNotesOn={gmNotesOn}
+                  onGmNotesChange={setGmNotesOn}
+                  openingPlan={detail.campaign?.openingPlan ?? null}
+                  playerName={detail.campaign?.playerName ?? null}
+                  traits={detail.campaign?.traits ?? null}
+                  locked={correctionFormsLocked({
+                    turnJobActive,
+                    regeneratePending: regenerateWaiting,
+                  })}
+                  onRefreshHead={refreshDetail}
+                  onCorrectionCommitted={handleCorrectionCommitted}
+                  onAnnounce={onAnnounce}
+                />
               }
+              settingsContent={settingsView}
+              gmNotesOn={gmNotesOn}
+              correctionLocked={correctionFormsLocked({
+                turnJobActive,
+                regeneratePending: regenerateWaiting,
+              })}
+              onCorrectionCommitted={handleCorrectionCommitted}
+              onRefreshHead={refreshDetail}
               historyEpoch={historyEpoch}
               speakerProseLabels={speakerProseLabels}
               speakerConnectionId={detail.campaign?.speakerConnectionId ?? null}
@@ -2587,27 +2580,46 @@ export function PlayView({
             />
           ) : (turnLost || headMissingActive) && (detail.progress?.nodeCount ?? 0) > 0 ? (
             <div className="tavola-stack" data-testid="play-turn">
-              <div
-                className="tavola-tabs"
-                role="group"
-                aria-label="Campaign sections"
-                data-testid="campaign-tabs"
-              >
-                {TABS.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    data-testid={`tab-${entry.id}`}
-                    aria-pressed={campaignTab === entry.id}
-                    onClick={() => setCampaignTab(entry.id)}
-                  >
-                    {entry.label}
+              <nav className="recovery-menu" aria-label="Campaign sections" data-testid="recovery-menu">
+                <p className="tavola-muted" data-testid="play-head-unavailable">
+                  The story head could not be loaded. Open History to branch or load a save point.
+                </p>
+                <ul className="menu-list">
+                  <li>
+                    <button
+                      type="button"
+                      className="menu-row"
+                      data-testid="menu-history"
+                      onClick={() => setSubview({ kind: "history" })}
+                    >
+                      History
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      className="menu-row"
+                      data-testid="menu-settings"
+                      onClick={() => setSubview({ kind: "settings" })}
+                    >
+                      Campaign settings
+                    </button>
+                  </li>
+                  <li>
+                    <button type="button" className="menu-row" data-testid="menu-campaigns" onClick={onBack}>
+                      All campaigns
+                    </button>
+                  </li>
+                </ul>
+                <div className="tavola-actions">
+                  <button type="button" data-testid="play-open-setup" onClick={() => onOpenSetup(campaignId)}>
+                    Open setup
                   </button>
-                ))}
-              </div>
-              {campaignTab === "settings" ? (
+                </div>
+              </nav>
+              {subview.kind === "settings" ? (
                 settingsView
-              ) : campaignTab === "history" ? (
+              ) : subview.kind === "history" ? (
                 historyView
               ) : (
                 <>
@@ -2617,18 +2629,6 @@ export function PlayView({
                       <p>The stored opening turn could not be loaded. It is marked as lost.</p>
                     </div>
                   ) : null}
-                  <div className="tavola-actions">
-                    <button
-                      type="button"
-                      data-testid="play-open-setup"
-                      onClick={() => onOpenSetup(campaignId)}
-                    >
-                      Open setup
-                    </button>
-                  </div>
-                  <p className="tavola-muted" data-testid="play-head-unavailable">
-                    Play and record tabs need a loaded head turn. Open History to branch or load a save point.
-                  </p>
                 </>
               )}
             </div>

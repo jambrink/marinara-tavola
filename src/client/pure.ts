@@ -1957,6 +1957,84 @@ export function recordsCorrectionTarget(
   return "people";
 }
 
+// Records sections shown in the Records subview switch.
+export type RecordsSection = "people" | "quests" | "world" | "facts";
+
+export const RECORDS_SECTIONS: ReadonlyArray<{ id: RecordsSection; label: string }> = [
+  { id: "people", label: "People" },
+  { id: "quests", label: "Quests" },
+  { id: "world", label: "World" },
+  { id: "facts", label: "Facts" },
+];
+
+// The play subview: the story itself, or one full-height panel reached from
+// the masthead Menu. Records carries its inner section.
+export type PlaySubview =
+  | { kind: "play" }
+  | { kind: "history" }
+  | { kind: "records"; section: RecordsSection }
+  | { kind: "settings" };
+
+export const PLAY_SUBVIEW_PLAY: PlaySubview = { kind: "play" };
+
+// Menu drawer destinations, in display order. Tavola settings is added by a
+// later checkpoint and deliberately absent here.
+export type MenuDestination = "history" | "records" | "settings" | "campaigns";
+
+export const MENU_DESTINATIONS: ReadonlyArray<{ id: MenuDestination; label: string; testId: string }> = [
+  { id: "history", label: "History", testId: "menu-history" },
+  { id: "records", label: "Records", testId: "menu-records" },
+  { id: "settings", label: "Campaign settings", testId: "menu-settings" },
+  { id: "campaigns", label: "All campaigns", testId: "menu-campaigns" },
+];
+
+// Maps a Menu destination to the subview it opens. "campaigns" leaves the
+// campaign entirely (the caller runs onBack) and has no subview.
+export function subviewForMenuDestination(destination: MenuDestination): PlaySubview | null {
+  if (destination === "history") return { kind: "history" };
+  if (destination === "records") return { kind: "records", section: "people" };
+  if (destination === "settings") return { kind: "settings" };
+  return null;
+}
+
+// True when two subviews name the same panel. Records sections compare by
+// section so switching sections inside Records does not count as a subview
+// change for focus-restoration purposes.
+export function samePlaySubview(a: PlaySubview, b: PlaySubview): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "records" && b.kind === "records") return a.section === b.section;
+  return true;
+}
+
+// The Records section a records-failure Correct action opens. World has no
+// correction form of its own; the target section always carries records.
+export function recordsSectionForCorrection(target: RecordsCorrectionTab): RecordsSection {
+  return target;
+}
+
+// Point-of-use correction target: which record kind and id a Correct button
+// opens, derived from where the player clicked.
+export interface PointOfUseCorrectionTarget {
+  kind: "npc" | "quest" | "fact" | "scene";
+  id: string;
+}
+
+export function personCorrectionTarget(personId: string): PointOfUseCorrectionTarget {
+  return { kind: "npc", id: personId };
+}
+
+export function sceneCorrectionTarget(): PointOfUseCorrectionTarget {
+  return { kind: "scene", id: "" };
+}
+
+export function questCorrectionTarget(questId: string): PointOfUseCorrectionTarget {
+  return { kind: "quest", id: questId };
+}
+
+export function factCorrectionTarget(factId: string): PointOfUseCorrectionTarget {
+  return { kind: "fact", id: factId };
+}
+
 export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): string {
   const name = typeof npc.name === "string" ? npc.name : "";
   return npc.knownToPlayer === true ? name : `${name} (name not known)`;

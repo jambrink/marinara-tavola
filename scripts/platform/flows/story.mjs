@@ -604,7 +604,7 @@ export async function runStoryStep(ctx) {
   assert.equal(leadsText.includes("Light the Lantern Tower"), false, "active quest stays out of Leads");
   assert.ok(questsText.includes("Light the Lantern Tower"), "active quest appears under Quests");
   assert.equal(questsText.includes("Inspect the Lock Chain"), false, "offered quest stays out of Quests");
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // Play notes default Off in this public release (0.4.0). Enable them through
@@ -1211,7 +1211,7 @@ export async function runStoryStep(ctx) {
 
   // Settings Records picker, separate save, clear, and default state.
   const revisionBeforeRecords = (await readCampaignDetail(ctx, campaignId)).revision;
-  await element.locator('[data-testid="tab-settings"]').click();
+  await browserProof.openCampaignTab(page, "settings");
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
     ((await element.locator('[data-testid="settings-records-help"]').textContent()) ?? "").trim(),
@@ -1325,7 +1325,7 @@ export async function runStoryStep(ctx) {
   );
 
   // A Records failure commits the prose, shows the notice, and offers working links.
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
   const callsBeforeRecordsFail = provider.totalCalls();
   const failText = `Check the tide gauge before the next climb. ${SCRIPTED_MARKERS.recordsFail}`;
@@ -1516,7 +1516,7 @@ export async function runStoryStep(ctx) {
   await page.keyboard.press("Enter");
   await element.locator('[data-testid="campaign-people"]').waitFor({ state: "visible", timeout: 10_000 });
   assert.equal(provider.totalCalls(), callsBeforeCorrectLink, "Records failure Correct link made no call");
-  await element.locator('[data-testid="tab-play"]').click();
+  await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   // First check flow: decided check, labeled panel, no pre-roll leak, then Roll with the keyboard.
@@ -1691,9 +1691,15 @@ export async function runStoryStep(ctx) {
   assert.equal(shellStructure.turnThenLinkTabIndex, 0, "turn time link is the keyboard target");
   assert.equal(shellStructure.mastheadText.includes("History"), false, "masthead has no History entry");
   assert.equal(
-    await element.locator('[data-testid="tab-history"]').count(),
+    await element.locator('[data-testid="menu-button"]').count(),
     1,
-    "separate History tab retained",
+    "masthead Menu button present",
+  );
+  assert.equal(await element.locator('[data-testid^="tab-"]').count(), 0, "old campaign tabs are absent");
+  assert.equal(
+    await element.locator('[data-testid="campaign-tabbar"]').count(),
+    0,
+    "old campaign tab bar is absent",
   );
   assert.equal(
     await element.getByRole("button", { name: /reset|return to the check|revisit the check/iu }).count(),

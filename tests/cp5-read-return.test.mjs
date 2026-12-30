@@ -1087,7 +1087,12 @@ test("Play surfaces: Story so far owns Find and recaps, no Play History button, 
   const stylesSource = readFileSync(new URL("../src/client/play-styles.ts", import.meta.url), "utf8");
 
   assert.ok(readerSource.includes('kind: "story-so-far"'));
-  assert.ok(!readerSource.includes('kind: "history"'), "no History recap drawer kind in Play shell");
+  // No History drawer kind in the DrawerEntry union; History is a full-height
+  // subview reached from the Menu, not a drawer. The DrawerEntry type is the
+  // source of truth for drawer kinds.
+  const drawerEntryMatch = readerSource.match(/type DrawerEntry =[\s\S]*?(?=;\n)/u);
+  assert.ok(drawerEntryMatch, "DrawerEntry type found");
+  assert.ok(!drawerEntryMatch[0].includes('"history"'), "no History drawer kind in DrawerEntry union");
   assert.ok(readerSource.includes('data-testid="story-so-far-button"'));
   assert.ok(soFarSource.includes('data-testid="story-so-far-panel"'));
   assert.ok(soFarSource.includes("Read this turn to see its recap."));

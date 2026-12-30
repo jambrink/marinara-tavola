@@ -169,27 +169,42 @@ export const PLAY_STYLES = `
   .play-ui button.mast-btn.dock-collapse { min-height: 28px; padding: 0 8px; }
   .play-ui .mast-status { font-size: 0.6765rem; color: var(--muted); }
 
-  /* Campaign section tabs (History tab, records, Settings stay separate) */
-  .play-ui .campaign-tabbar {
-    flex: 0 0 auto;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
-    padding: 5px 18px;
-    background: color-mix(in srgb, var(--bg) 88%, transparent);
-    border-bottom: 1px solid var(--line);
-    position: relative; z-index: 5;
+  /* Menu drawer rows and subview panel (replaces the old campaign tab bar) */
+  .play-ui .menu-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .play-ui .menu-row {
+    display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 4px;
+    padding: 10px 12px; min-height: 2.75rem; color: var(--ink); font: 600 0.8rem/1.3 var(--sans);
   }
-  .play-ui .campaign-tabs { display: flex; flex-wrap: wrap; gap: 2px; }
-  .play-ui button.camp-tab {
-    min-height: 30px; min-width: 0; padding: 3px 9px; border-radius: 4px;
+  .play-ui .menu-row:hover { background: var(--raised); }
+  .play-ui .recovery-menu { padding: 8px 0; }
+  .play-ui .recovery-menu .menu-list { max-width: 320px; }
+
+  /* Subview panel header with Back to the story */
+  .play-ui .subview-head {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    margin: 0 0 14px; padding: 0 0 12px; border-bottom: 1px solid var(--line-strong);
+  }
+  .play-ui .subview-title { margin: 0; font: 400 1.2941rem/1.2 var(--serif); color: var(--ink); }
+
+  /* Records inner section switch */
+  .play-ui .records-switch { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 14px; }
+  .play-ui .records-switch-btn {
+    min-height: 32px; min-width: 0; padding: 4px 12px; border-radius: 4px;
     border: 1px solid transparent; background: none; color: var(--muted);
     font: 600 0.7059rem/1.2 var(--sans); white-space: normal;
   }
-  .play-ui button.camp-tab:hover { color: var(--ink); background: var(--raised); }
-  .play-ui button.camp-tab[aria-pressed="true"] {
+  .play-ui .records-switch-btn:hover { color: var(--ink); background: var(--raised); }
+  .play-ui .records-switch-btn[aria-pressed="true"] {
     color: var(--amber-bright); background: color-mix(in srgb, var(--amber) 10%, transparent);
     border-color: color-mix(in srgb, var(--amber) 40%, transparent); box-shadow: none;
   }
-  .play-ui button.camp-back { color: var(--ink); border-color: var(--line); }
+
+  /* Fact rows with a point-of-use Correct action */
+  .play-ui .fact-row-with-action { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+  .play-ui .fact-row-with-action > span { flex: 1 1 auto; min-width: 0; }
+
+  /* Correction drawer form */
+  .play-ui .correction-drawer-form .tavola-form { margin-top: 4px; }
 
   /* Play stage */
   .play-ui .play-stage-wrap {
@@ -949,8 +964,6 @@ export const PLAY_STYLES = `
     .play-ui .campaign-btn .mast-sub { max-width: 100%; font-size: 0.6176rem; color: var(--ink); }
     .play-ui .campaign-btn span.mast-campaign { display: none; }
     .play-ui .mast-status { display: none; }
-    .play-ui .campaign-tabbar { padding: 4px 10px; gap: 3px 6px; }
-    .play-ui button.camp-tab { min-height: 32px; padding: 3px 7px; font-size: 0.6765rem; }
     .play-ui .campaign-heading-static { justify-self: start; font-size: 0.8235rem; }
     .play-ui .scene-head { margin-top: 34px; padding-top: 16px; }
     .play-ui .scene-art-feature { margin: 12px 0 10px; }
@@ -1027,7 +1040,6 @@ export const PLAY_STYLES = `
   }
   @media (max-width: 430px) {
     .play-ui { --gutter: 14px; }
-    .play-ui button.camp-tab { padding: 3px 6px; font-size: 0.6471rem; }
     .play-ui .mast-actions .mast-btn { padding: 0 8px; }
     .play-ui .intent-option { padding: 2px 8px; }
     .play-ui .compose-right { gap: 6px; }
@@ -1054,8 +1066,6 @@ export const PLAY_STYLES = `
   /* Short phones: tighter check, Back off beside Roll so the choice fits */
   @media (max-width: 860px) and (max-height: 760px) {
     .play-ui .masthead { min-height: 46px; }
-    .play-ui .campaign-tabbar { padding: 3px 10px; gap: 2px 4px; }
-    .play-ui button.camp-tab { min-height: 28px; padding: 2px 6px; }
     .play-ui .check-inline { padding: 10px 14px 12px; border-top-width: 3px; }
     .play-ui .check-kicker { margin-bottom: 3px; font-size: 0.6176rem; }
     .play-ui .check-heading { margin-bottom: 6px; gap: 4px 12px; }
@@ -1183,7 +1193,7 @@ export const PLAY_STYLES = `
     .play-ui summary.ideas-summary, .play-ui textarea.action-input, .play-ui .composer-region {
       border-color: ButtonText;
     }
-    .play-ui .btn.primary, .play-ui button.camp-tab[aria-pressed="true"] {
+    .play-ui .btn.primary, .play-ui .records-switch-btn[aria-pressed="true"] {
       forced-color-adjust: none;
       background: var(--amber); color: var(--on-amber); border-color: var(--amber);
     }
