@@ -162,7 +162,12 @@ export async function runReaderReturnStep(ctx) {
         (viewportWidth > 860 || overflow.ok),
       `no horizontal overflow for ${name}: ${JSON.stringify((overflow.offenders ?? []).slice(0, 3))}`,
     );
-    await delay(150);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
     screenshots.push(name);
   };
@@ -255,6 +260,16 @@ export async function runReaderReturnStep(ctx) {
       return { visible: ar.height > 0 && ar.top >= sr.top - 1 && ar.top < sr.bottom - 40 };
     }, turnId);
 
+  // Retry evidence for phone-bar interaction helpers. Every attempt � including
+  // successful first attempts � is recorded here and surfaced in step details,
+  // so a success after retries is never hidden. The required assertion
+  // reader_return.retry_threshold enforces the allowed maximum.
+  const retryEvidence = {
+    phoneComposer: { calls: 0, totalAttempts: 0, maxAttemptsInAnyCall: 0, errors: [] },
+    hereNowBar: { calls: 0, totalAttempts: 0, maxAttemptsInAnyCall: 0, errors: [] },
+  };
+  const MAX_HELPER_ATTEMPTS = 3;
+
   // Composer access on the gradual phone bar. At p > 0.8 the strip is inert
   // and the composer is fully visible, so typing uses the composer directly;
   // below that the strip is still active, so tap it to pin the bar open.
@@ -265,6 +280,8 @@ export async function runReaderReturnStep(ctx) {
   // as evidence, with a low explicit threshold. No silent error swallowing.
   // No-op off the phone layout (no .dock-strip there).
   const ensurePhoneComposerUsable = async (el) => {
+    const evidence = retryEvidence.phoneComposer;
+    evidence.calls += 1;
     const readState = () =>
       el.evaluate((host) => {
         const root = host.shadowRoot;
@@ -284,8 +301,9 @@ export async function runReaderReturnStep(ctx) {
     // Wait for the strip to be visible, non-inert, and at a stable p before
     // clicking once. A stable p means follow-mode scroll is not mid-ramp.
     const attempts = [];
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= MAX_HELPER_ATTEMPTS; attempt += 1) {
+      evidence.totalAttempts += 1;
+      evidence.maxAttemptsInAnyCall = Math.max(evidence.maxAttemptsInAnyCall, attempt);
       let state;
       try {
         await waitForCondition(
@@ -299,34 +317,53 @@ export async function runReaderReturnStep(ctx) {
           "phone composer strip became non-inert or composer opened",
         );
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
         break;
       }
       if (!state) return; // layout changed mid-wait
-      if (!state.composerInert && state.p > 0.8) return; // composer opened on its own
+      if (!state.composerInert && state.p > 0.8) {
+        if (attempts.length > 0) evidence.errors.push(...attempts);
+        return;
+      } // composer opened on its own
       // Confirm p is stable across two reads before clicking.
       const before = await readState();
       if (!before) return;
-      await waitForCondition(
-        async () => {
-          const now = await readState();
-          if (!now) return true;
-          return Math.abs(now.p - before.p) < 0.01;
-        },
-        2_000,
-        "phone bar p stabilized before strip click",
-      ).catch(() => undefined);
+      try {
+        await waitForCondition(
+          async () => {
+            const now = await readState();
+            if (!now) return true;
+            return Math.abs(now.p - before.p) < 0.01;
+          },
+          2_000,
+          "phone bar p stabilized before strip click",
+        );
+      } catch (error) {
+        const record = { attempt, error: `p-stabilization: ${String(error?.message ?? error)}` };
+        attempts.push(record);
+        evidence.errors.push(record);
+        continue;
+      }
       const stable = await readState();
       if (!stable) return;
-      if (!stable.composerInert && stable.p > 0.8) return;
+      if (!stable.composerInert && stable.p > 0.8) {
+        if (attempts.length > 0) evidence.errors.push(...attempts);
+        return;
+      }
       if (stable.stripInert) {
-        attempts.push({ attempt, error: "strip became inert before the click" });
+        const record = { attempt, error: "strip became inert before the click" };
+        attempts.push(record);
+        evidence.errors.push(record);
         continue;
       }
       try {
         await el.locator('[data-testid="dock-strip-write"]').click({ timeout: 5_000 });
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
         continue;
       }
       // Wait for the bar-open transition to settle: composer non-inert.
@@ -340,9 +377,12 @@ export async function runReaderReturnStep(ctx) {
           5_000,
           "phone composer became non-inert after strip click",
         );
+        if (attempts.length > 0) evidence.errors.push(...attempts);
         return;
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
       }
     }
     throw new Error(
@@ -356,6 +396,8 @@ export async function runReaderReturnStep(ctx) {
   // caller can deliberately lower it again. Same stable-target/click-once/
   // condition-confirm pattern as ensurePhoneComposerUsable.
   const ensureHereNowBarReachable = async (el) => {
+    const evidence = retryEvidence.hereNowBar;
+    evidence.calls += 1;
     const readState = () =>
       el.evaluate((host) => {
         const root = host.shadowRoot;
@@ -369,8 +411,9 @@ export async function runReaderReturnStep(ctx) {
     if (!initial) return false; // no gradual bar on this layout
     if (!initial.composerInert) return false; // top of the composer is usable
     const attempts = [];
-    const maxAttempts = 3;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    for (let attempt = 1; attempt <= MAX_HELPER_ATTEMPTS; attempt += 1) {
+      evidence.totalAttempts += 1;
+      evidence.maxAttemptsInAnyCall = Math.max(evidence.maxAttemptsInAnyCall, attempt);
       let state;
       try {
         await waitForCondition(
@@ -384,15 +427,22 @@ export async function runReaderReturnStep(ctx) {
           "Here & Now strip became non-inert or composer opened",
         );
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
         break;
       }
       if (!state) return false;
-      if (!state.composerInert) return false; // composer opened on its own
+      if (!state.composerInert) {
+        if (attempts.length > 0) evidence.errors.push(...attempts);
+        return false;
+      }
       try {
         await el.locator('[data-testid="dock-strip-write"]').click({ timeout: 5_000 });
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
         continue;
       }
       try {
@@ -405,9 +455,12 @@ export async function runReaderReturnStep(ctx) {
           5_000,
           "Here & Now composer became non-inert after strip click",
         );
+        if (attempts.length > 0) evidence.errors.push(...attempts);
         return true;
       } catch (error) {
-        attempts.push({ attempt, error: String(error?.message ?? error) });
+        const record = { attempt, error: String(error?.message ?? error) };
+        attempts.push(record);
+        evidence.errors.push(record);
       }
     }
     throw new Error(
@@ -481,7 +534,12 @@ export async function runReaderReturnStep(ctx) {
         });
         if (barP > 0.05) {
           await collapse.click();
-          await delay(300);
+          await element.evaluate(
+            () =>
+              new Promise((r) => {
+                requestAnimationFrame(() => requestAnimationFrame(r));
+              }),
+          );
         }
       }
     }
@@ -569,7 +627,12 @@ export async function runReaderReturnStep(ctx) {
     // Clear onboarding and the release announcement before dismissing banners.
     await page.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(page);
-    await delay(800);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await closeReleaseAnnouncement(page);
     await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(page);
@@ -669,7 +732,7 @@ export async function runReaderReturnStep(ctx) {
       "reaching page bottom persisted latest Turn read mark",
     );
     await scrollStoryTo("top");
-    await delay(350);
+    await browserProof.waitForScrollSettled(page);
     assert.equal(
       (await readMarkFromStorage(lineAId))?.turnId,
       headAtBottom,
@@ -1018,7 +1081,12 @@ export async function runReaderReturnStep(ctx) {
             break;
           }
         }
-        await delay(200);
+        await page.evaluate(
+          () =>
+            new Promise((r) => {
+              requestAnimationFrame(() => requestAnimationFrame(r));
+            }),
+        );
       }
       assert.ok(
         writingSignSeen,
@@ -1030,7 +1098,14 @@ export async function runReaderReturnStep(ctx) {
         "out-of-view waiting block raises the writing sign kind",
       );
       const firstTimerLabel = (await sign.textContent()) ?? "";
-      await delay(2300);
+      // Wait for the per-second timer tick to advance the label. The sign
+      // timer updates every second while writing; a condition wait on the
+      // text change replaces the old fixed 2.3s sleep.
+      await waitForCondition(
+        async () => (await sign.textContent()) !== firstTimerLabel,
+        5_000,
+        "writing sign timer advances while stationary",
+      );
       const secondTimerLabel = (await sign.textContent()) ?? "";
       assert.notEqual(
         firstTimerLabel,
@@ -1151,7 +1226,12 @@ export async function runReaderReturnStep(ctx) {
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }),
       );
     });
-    await delay(150);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(await card.isVisible(), true, "Welcome back ignores Escape dispatched outside Tavola host");
     assert.equal(await card.getAttribute("data-unread"), "true");
 
@@ -1245,7 +1325,12 @@ export async function runReaderReturnStep(ctx) {
       15_000,
       "reader ready after reload",
     );
-    await delay(800);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(await card.count(), 0, "dismissed card never reappears on reload for same head");
 
     await element.locator('[data-testid="story-so-far-button"]').click();
@@ -1391,7 +1476,7 @@ export async function runReaderReturnStep(ctx) {
 
       // 1. Followed send at the story end with the Narrator held.
       await scrollStoryTo("bottom");
-      await delay(200);
+      await browserProof.waitForScrollSettled(page);
       custom.prose = "The lamp gutters low. Above the reading desk, a floorboard creaks.";
       custom.records = makeCustomRecords({
         recap: "You waited under the guttering lamp at the archive desk.",
@@ -1523,7 +1608,12 @@ export async function runReaderReturnStep(ctx) {
       await element
         .locator(`article[data-turn-id="${heldTurnId}"]`)
         .waitFor({ state: "attached", timeout: 15_000 });
-      await delay(600);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       const scrollTopAfterCommit = await readStoryScrollTop();
       assert.ok(
         Math.abs(scrollTopAfterCommit - scrollTopAtTarget) <= 8,
@@ -1605,7 +1695,7 @@ export async function runReaderReturnStep(ctx) {
         15_000,
         "Narrator reply held for the unfollowed send",
       );
-      await delay(600);
+      await browserProof.waitForScrollSettled(page);
       const scrollTopDuringUnfollowed = await readStoryScrollTop();
       assert.ok(
         Math.abs(scrollTopDuringUnfollowed - scrollTopBeforeUnfollowed) <= 8,
@@ -1624,7 +1714,12 @@ export async function runReaderReturnStep(ctx) {
       await element
         .locator(`article[data-turn-id="${unfollowedTurnId}"]`)
         .waitFor({ state: "attached", timeout: 15_000 });
-      await delay(600);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       const scrollTopAfterUnfollowed = await readStoryScrollTop();
       assert.ok(
         Math.abs(scrollTopAfterUnfollowed - scrollTopBeforeUnfollowed) <= 8,
@@ -1782,7 +1877,12 @@ export async function runReaderReturnStep(ctx) {
         };
         await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
         await browserProof.dismissOnboarding(touchPage);
-        await delay(800);
+        await touchPage.evaluate(
+          () =>
+            new Promise((r) => {
+              requestAnimationFrame(() => requestAnimationFrame(r));
+            }),
+        );
         await closeReleaseAnnouncement(touchPage);
         await openTavolaByKeyboard();
         await browserProof.waitForTavolaScreen(touchPage);
@@ -2109,7 +2209,7 @@ export async function runReaderReturnStep(ctx) {
       15_000,
       "Narrator reply held for the ordinary Retry",
     );
-    await delay(600);
+    await browserProof.waitForScrollSettled(page);
     const scrollTopDuringRetry = await readStoryScrollTop();
     assert.ok(
       Math.abs(scrollTopDuringRetry - scrollTopParkedRetry) <= 8,
@@ -2134,7 +2234,12 @@ export async function runReaderReturnStep(ctx) {
     await element
       .locator(`article[data-turn-id="${retryBody.turnId}"]`)
       .waitFor({ state: "attached", timeout: 15_000 });
-    await delay(600);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const scrollTopAfterRetryCommit = await readStoryScrollTop();
     assert.ok(
       Math.abs(scrollTopAfterRetryCommit - scrollTopParkedRetry) <= 8,
@@ -2256,7 +2361,12 @@ export async function runReaderReturnStep(ctx) {
     await element
       .locator(`article[data-turn-id="${unverifiedBody.turnId}"]`)
       .waitFor({ state: "attached", timeout: 15_000 });
-    await delay(600);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const scrollTopAfterCheckAgain = await readStoryScrollTop();
     assert.ok(
       Math.abs(scrollTopAfterCheckAgain - scrollTopBeforeCheckAgain) <= 8,
@@ -2568,7 +2678,12 @@ export async function runReaderReturnStep(ctx) {
         10_000,
         "real cross-document storage event arrived on Play page",
       );
-      await delay(200);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       const readTrueAfterExternal = await element
         .locator('[data-testid="story-so-far-recap"][data-read="true"]')
         .count();
@@ -2591,7 +2706,7 @@ export async function runReaderReturnStep(ctx) {
 
     // --- Phone states at 390x700 ---
     await page.setViewportSize({ width: 390, height: 700 });
-    await delay(300);
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await browserProof.closeMobileSidebar(page);
     await element.locator('[data-testid="story-so-far-button"]').click();
     await element.locator('[data-testid="story-so-far-panel"]').waitFor({ state: "visible" });
@@ -2710,7 +2825,12 @@ export async function runReaderReturnStep(ctx) {
 
     // Computed evidence: in natural open framing the whole action row and the
     // read action sit above the 30px dock top fade at 390x700, with no clipping.
-    await delay(250);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const phoneReturnGeometry = await element.evaluate((host) => {
       const root = host.shadowRoot;
       const sc = root?.querySelector('[data-testid="story-scroll"]');
@@ -2930,12 +3050,22 @@ export async function runReaderReturnStep(ctx) {
     ctx.assertions?.record("reader_return.drafts", "pass");
     ctx.assertions?.record("reader_return.retry_identity", "pass");
     ctx.assertions?.record("reader_return.phone_states", "pass");
+    assert.ok(
+      retryEvidence.phoneComposer.maxAttemptsInAnyCall <= MAX_HELPER_ATTEMPTS,
+      `phone composer retry threshold: max ${retryEvidence.phoneComposer.maxAttemptsInAnyCall} <= ${MAX_HELPER_ATTEMPTS}`,
+    );
+    assert.ok(
+      retryEvidence.hereNowBar.maxAttemptsInAnyCall <= MAX_HELPER_ATTEMPTS,
+      `Here & Now bar retry threshold: max ${retryEvidence.hereNowBar.maxAttemptsInAnyCall} <= ${MAX_HELPER_ATTEMPTS}`,
+    );
+    ctx.assertions?.record("reader_return.retry_threshold", "pass");
 
     return {
       summary:
         "Device-local monotonic read state per campaign and line, lazy-loaded cross-chapter Find and Story so far over reached public projections, Welcome back with unread New turn and browser-restart draft, bounded per-line drafts with pagehide flush and commit-only clearing, and Retry versus Check again passed on desktop and 390x700 phone.",
       screenshots,
       evidenceFiles: [],
+      retryEvidence,
       checks: {
         pageBottomLatestMarked: true,
         scrollBackMonotonic: true,

@@ -254,6 +254,82 @@ async function main() {
         lines.some((l) => l.startsWith("PASS phase outer/inner")) &&
         lines.some((l) => l.startsWith("PASS step outer")),
     );
+
+    // --- Scenario 4: real non-detaching overlay fails at dismissal ---
+    // A stub Engine app banner matches the APP_BANNER_HOST_SELECTOR but its
+    // Dismiss click never removes it. dismissAppBanners must throw at the
+    // dismissal point (waitForDetachedOrFail), not later at an intercepted
+    // click, and the error must carry the dismissal label and cause.
+    const { dismissAppBanners } = await import("../browser-proof.mjs");
+    const overlayContext = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    const overlayPage = await overlayContext.newPage();
+    // Serve a page with a stub banner that matches the Engine selector but
+    // never detaches when Dismiss is clicked.
+    await overlayPage.setContent(`<!DOCTYPE html>
+<html><body>
+<div class="fixed max-h-[50dvh] safe-area-inset" id="stub-banner">
+  <span>Stub banner</span>
+  <button id="stub-dismiss">Dismiss</button>
+</div>
+<script>
+  // The Dismiss click deliberately does NOT remove the banner.
+  document.getElementById("stub-dismiss").addEventListener("click", () => {
+    console.log("dismiss-clicked-but-stays");
+  });
+</script>
+</body></html>`);
+    let dismissalError = null;
+    try {
+      await dismissAppBanners(overlayPage);
+    } catch (error) {
+      dismissalError = error;
+    }
+    check(
+      "non-detaching overlay throws at dismissal",
+      dismissalError !== null,
+      dismissalError ? String(dismissalError.message).slice(0, 120) : "no error thrown",
+    );
+    check(
+      "dismissal error names the dismissal label",
+      dismissalError !== null && /banner dismissal|did not detach/i.test(String(dismissalError.message)),
+      dismissalError ? String(dismissalError.message).slice(0, 160) : "no error",
+    );
+    check(
+      "dismissal error preserves cause",
+      dismissalError !== null && dismissalError.cause != null,
+      dismissalError?.cause ? String(dismissalError.cause).slice(0, 80) : "no cause",
+    );
+    await overlayContext.close().catch(() => undefined);
+
+    // --- Scenario 5: nested wait-label restoration via withWait ---
+    // Verifies that withWait restores the previous label in finally, including
+    // when the inner function throws.
+    const { runWithCtx, withWait, getCurrentCtx } = await import("./ctx.mjs");
+    const labelProgress = createProgress({ log: () => undefined, sanitize: (s) => String(s) });
+    const labelCtx = { progress: labelProgress };
+    labelProgress.start("step labels");
+    labelProgress.setWait("outer operation");
+    await runWithCtx(labelCtx, async () => {
+      check("ctx bound inside runWithCtx", getCurrentCtx() === labelCtx);
+      await withWait("inner operation", async () => {
+        check("inner label active", labelProgress.currentWait() === "inner operation");
+      });
+      check("outer label restored after withWait", labelProgress.currentWait() === "outer operation");
+      // Also restores when the inner function throws.
+      try {
+        await withWait("throwing operation", async () => {
+          throw new Error("deliberate");
+        });
+      } catch {
+        // expected
+      }
+      check(
+        "outer label restored after throwing withWait",
+        labelProgress.currentWait() === "outer operation",
+      );
+    });
+    check("ctx unbound after runWithCtx", getCurrentCtx() === null);
+    labelProgress.pass("step labels", { durationMs: 1 });
   } finally {
     await browser.close().catch(() => undefined);
     await new Promise((resolve) => server.close(resolve));

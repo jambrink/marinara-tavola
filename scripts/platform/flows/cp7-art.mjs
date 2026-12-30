@@ -178,7 +178,12 @@ async function closeReleaseAnnouncement(page) {
 async function openFreshEngineTavola(page, baseUrl) {
   await page.goto(baseUrl + "/", { waitUntil: "domcontentloaded", timeout: 60_000 });
   await browserProof.dismissOnboarding(page);
-  await delay(700);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   await closeReleaseAnnouncement(page);
   await browserProof.ensureTavolaOpen(page);
   await browserProof.waitForTavolaScreen(page);
@@ -205,7 +210,6 @@ async function waitModalSettled(element, testId, timeoutMs = 10_000) {
   if ((await loc.count()) === 0) return false;
   const visible = await loc.isVisible().catch(() => false);
   if (!visible) return false;
-  await delay(400);
   await waitForCondition(
     async () =>
       element.evaluate((host, sel) => {
@@ -242,7 +246,7 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
         .catch(() => false))
     ) {
       await writeStrip.first().click();
-      await delay(150);
+      await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     }
   }
 
@@ -480,7 +484,12 @@ export async function runCp7ArtProof(ctx) {
       ownerOptionValue({ kind: "persona", id: persona.id }),
     );
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
-    await delay(250);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-setup-art-card-1440.png");
 
     await selectImageConnectionInPicker(
@@ -527,7 +536,12 @@ export async function runCp7ArtProof(ctx) {
       "Setup Start disabled when Art direction is over limit",
     );
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
-    await delay(200);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-setup-art-over-limit-1440.png");
     await element
       .locator('[data-testid="setup-art-direction"]')
@@ -666,7 +680,12 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="settings-art-card"]').evaluate((node) => {
       node.scrollIntoView({ block: "start", behavior: "instant" });
     });
-    await delay(250);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-settings-art-links-1440.png");
 
     await element.locator('[data-testid="settings-art-direction"]').fill("y".repeat(1001));
@@ -683,7 +702,12 @@ export async function runCp7ArtProof(ctx) {
       "Settings Save art settings disabled while Art direction over limit",
     );
     await element.locator('[data-testid="settings-art-direction-over"]').scrollIntoViewIfNeeded();
-    await delay(200);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-settings-art-over-limit-1440.png");
     await element.locator('[data-testid="settings-art-discard"]').click();
     await waitForCondition(
@@ -772,7 +796,12 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(deletedSelectedLabel, "Linked character (no longer in your library)");
     assert.equal(deletedSelectedLabel.includes("not on loaded page"), false);
     await bramRow().scrollIntoViewIfNeeded();
-    await delay(200);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-settings-art-deleted-owner-1440.png");
 
     // Restore Bram to unlinked and save cleanly.
@@ -1020,7 +1049,12 @@ export async function runCp7ArtProof(ctx) {
       (await element.locator('[data-testid="settings-art-card"]').textContent())?.includes("Solo Watcher"),
       false,
     );
-    await delay(250);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-settings-art-no-introduced-people-1440.png");
 
     // Back to main campaign Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
@@ -1298,8 +1332,12 @@ export async function runCp7ArtProof(ctx) {
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
     blockAvatar = false;
-    await delay(200);
-
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     // Focused-trigger failure phase: slow sprite abort keeps button present so it can be focused before load;
     // trigger is non-tabbable before load, and when focused trigger unmounts focus moves to person heading.
     blockAvatar = true;
@@ -1438,7 +1476,7 @@ export async function runCp7ArtProof(ctx) {
     await page.unroute("**/*");
     await cdpSession.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => undefined);
     await cdpSession.detach().catch(() => undefined);
-    await delay(200);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
     // Also check an unlinked original NPC (Bram) in margin/presence on desktop.
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
@@ -1999,7 +2037,12 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
       btn.scrollIntoView({ block: "center", behavior: "instant" });
     });
-    await delay(250);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await capture("cp7-speaker-faces-desktop-1440.png");
 
     // Speaker corrections keep working beside faces and update the face with zero model calls.
@@ -2042,7 +2085,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Phone 390x700: scene painting + speaker faces + Art Off + phone art-on Here & Now/presence/lightbox.
     await page.setViewportSize({ width: 390, height: 700 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await browserProof.closeMobileSidebar(page).catch(() => undefined);
     await banner.waitFor({ state: "visible", timeout: 10_000 });
     await banner.scrollIntoViewIfNeeded();
@@ -2067,7 +2110,7 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
       face.scrollIntoView({ block: "center", behavior: "instant" });
     });
-    await delay(300);
+    await browserProof.waitForScrollSettled(page);
     await waitForCondition(
       async () =>
         element.evaluate((host, turnId) => {
@@ -2100,8 +2143,7 @@ export async function runCp7ArtProof(ctx) {
       await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
         face.scrollIntoView({ block: "center", behavior: "instant" });
       });
-      await delay(250);
-      // Whole-root overflow check at 200% host text: the product CSS keeps
+      await browserProof.waitForScrollSettled(page); // Whole-root overflow check at 200% host text: the product CSS keeps
       // every control (including the phone composer .compose-right controls:
       // Ideas, Say/Do, Hide) inside the viewport at large host text, so the
       // independent whole-root measureTavolaOverflow assertion applies here
@@ -2166,7 +2208,12 @@ export async function runCp7ArtProof(ctx) {
       await page.evaluate((value) => {
         document.documentElement.style.fontSize = value;
       }, previousRootFont);
-      await delay(150);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
     }
 
     await openLook(page, element);
@@ -2275,7 +2322,7 @@ export async function runCp7ArtProof(ctx) {
 
     // Turn speaker labels Off again and prove unlabelled prose DOM is byte-for-byte the baseline.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(page, 1440, 900);
     const detailForSpeakerOff = await readCampaignDetail(ctx, campaignId);
     const speakerOffPatch = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
       method: "PATCH",
@@ -2546,7 +2593,12 @@ export async function runCp7ArtProof(ctx) {
       "all Tavola <img> images load on admin-secret-only device (media route and Engine media URLs)",
     );
     await waitModalSettled(adminElement, "play-drawer");
-    await delay(300);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await adminPage.screenshot({
       path: path.join(ctx.evidenceDir, "cp7-admin-secret-img-loads-1440.png"),
       fullPage: false,

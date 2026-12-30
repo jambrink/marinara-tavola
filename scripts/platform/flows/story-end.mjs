@@ -10,7 +10,6 @@ import {
   SCRIPTED_STORY_CLOSE_HOW,
   SCRIPTED_STORY_PLAN,
 } from "../scripted-provider.mjs";
-import { delay } from "../support.mjs";
 import {
   assertScriptedCallKinds,
   createUiHelpers,
@@ -368,7 +367,9 @@ export async function runStoryEndStep(ctx) {
 
       await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.dismissOnboarding(touchPage);
-      await delay(800);
+      await touchPage.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
       await closeReleaseAnnouncement(touchPage);
       await openTavolaByKeyboard();
       await browserProof.waitForTavolaScreen(touchPage);
@@ -409,7 +410,9 @@ export async function runStoryEndStep(ctx) {
         const active = host.shadowRoot?.activeElement;
         if (active instanceof HTMLElement) active.blur();
       });
-      await delay(200);
+      await touchPage.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
       await turnPageBtn.click();
 
       await waitForCondition(

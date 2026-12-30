@@ -4,6 +4,7 @@ import path from "node:path";
 import { offerForCheckTier } from "../../../src/core/decision.ts";
 import { DEFAULT_TAVOLA_SETTINGS } from "../../../src/core/settings.ts";
 import * as browserProof from "../browser-proof.mjs";
+import { withWait } from "../harness/ctx.mjs";
 import { SCRIPTED_MODEL_ID, startScriptedProvider } from "../scripted-provider.mjs";
 import { PACKAGE_ID, delay } from "../support.mjs";
 
@@ -12,12 +13,14 @@ export function parseStoredData(row) {
 }
 
 export async function waitForCondition(check, timeoutMs, message) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await check()) return;
-    await delay(200);
-  }
-  throw new Error(message);
+  return withWait(message, async () => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await check()) return;
+      await delay(200);
+    }
+    throw new Error(message);
+  });
 }
 
 export async function readStoredDocument(ctx, kind, id) {
@@ -56,9 +59,11 @@ export async function readRawCampaignSeed(ctx, campaignId) {
 }
 
 export async function readCampaignDetail(ctx, campaignId) {
-  const response = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`);
-  assert.equal(response.status, 200, `campaign detail status: ${response.status}`);
-  return response.json;
+  return withWait(`GET campaign detail ${campaignId}`, async () => {
+    const response = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`);
+    assert.equal(response.status, 200, `campaign detail status: ${response.status}`);
+    return response.json;
+  });
 }
 
 // Snapshots the current Tavola settings values and revision so a flow that
@@ -111,16 +116,18 @@ export async function readCampaignPlans(ctx, campaignId) {
 }
 
 export async function waitForCampaignDetail(ctx, campaignId, predicate, label, timeoutMs = 25_000) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  while (Date.now() < deadline) {
-    last = await readCampaignDetail(ctx, campaignId);
-    if (predicate(last)) return last;
-    await delay(200);
-  }
-  throw new Error(
-    `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
-  );
+  return withWait(`campaign detail: ${label}`, async () => {
+    const deadline = Date.now() + timeoutMs;
+    let last = null;
+    while (Date.now() < deadline) {
+      last = await readCampaignDetail(ctx, campaignId);
+      if (predicate(last)) return last;
+      await delay(200);
+    }
+    throw new Error(
+      `Campaign detail did not reach ${label}; head ${last?.progress?.headTurnId}, nodes ${last?.progress?.nodeCount}`,
+    );
+  });
 }
 
 export function findKeysDeep(value, keys, prefix = "") {
@@ -280,11 +287,13 @@ export function createUiHelpers(ctx, page) {
 // Opens a campaign by its durable id and asserts it lands in Play. Ordinary
 // navigation never goes by title; see openCampaignViaUi in browser-proof.mjs.
 export async function openActiveCampaign(page, campaignId) {
-  await browserProof.backToCampaigns(page);
-  const opened = await browserProof.openCampaignViaUi(page, campaignId);
-  assert.equal(opened.screen, "play", `${campaignId} opens in Play`);
-  await browserProof.waitForPlay(page);
-  return opened;
+  return withWait(`open campaign ${campaignId}`, async () => {
+    await browserProof.backToCampaigns(page);
+    const opened = await browserProof.openCampaignViaUi(page, campaignId);
+    assert.equal(opened.screen, "play", `${campaignId} opens in Play`);
+    await browserProof.waitForPlay(page);
+    return opened;
+  });
 }
 
 export async function ensureScriptedProviderAndConnection(ctx) {

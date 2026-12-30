@@ -3,7 +3,148 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright-core";
+import { withWait, setWaitLabel } from "./harness/ctx.mjs";
 import { delay, escapeRegExp } from "./support.mjs";
+
+// --- Event-driven condition helpers (rank 4) ---
+//
+// These replace arbitrary `await delay(N)` settle waits with the actual state
+// that makes the following assertion non-vacuous. Each helper polls a concrete
+// condition (viewport dimensions, computed style, geometry stability, DOM
+// attach/detach) on a bounded interval. The poll interval inside the condition
+// loop is legal; an arbitrary fixed sleep hoping the UI settled is not.
+
+// Waits for the viewport to reach the expected dimensions AND the Tavola host
+// geometry to stabilize across two animation frames. Replaces fixed delays
+// after page.setViewportSize.
+export async function waitForViewportSettled(page, width, height, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(() => ({
+      w: window.innerWidth,
+      h: window.innerHeight,
+    }));
+    if (state.w === width && state.h === height) {
+      // Confirm host geometry is stable across two frames.
+      const stable = await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const host = document.querySelector("marinara-capability-tavola");
+            if (!host) {
+              resolve(true);
+              return;
+            }
+            const r1 = host.getBoundingClientRect();
+            requestAnimationFrame(() => {
+              const r2 = host.getBoundingClientRect();
+              resolve(Math.abs(r1.width - r2.width) < 0.5 && Math.abs(r1.height - r2.height) < 0.5);
+            });
+          }),
+      );
+      if (stable) return;
+    }
+    await delay(50);
+  }
+  throw new Error(`viewport did not settle at ${width}x${height} within ${timeoutMs}ms`);
+}
+
+// Waits for an element inside the Tavola shadow root to have stable geometry
+// across two animation frames. Replaces fixed delays after scrolls, drawer
+// opens, or layout changes. The selector is matched inside the shadow root.
+export async function waitForStableGeometry(page, selector, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const stable = await page.evaluate(
+      (sel) =>
+        new Promise((resolve) => {
+          const host = document.querySelector("marinara-capability-tavola");
+          const root = host?.shadowRoot;
+          const el = root?.querySelector(sel);
+          if (!el) {
+            resolve(false);
+            return;
+          }
+          const r1 = el.getBoundingClientRect();
+          requestAnimationFrame(() => {
+            const r2 = el.getBoundingClientRect();
+            resolve(
+              Math.abs(r1.top - r2.top) < 0.5 &&
+                Math.abs(r1.left - r2.left) < 0.5 &&
+                Math.abs(r1.width - r2.width) < 0.5 &&
+                Math.abs(r1.height - r2.height) < 0.5,
+            );
+          });
+        }),
+      selector,
+    );
+    if (stable) return;
+    await delay(50);
+  }
+  throw new Error(`geometry did not stabilize for ${selector} within ${timeoutMs}ms`);
+}
+
+// Waits for the story scroller's scrollTop to stabilize across two animation
+// frames. Replaces fixed delays after programmatic or wheel scrolls.
+export async function waitForScrollSettled(page, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const stable = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const host = document.querySelector("marinara-capability-tavola");
+          const sc = host?.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+          if (!sc) {
+            resolve(true);
+            return;
+          }
+          const t1 = sc.scrollTop;
+          requestAnimationFrame(() => {
+            resolve(Math.abs(sc.scrollTop - t1) < 0.5);
+          });
+        }),
+    );
+    if (stable) return;
+    await delay(50);
+  }
+  throw new Error(`scroll did not settle within ${timeoutMs}ms`);
+}
+
+// Waits for a computed style property on a shadow-root element to reach an
+// expected value. Replaces fixed delays after theme/motion/drawer changes.
+export async function waitForComputedStyle(page, selector, property, expected, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    last = await page.evaluate(
+      ({ sel, prop }) => {
+        const host = document.querySelector("marinara-capability-tavola");
+        const el = host?.shadowRoot?.querySelector(sel);
+        return el ? getComputedStyle(el)[prop] : null;
+      },
+      { sel: selector, prop: property },
+    );
+    if (last === expected) return;
+    await delay(50);
+  }
+  throw new Error(
+    `computed ${property} on ${selector} did not become ${expected} (last: ${last}) within ${timeoutMs}ms`,
+  );
+}
+
+// Runs fn with an operation-specific wait label on ctx.progress, restoring the
+// previous label in finally. Use this to wrap shared helper bodies so heartbeat
+// and failure evidence name the actual operation, not only the step title.
+export async function withWaitLabel(ctx, label, fn) {
+  const progress = ctx?.progress;
+  if (!progress || typeof progress.setWait !== "function") return fn();
+  const previous = typeof progress.currentWait === "function" ? progress.currentWait() : null;
+  progress.setWait(label);
+  try {
+    return await fn();
+  } finally {
+    progress.setWait(previous);
+  }
+}
 
 export async function launchBrowser(preferred) {
   const attempts = [];
@@ -56,41 +197,43 @@ async function waitForDetachedOrFail(locator, timeoutMs, label) {
 // dismissal is confirmed by the banner detaching; a banner that stays after
 // its Dismiss click fails here with the active wait label.
 export async function dismissAppBanners(page) {
-  // The Engine's release dialog sits above app banners. Close it before trying
-  // to click a banner control that it would otherwise intercept. The dialog
-  // only exists on version upgrades; a missing dialog is not a failure.
-  const release = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await release.count()) > 0 && (await release.isVisible().catch(() => false))) {
-    const gotIt = release.getByRole("button", { name: /got it/iu }).first();
-    if ((await gotIt.count()) > 0 && (await gotIt.isVisible().catch(() => false))) {
-      await gotIt.click();
-    } else {
-      throw new Error("The Engine release dialog shows no Got it control.");
+  return withWait("dismissing Engine app banners", async () => {
+    // The Engine's release dialog sits above app banners. Close it before trying
+    // to click a banner control that it would otherwise intercept. The dialog
+    // only exists on version upgrades; a missing dialog is not a failure.
+    const release = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
+    if ((await release.count()) > 0 && (await release.isVisible().catch(() => false))) {
+      const gotIt = release.getByRole("button", { name: /got it/iu }).first();
+      if ((await gotIt.count()) > 0 && (await gotIt.isVisible().catch(() => false))) {
+        await gotIt.click();
+      } else {
+        throw new Error("The Engine release dialog shows no Got it control.");
+      }
+      await waitForDetachedOrFail(release, 5_000, "Engine release dialog dismissal");
     }
-    await waitForDetachedOrFail(release, 5_000, "Engine release dialog dismissal");
-  }
-  const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
-  let dismissed = 0;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    if ((await host.count()) === 0 || !(await host.isVisible().catch(() => false))) return dismissed;
-    const dismiss = host.getByRole("button", { name: "Dismiss", exact: true }).first();
-    if ((await dismiss.count()) === 0 || !(await dismiss.isVisible().catch(() => false))) {
-      const text = ((await host.innerText().catch(() => "")) ?? "")
-        .replace(/\s+/gu, " ")
-        .trim()
-        .slice(0, 200);
-      throw new Error(`An Engine app banner without a Dismiss control covers the page: ${text}`);
+    const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
+    let dismissed = 0;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      if ((await host.count()) === 0 || !(await host.isVisible().catch(() => false))) return dismissed;
+      const dismiss = host.getByRole("button", { name: "Dismiss", exact: true }).first();
+      if ((await dismiss.count()) === 0 || !(await dismiss.isVisible().catch(() => false))) {
+        const text = ((await host.innerText().catch(() => "")) ?? "")
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 200);
+        throw new Error(`An Engine app banner without a Dismiss control covers the page: ${text}`);
+      }
+      await dismiss.click();
+      dismissed += 1;
+      // Confirm this banner detached before checking for another. A banner that
+      // stays after its Dismiss click fails here, not at a later intercepted click.
+      await waitForDetachedOrFail(host, 5_000, `Engine app banner dismissal ${dismissed}`);
     }
-    await dismiss.click();
-    dismissed += 1;
-    // Confirm this banner detached before checking for another. A banner that
-    // stays after its Dismiss click fails here, not at a later intercepted click.
-    await waitForDetachedOrFail(host, 5_000, `Engine app banner dismissal ${dismissed}`);
-  }
-  if ((await host.count()) > 0 && (await host.isVisible().catch(() => false))) {
-    throw new Error("An Engine app banner still covers the page after dismissal.");
-  }
-  return dismissed;
+    if ((await host.count()) > 0 && (await host.isVisible().catch(() => false))) {
+      throw new Error("An Engine app banner still covers the page after dismissal.");
+    }
+    return dismissed;
+  });
 }
 
 // The Engine's seasonal greeting modal carries this stable, locale-independent
@@ -106,28 +249,33 @@ const SEASONAL_GREETING_MODAL_SELECTOR = 'div[data-component="SeasonalGreetingMo
 // never shows it again and a missing modal is not a failure. A modal that is
 // present but refuses to detach after Keep it fails at the dismissal.
 export async function dismissSeasonalGreeting(page) {
-  const themeActive = await page
-    .evaluate(() => Boolean(document.documentElement.dataset.seasonalTheme))
-    .catch(() => false);
-  if (!themeActive) return false;
-  const modal = page.locator(SEASONAL_GREETING_MODAL_SELECTOR).first();
-  // Bounded poll for the modal to appear (it opens after settings sync). The
-  // poll interval is a bounded condition check, not a fixed settle delay.
-  const appearDeadline = Date.now() + 5000;
-  while (Date.now() < appearDeadline) {
-    if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) break;
-    if ((await modal.count()) === 0 && Date.now() > appearDeadline - 2500) return false;
-    await delay(100);
+  const __restoreWait251 = setWaitLabel("dismissing seasonal greeting");
+  try {
+    const themeActive = await page
+      .evaluate(() => Boolean(document.documentElement.dataset.seasonalTheme))
+      .catch(() => false);
+    if (!themeActive) return false;
+    const modal = page.locator(SEASONAL_GREETING_MODAL_SELECTOR).first();
+    // Bounded poll for the modal to appear (it opens after settings sync). The
+    // poll interval is a bounded condition check, not a fixed settle delay.
+    const appearDeadline = Date.now() + 5000;
+    while (Date.now() < appearDeadline) {
+      if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) break;
+      if ((await modal.count()) === 0 && Date.now() > appearDeadline - 2500) return false;
+      await delay(100);
+    }
+    if ((await modal.count()) === 0 || !(await modal.isVisible().catch(() => false))) return false;
+    const dialog = page.locator(`div[role="dialog"]:has(${SEASONAL_GREETING_MODAL_SELECTOR})`).first();
+    const keep = dialog.getByRole("button", { name: "Keep it", exact: true }).first();
+    if ((await keep.count()) === 0 || !(await keep.isVisible().catch(() => false))) {
+      throw new Error("The Engine seasonal greeting modal shows no Keep it control.");
+    }
+    await keep.click();
+    await waitForDetachedOrFail(dialog, 5_000, "Engine seasonal greeting dismissal");
+    return true;
+  } finally {
+    __restoreWait251();
   }
-  if ((await modal.count()) === 0 || !(await modal.isVisible().catch(() => false))) return false;
-  const dialog = page.locator(`div[role="dialog"]:has(${SEASONAL_GREETING_MODAL_SELECTOR})`).first();
-  const keep = dialog.getByRole("button", { name: "Keep it", exact: true }).first();
-  if ((await keep.count()) === 0 || !(await keep.isVisible().catch(() => false))) {
-    throw new Error("The Engine seasonal greeting modal shows no Keep it control.");
-  }
-  await keep.click();
-  await waitForDetachedOrFail(dialog, 5_000, "Engine seasonal greeting dismissal");
-  return true;
 }
 
 export async function ensureTavolaOpen(page) {
@@ -146,46 +294,51 @@ export async function ensureTavolaOpen(page) {
 }
 
 export async function dismissOnboarding(page) {
-  const dialog = page.locator('[data-component="OnboardingTutorial.Card"]');
-  const skip = page.getByRole("button", { name: "Skip Tutorial", exact: true });
-  // Bounded poll for the onboarding card to appear. The poll interval is a
-  // bounded condition check, not a fixed settle delay.
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    if (
-      (await skip.count()) > 0 &&
-      (await skip
-        .first()
-        .isVisible()
-        .catch(() => false))
-    ) {
-      await skip.first().click();
-      await waitForDetachedOrFail(dialog, 6_000, "Engine onboarding dismissal");
-      await page
-        .waitForFunction(
-          () => {
-            try {
-              const stored = localStorage.getItem("marinara-engine-ui");
-              return Boolean(stored && stored.includes('"hasCompletedOnboarding":true'));
-            } catch {
-              return true;
-            }
-          },
-          undefined,
-          { timeout: 4000 },
-        )
-        .catch(() => undefined);
-      return true;
+  const __restoreWait292 = setWaitLabel("dismissing onboarding");
+  try {
+    const dialog = page.locator('[data-component="OnboardingTutorial.Card"]');
+    const skip = page.getByRole("button", { name: "Skip Tutorial", exact: true });
+    // Bounded poll for the onboarding card to appear. The poll interval is a
+    // bounded condition check, not a fixed settle delay.
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (
+        (await skip.count()) > 0 &&
+        (await skip
+          .first()
+          .isVisible()
+          .catch(() => false))
+      ) {
+        await skip.first().click();
+        await waitForDetachedOrFail(dialog, 6_000, "Engine onboarding dismissal");
+        await page
+          .waitForFunction(
+            () => {
+              try {
+                const stored = localStorage.getItem("marinara-engine-ui");
+                return Boolean(stored && stored.includes('"hasCompletedOnboarding":true'));
+              } catch {
+                return true;
+              }
+            },
+            undefined,
+            { timeout: 4000 },
+          )
+          .catch(() => undefined);
+        return true;
+      }
+      if ((await dialog.count()) === 0 && Date.now() > deadline - 2500) return false;
+      await delay(100);
     }
-    if ((await dialog.count()) === 0 && Date.now() > deadline - 2500) return false;
-    await delay(100);
+    // The dialog is present but the Skip control never became visible. This is
+    // a real blocker: fail here instead of pressing Escape and hoping.
+    if ((await dialog.count()) > 0 && (await dialog.isVisible().catch(() => false))) {
+      throw new Error("The Engine onboarding dialog shows no visible Skip Tutorial control.");
+    }
+    return false;
+  } finally {
+    __restoreWait292();
   }
-  // The dialog is present but the Skip control never became visible. This is
-  // a real blocker: fail here instead of pressing Escape and hoping.
-  if ((await dialog.count()) > 0 && (await dialog.isVisible().catch(() => false))) {
-    throw new Error("The Engine onboarding dialog shows no visible Skip Tutorial control.");
-  }
-  return false;
 }
 
 export async function openHomeAndTavola(page, baseUrl) {
@@ -235,22 +388,37 @@ async function waitForTextClear(page, text) {
 }
 
 export async function waitForList(page) {
-  const element = tavolaElement(page);
-  await element.locator('[data-testid="campaigns-screen"]').waitFor({ state: "visible", timeout: 30_000 });
-  await waitForTextClear(page, "Loading campaigns.");
+  const __restoreWait382 = setWaitLabel("waiting for campaigns list");
+  try {
+    const element = tavolaElement(page);
+    await element.locator('[data-testid="campaigns-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+    await waitForTextClear(page, "Loading campaigns.");
+  } finally {
+    __restoreWait382();
+  }
 }
 
 export async function waitForSetup(page) {
-  const element = tavolaElement(page);
-  await element.locator('[data-testid="setup-screen"]').waitFor({ state: "visible", timeout: 30_000 });
-  await waitForTextClear(page, "Loading campaign.");
-  await waitForTextClear(page, "Loading Tavola settings.");
+  const __restoreWait389 = setWaitLabel("waiting for setup screen");
+  try {
+    const element = tavolaElement(page);
+    await element.locator('[data-testid="setup-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+    await waitForTextClear(page, "Loading campaign.");
+    await waitForTextClear(page, "Loading Tavola settings.");
+  } finally {
+    __restoreWait389();
+  }
 }
 
 export async function waitForPlay(page) {
-  const element = tavolaElement(page);
-  await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 30_000 });
-  await waitForTextClear(page, "Loading campaign.");
+  const __restoreWait397 = setWaitLabel("waiting for play screen");
+  try {
+    const element = tavolaElement(page);
+    await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 30_000 });
+    await waitForTextClear(page, "Loading campaign.");
+  } finally {
+    __restoreWait397();
+  }
 }
 
 export async function waitForTavolaScreen(page) {
@@ -280,53 +448,58 @@ export async function waitForTavolaScreen(page) {
 }
 
 export async function backToCampaigns(page) {
-  const element = tavolaElement(page);
-  // After a reload the play screen passes through a loading fallback that
-  // renders its own Back to Campaigns button; that button unmounts when the
-  // shell or an error state replaces the fallback, so wait out any in-flight
-  // load before choosing a navigation path.
-  await waitForTextClear(page, "Loading campaign.");
-  await waitForTextClear(page, "Loading campaigns.");
-  const list = element.locator('[data-testid="campaigns-screen"]');
-  if (
-    (await list.count()) > 0 &&
-    (await list
-      .first()
-      .isVisible()
-      .catch(() => false))
-  ) {
+  const __restoreWait430 = setWaitLabel("navigating back to campaigns");
+  try {
+    const element = tavolaElement(page);
+    // After a reload the play screen passes through a loading fallback that
+    // renders its own Back to Campaigns button; that button unmounts when the
+    // shell or an error state replaces the fallback, so wait out any in-flight
+    // load before choosing a navigation path.
+    await waitForTextClear(page, "Loading campaign.");
+    await waitForTextClear(page, "Loading campaigns.");
+    const list = element.locator('[data-testid="campaigns-screen"]');
+    if (
+      (await list.count()) > 0 &&
+      (await list
+        .first()
+        .isVisible()
+        .catch(() => false))
+    ) {
+      await waitForList(page);
+      return;
+    }
+    // Setup and the non-shell play fallback keep a Back to Campaigns button.
+    const back = element.getByRole("button", { name: "Back to Campaigns", exact: true }).first();
+    if (await back.isVisible().catch(() => false)) {
+      await back.click();
+      await waitForList(page);
+      return;
+    }
+    // Lost-head recovery lists All campaigns directly, without the masthead.
+    const recoveryCampaigns = element.locator('[data-testid="menu-campaigns"]');
+    if (
+      await recoveryCampaigns
+        .first()
+        .isVisible()
+        .catch(() => false)
+    ) {
+      await recoveryCampaigns.first().click();
+      await waitForList(page);
+      return;
+    }
+    // The play shell leaves through the masthead Menu > All campaigns. The
+    // masthead stays mounted in every subview, so this works from History,
+    // Records, and Campaign settings too.
+    const menuButton = element.locator('[data-testid="menu-button"]');
+    await menuButton.waitFor({ state: "visible", timeout: 20_000 });
+    await menuButton.click();
+    const allCampaigns = element.locator('[data-testid="play-drawer"] [data-testid="menu-campaigns"]');
+    await allCampaigns.waitFor({ state: "visible", timeout: 15_000 });
+    await allCampaigns.click();
     await waitForList(page);
-    return;
+  } finally {
+    __restoreWait430();
   }
-  // Setup and the non-shell play fallback keep a Back to Campaigns button.
-  const back = element.getByRole("button", { name: "Back to Campaigns", exact: true }).first();
-  if (await back.isVisible().catch(() => false)) {
-    await back.click();
-    await waitForList(page);
-    return;
-  }
-  // Lost-head recovery lists All campaigns directly, without the masthead.
-  const recoveryCampaigns = element.locator('[data-testid="menu-campaigns"]');
-  if (
-    await recoveryCampaigns
-      .first()
-      .isVisible()
-      .catch(() => false)
-  ) {
-    await recoveryCampaigns.first().click();
-    await waitForList(page);
-    return;
-  }
-  // The play shell leaves through the masthead Menu > All campaigns. The
-  // masthead stays mounted in every subview, so this works from History,
-  // Records, and Campaign settings too.
-  const menuButton = element.locator('[data-testid="menu-button"]');
-  await menuButton.waitFor({ state: "visible", timeout: 20_000 });
-  await menuButton.click();
-  const allCampaigns = element.locator('[data-testid="play-drawer"] [data-testid="menu-campaigns"]');
-  await allCampaigns.waitFor({ state: "visible", timeout: 15_000 });
-  await allCampaigns.click();
-  await waitForList(page);
 }
 
 export async function newCampaignViaUi(page) {
@@ -379,32 +552,37 @@ export async function createCampaignViaUi(page, fields) {
 // lookup stays available only through openCampaignByTitleViaUi for the one
 // proof whose subject is title display itself.
 export async function openCampaignViaUi(page, campaignId) {
-  const element = tavolaElement(page);
-  await waitForList(page);
-  const row = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
-  await row.waitFor({ state: "visible", timeout: 20_000 });
-  const action = row.locator('[data-testid="campaign-action"]');
-  const label = (await action.getAttribute("aria-label")) ?? "";
-  const detailPath = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`;
-  const [detailResponse] = await Promise.all([
-    page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === "GET" && new URL(candidate.url()).pathname === detailPath,
-      { timeout: 30_000 },
-    ),
-    action.click(),
-  ]);
-  assert.equal(
-    detailResponse.status(),
-    200,
-    `campaign detail load for ${campaignId} returned HTTP ${detailResponse.status()}`,
-  );
-  if (label.startsWith("Resume setup")) {
-    await waitForSetup(page);
-    return { screen: "setup", label, campaignId };
+  const __restoreWait530 = setWaitLabel(`opening campaign ${campaignId}`);
+  try {
+    const element = tavolaElement(page);
+    await waitForList(page);
+    const row = element.locator(`[data-testid="campaign-row"][data-campaign-id="${campaignId}"]`);
+    await row.waitFor({ state: "visible", timeout: 20_000 });
+    const action = row.locator('[data-testid="campaign-action"]');
+    const label = (await action.getAttribute("aria-label")) ?? "";
+    const detailPath = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`;
+    const [detailResponse] = await Promise.all([
+      page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === "GET" && new URL(candidate.url()).pathname === detailPath,
+        { timeout: 30_000 },
+      ),
+      action.click(),
+    ]);
+    assert.equal(
+      detailResponse.status(),
+      200,
+      `campaign detail load for ${campaignId} returned HTTP ${detailResponse.status()}`,
+    );
+    if (label.startsWith("Resume setup")) {
+      await waitForSetup(page);
+      return { screen: "setup", label, campaignId };
+    }
+    await waitForPlay(page);
+    return { screen: "play", label, campaignId };
+  } finally {
+    __restoreWait530();
   }
-  await waitForPlay(page);
-  return { screen: "play", label, campaignId };
 }
 
 // Title-based opening exists only for proofs whose subject is title display
@@ -1063,95 +1241,101 @@ export async function composerState(page) {
 }
 
 export async function sendActViaUi(page, action) {
-  const element = tavolaElement(page);
-  // A live page resting on a chapter-end card shows a local "Turn the page" control
-  // instead of the composer until the player turns the page. Turning it is local only.
-  // Keyboard activation: focus + Enter, matching a keyboard-only play loop.
-  const turnPage = element.locator('[data-testid="turn-page-button"]');
-  if ((await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false))) {
-    await turnPage.focus();
-    await page.keyboard.press("Enter");
-  }
-  const composerText = element.locator('[data-testid="composer-text"]');
-  await composerText.waitFor({ state: "visible", timeout: 15_000 });
-  // An active commit locks the composer until any ordinary Say/Do clear is done.
-  // Unsubmitted drafts may intentionally remain after reload or Roll/Back off.
-  // Wait for enabled, then replace the draft only for this explicit test action.
-  const enabledDeadline = Date.now() + 15_000;
-  while (await composerText.isDisabled()) {
-    if (Date.now() >= enabledDeadline) {
-      throw new Error("The composer did not become enabled before composing the next act.");
-    }
-    await delay(100);
-  }
-  // Keyboard activation: focus the Say/Do radio and press Space to select it.
-  const kindRadio = element.locator(`[data-testid="composer-kind-${action.kind}"]`);
-  await kindRadio.waitFor({ state: "visible", timeout: 15_000 });
-  await kindRadio.focus();
-  await page.keyboard.press("Space");
-  await element.locator('[data-testid="composer-text"]').fill(action.text);
-  const send = element.locator('[data-testid="composer-send"]');
-  await send.waitFor({ state: "visible", timeout: 15_000 });
-  const sendEnabledDeadline = Date.now() + 15_000;
-  while (await send.isDisabled()) {
-    if (Date.now() >= sendEnabledDeadline) {
-      throw new Error("The Send control did not become enabled before submitting the act.");
-    }
-    await delay(100);
-  }
-  const responsePromise = page.waitForResponse(
-    (candidate) => {
-      const pathname = new URL(candidate.url()).pathname;
-      return (
-        candidate.request().method() === "POST" && /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)
-      );
-    },
-    { timeout: 30_000 },
-  );
-  let failedRequest = null;
-  const onRequestFailed = (request) => {
-    const pathname = new URL(request.url()).pathname;
-    if (request.method() === "POST" && /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)) {
-      failedRequest = { url: request.url(), failure: request.failure() };
-    }
-  };
-  page.on("requestfailed", onRequestFailed);
+  const __restoreWait1215 = setWaitLabel("sending act: " + (action?.kind ?? "?"));
   try {
-    let response;
+    const element = tavolaElement(page);
+    // A live page resting on a chapter-end card shows a local "Turn the page" control
+    // instead of the composer until the player turns the page. Turning it is local only.
+    // Keyboard activation: focus + Enter, matching a keyboard-only play loop.
+    const turnPage = element.locator('[data-testid="turn-page-button"]');
+    if ((await turnPage.count()) > 0 && (await turnPage.isVisible().catch(() => false))) {
+      await turnPage.focus();
+      await page.keyboard.press("Enter");
+    }
+    const composerText = element.locator('[data-testid="composer-text"]');
+    await composerText.waitFor({ state: "visible", timeout: 15_000 });
+    // An active commit locks the composer until any ordinary Say/Do clear is done.
+    // Unsubmitted drafts may intentionally remain after reload or Roll/Back off.
+    // Wait for enabled, then replace the draft only for this explicit test action.
+    const enabledDeadline = Date.now() + 15_000;
+    while (await composerText.isDisabled()) {
+      if (Date.now() >= enabledDeadline) {
+        throw new Error("The composer did not become enabled before composing the next act.");
+      }
+      await delay(100);
+    }
+    // Keyboard activation: focus the Say/Do radio and press Space to select it.
+    const kindRadio = element.locator(`[data-testid="composer-kind-${action.kind}"]`);
+    await kindRadio.waitFor({ state: "visible", timeout: 15_000 });
+    await kindRadio.focus();
+    await page.keyboard.press("Space");
+    await element.locator('[data-testid="composer-text"]').fill(action.text);
+    const send = element.locator('[data-testid="composer-send"]');
+    await send.waitFor({ state: "visible", timeout: 15_000 });
+    const sendEnabledDeadline = Date.now() + 15_000;
+    while (await send.isDisabled()) {
+      if (Date.now() >= sendEnabledDeadline) {
+        throw new Error("The Send control did not become enabled before submitting the act.");
+      }
+      await delay(100);
+    }
+    const responsePromise = page.waitForResponse(
+      (candidate) => {
+        const pathname = new URL(candidate.url()).pathname;
+        return (
+          candidate.request().method() === "POST" &&
+          /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)
+        );
+      },
+      { timeout: 30_000 },
+    );
+    let failedRequest = null;
+    const onRequestFailed = (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (request.method() === "POST" && /^\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(pathname)) {
+        failedRequest = { url: request.url(), failure: request.failure() };
+      }
+    };
+    page.on("requestfailed", onRequestFailed);
     try {
-      // Attach both waits at once. If the keypress is still pending when the
-      // response wait fails, neither rejection escapes before diagnostics run.
-      // Keyboard activation: focus + Enter on the Send control.
-      await send.focus();
-      [response] = await Promise.all([responsePromise, page.keyboard.press("Enter")]);
-    } catch (error) {
-      const state = await composerState(page).catch(() => null);
-      const reader = await element
-        .evaluate((host) => {
-          const root = host.shadowRoot;
-          return {
-            readerReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
-            status: root?.querySelector('.play-ui [role="status"]')?.textContent ?? null,
-            turnPageVisible: Boolean(
-              root?.querySelector('[data-testid="turn-page-button"]')?.getClientRects().length,
-            ),
-          };
-        })
-        .catch(() => null);
-      throw new Error(
-        `Act response wait failed: ${JSON.stringify({ action, state, reader, failedRequest })}`,
-        { cause: error },
-      );
+      let response;
+      try {
+        // Attach both waits at once. If the keypress is still pending when the
+        // response wait fails, neither rejection escapes before diagnostics run.
+        // Keyboard activation: focus + Enter on the Send control.
+        await send.focus();
+        [response] = await Promise.all([responsePromise, page.keyboard.press("Enter")]);
+      } catch (error) {
+        const state = await composerState(page).catch(() => null);
+        const reader = await element
+          .evaluate((host) => {
+            const root = host.shadowRoot;
+            return {
+              readerReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+              status: root?.querySelector('.play-ui [role="status"]')?.textContent ?? null,
+              turnPageVisible: Boolean(
+                root?.querySelector('[data-testid="turn-page-button"]')?.getClientRects().length,
+              ),
+            };
+          })
+          .catch(() => null);
+        throw new Error(
+          `Act response wait failed: ${JSON.stringify({ action, state, reader, failedRequest })}`,
+          { cause: error },
+        );
+      }
+      const body = await response.json();
+      const requestBody = response.request().postDataJSON();
+      if (response.status() !== 202) {
+        throw new Error(`UI act start returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
+      }
+      return { status: response.status(), body, requestBody };
+    } finally {
+      page.off("requestfailed", onRequestFailed);
+      responsePromise.catch(() => undefined);
     }
-    const body = await response.json();
-    const requestBody = response.request().postDataJSON();
-    if (response.status() !== 202) {
-      throw new Error(`UI act start returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
-    }
-    return { status: response.status(), body, requestBody };
   } finally {
-    page.off("requestfailed", onRequestFailed);
-    responsePromise.catch(() => undefined);
+    __restoreWait1215();
   }
 }
 
@@ -1183,21 +1367,26 @@ async function readPlayActionLines(page) {
 }
 
 export async function waitForPlayAction(page, expected, timeoutMs = 30_000) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  let screen = null;
-  while (Date.now() < deadline) {
-    const snapshot = await readPlayActionLines(page);
-    screen = snapshot.screen;
-    for (const line of snapshot.lines) {
-      last = line;
-      if (line.includes(expected)) return line;
+  const __restoreWait1336 = setWaitLabel("waiting for play action: " + String(expected).slice(0, 60));
+  try {
+    const deadline = Date.now() + timeoutMs;
+    let last = null;
+    let screen = null;
+    while (Date.now() < deadline) {
+      const snapshot = await readPlayActionLines(page);
+      screen = snapshot.screen;
+      for (const line of snapshot.lines) {
+        last = line;
+        if (line.includes(expected)) return line;
+      }
+      await delay(200);
     }
-    await delay(200);
+    throw new Error(
+      `Play action did not show ${JSON.stringify(expected)}; last ${JSON.stringify(last)}; screen ${screen ?? "unknown"}`,
+    );
+  } finally {
+    __restoreWait1336();
   }
-  throw new Error(
-    `Play action did not show ${JSON.stringify(expected)}; last ${JSON.stringify(last)}; screen ${screen ?? "unknown"}`,
-  );
 }
 
 // Root testid each subview renders after its Menu destination click. The play
@@ -1264,47 +1453,62 @@ export async function openCampaignTab(page, tab) {
 }
 
 export async function reloadTavola(page) {
-  await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
-  return ensureTavolaOpen(page);
+  const __restoreWait1418 = setWaitLabel("reloading Tavola");
+  try {
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+    return ensureTavolaOpen(page);
+  } finally {
+    __restoreWait1418();
+  }
 }
 
 export async function dismissToasts(page) {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    const toast = page.locator("[data-sonner-toast]:visible").first();
-    if ((await toast.count()) === 0) return;
-    const close = toast
-      .locator('[data-close-button], button[aria-label^="Close"], button[aria-label^="Dismiss"]')
-      .first();
-    if ((await close.count()) > 0 && (await close.isVisible().catch(() => false))) {
-      await close.click();
-    } else {
-      throw new Error("A host toast covers the Tavola view with no visible close control.");
+  const __restoreWait1424 = setWaitLabel("dismissing host toasts");
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const toast = page.locator("[data-sonner-toast]:visible").first();
+      if ((await toast.count()) === 0) return;
+      const close = toast
+        .locator('[data-close-button], button[aria-label^="Close"], button[aria-label^="Dismiss"]')
+        .first();
+      if ((await close.count()) > 0 && (await close.isVisible().catch(() => false))) {
+        await close.click();
+      } else {
+        throw new Error("A host toast covers the Tavola view with no visible close control.");
+      }
+      // Confirm the toast detached before checking for another. A toast that
+      // stays after its close click fails here, not at a later intercepted click.
+      await waitForDetachedOrFail(toast, 5_000, `host toast dismissal ${attempt + 1}`);
     }
-    // Confirm the toast detached before checking for another. A toast that
-    // stays after its close click fails here, not at a later intercepted click.
-    await waitForDetachedOrFail(toast, 5_000, `host toast dismissal ${attempt + 1}`);
-  }
-  if ((await page.locator("[data-sonner-toast]:visible").count()) > 0) {
-    throw new Error("A host toast still covers the Tavola view.");
+    if ((await page.locator("[data-sonner-toast]:visible").count()) > 0) {
+      throw new Error("A host toast still covers the Tavola view.");
+    }
+  } finally {
+    __restoreWait1424();
   }
 }
 
 export async function closeMobileSidebar(page) {
-  for (const label of ["Close chats", "Close panel"]) {
-    const button = page.locator(`button[aria-label="${label}"]:visible`).first();
-    if ((await button.count()) > 0) {
-      await button.click();
-      const panels = page.locator(
-        '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
-      );
-      await waitForDetachedOrFail(panels.first(), 5_000, `mobile sidebar close (${label})`);
+  const __restoreWait1446 = setWaitLabel("closing mobile sidebar");
+  try {
+    for (const label of ["Close chats", "Close panel"]) {
+      const button = page.locator(`button[aria-label="${label}"]:visible`).first();
+      if ((await button.count()) > 0) {
+        await button.click();
+        const panels = page.locator(
+          '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
+        );
+        await waitForDetachedOrFail(panels.first(), 5_000, `mobile sidebar close (${label})`);
+      }
     }
-  }
-  const panels = page.locator(
-    '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
-  );
-  if ((await panels.count()) > 0) {
-    throw new Error("A mobile Chats or panel sidebar still covers the Tavola view.");
+    const panels = page.locator(
+      '[data-component="ChatSidebarPanel"]:visible, [data-component="RightPanelMobile"]:visible',
+    );
+    if ((await panels.count()) > 0) {
+      throw new Error("A mobile Chats or panel sidebar still covers the Tavola view.");
+    }
+  } finally {
+    __restoreWait1446();
   }
 }
 

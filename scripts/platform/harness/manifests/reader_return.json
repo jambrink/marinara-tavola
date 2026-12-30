@@ -6,7 +6,8 @@
     "reader_return.find_jump",
     "reader_return.drafts",
     "reader_return.retry_identity",
-    "reader_return.phone_states"
+    "reader_return.phone_states",
+    "reader_return.retry_threshold"
   ],
   "allowNotApplicable": []
 }

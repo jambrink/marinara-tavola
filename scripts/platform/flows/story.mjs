@@ -29,7 +29,7 @@ import {
   pagesMarkdown,
   turnPlainText,
 } from "../../../src/client/reader/model.ts";
-import { delay, restartEngine, sha256Hex } from "../support.mjs";
+import { restartEngine, sha256Hex } from "../support.mjs";
 import {
   HIDDEN_CHECK_KEYS,
   assertIso,
@@ -492,7 +492,11 @@ export async function runStoryStep(ctx) {
   await waitForCondition(async () => await ideasDetails.evaluate((node) => node.open), 5_000, "Ideas opened");
   const openingIdea = SCRIPTED_RECORDS.opening.suggestions[0];
   const openingIdeaKind = await browserProof.clickIdeaButton(page, 0);
-  await delay(300);
+  await waitForCondition(
+    async () => (await browserProof.composerState(page)).text === openingIdea.text,
+    5_000,
+    "idea filled the composer",
+  );
   const afterIdea = await browserProof.composerState(page);
   assert.equal(openingIdeaKind, openingIdea.kind, "Idea chip exposes its action kind");
   assert.equal(afterIdea.sayChecked, openingIdea.kind === "say", "Idea filled the Say action type");
@@ -1636,7 +1640,11 @@ export async function runStoryStep(ctx) {
     "Records failure Ideas opened",
   );
   const failIdeaKind = await browserProof.clickIdeaButton(page, 0);
-  await delay(300);
+  await waitForCondition(
+    async () => (await browserProof.composerState(page)).text.length > 0,
+    5_000,
+    "records failure idea filled the composer",
+  );
   const afterFailIdea = await browserProof.composerState(page);
   assert.equal(failIdeaKind, "say", "Records failure fallback Say Idea exposes its kind");
   assert.equal(afterFailIdea.sayChecked, true, "Records failure fallback Say Idea fills Say");
@@ -2514,7 +2522,7 @@ export async function runStoryStep(ctx) {
   await setShellTheme(page, element, "theme-dark");
 
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(400);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   await browserProof.closeMobileSidebar(page);
   await element.evaluate((host) => {
     const root = host.shadowRoot;
@@ -2528,7 +2536,7 @@ export async function runStoryStep(ctx) {
       sc.dispatchEvent(new Event("scroll"));
     }
   });
-  await delay(400);
+  await browserProof.waitForScrollSettled(page);
   const measureForcedShort = () =>
     element.evaluate((host) => {
       const root = host.shadowRoot;
@@ -2611,7 +2619,7 @@ export async function runStoryStep(ctx) {
   await ui.setWide();
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await delay(150);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const callsBeforeForcedRoll = provider.totalCalls();
   const forcedRollResponsePromise = page.waitForResponse(
     (candidate) =>
@@ -4105,7 +4113,24 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
     15_000,
     "released History call stored the older Turn labels",
   );
-  await delay(2_500);
+  // Wait for the selected Turn's speaker-label DOM to stabilize across two
+  // reads. This replaces the old fixed 2.5s quiet-window sleep: the condition
+  // proves the client has processed the late label arrival before we assert
+  // no leak, instead of hoping 2.5s was long enough.
+  await waitForCondition(
+    async () => {
+      const first = await element
+        .locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]')
+        .count();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const second = await element
+        .locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]')
+        .count();
+      return first === second;
+    },
+    10_000,
+    "selected Turn speaker-label DOM stabilized after late arrival",
+  );
   assert.equal(
     await element.locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]').count(),
     3,
@@ -4184,7 +4209,23 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
   await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
   await element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first().click();
   await element.locator('[data-testid="history-turn-story"]').waitFor({ state: "visible", timeout: 15_000 });
-  await delay(1_500);
+  // Wait for the history story DOM to stabilize across two reads. Replaces the
+  // old fixed 1.5s sleep: the condition proves any async label load has
+  // settled before we assert zero labels, instead of hoping 1.5s was enough.
+  await waitForCondition(
+    async () => {
+      const first = await element
+        .locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]')
+        .count();
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const second = await element
+        .locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]')
+        .count();
+      return first === second;
+    },
+    10_000,
+    "history story speaker-label DOM stabilized",
+  );
   assert.equal(
     await element.locator('[data-testid="history-turn-story"] [data-testid^="speaker-label-"]').count(),
     0,
@@ -4312,7 +4353,14 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
       0,
       "Off immediately hides cached non-head static labels without waiting for reader GET",
     );
-    await delay(1_200);
+    // Wait for the reader refetch to settle (data-reader-ready returns to
+    // true). Replaces the old fixed 1.2s sleep: the condition proves the
+    // refetch completed before we assert labels stay hidden.
+    await waitForCondition(
+      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
+      15_000,
+      "reader ready after speaker-off refetch",
+    );
     assert.equal(
       await element.locator(".play-ui .tavola-speaker-static").count(),
       0,

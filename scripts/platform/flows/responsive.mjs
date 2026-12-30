@@ -60,7 +60,7 @@ async function ensurePhoneDockExpanded(page) {
     8_000,
     "phone dock expanded deliberately with visible Send control",
   );
-  await delay(120);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 async function frameRichProse(page) {
@@ -97,7 +97,11 @@ async function frameRichProse(page) {
     sc.dispatchEvent(new Event("scroll"));
     void sr;
   });
-  await delay(200);
+  await browserProof.waitForScrollSettled(page);
+  // The scroll can trigger dock follow-mode transitions; wait for the dock
+  // geometry to stabilize so subsequent visibility measurements are not taken
+  // mid-transition.
+  await browserProof.waitForStableGeometry(page, ".play-ui .dock");
 }
 
 async function ensureIdeasClosed(page) {
@@ -261,7 +265,7 @@ async function inspectPlayScreen(page, label) {
     const hideBtn = element.locator('[data-testid="dock-collapse"]');
     if ((await hideBtn.count()) > 0 && (await hideBtn.isVisible().catch(() => false))) {
       await hideBtn.click();
-      await delay(300);
+      await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     }
     await element.evaluate((host) => {
       const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
@@ -278,8 +282,8 @@ async function inspectPlayScreen(page, label) {
       8_000,
       `${label}: phone bar fully lowers away from the story end`,
     );
-    // Let any bar animation settle so the strip geometry is stable.
-    await delay(400);
+    // Wait for the bar animation to settle so the strip geometry is stable.
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     await element.locator('[data-testid="dock-strip-write"]').click();
     await waitForCondition(
       async () => await ideasDetails.evaluate((node) => node.open),
@@ -413,7 +417,7 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await delay(200);
+  await browserProof.waitForViewportSettled(page, 1440, 900);
   await browserProof.reloadTavola(page);
   await openActiveCampaign(page, finite.campaignId);
   await waitForCondition(
@@ -593,7 +597,12 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
 
   // Page next and Back to where I was are pure local reading moves.
   await element.locator('[data-testid="page-next"]').click();
-  await delay(200);
+  await element.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   await element.locator('[data-testid="page-present"]').click();
   await element.locator('[data-testid="page-bar"]').waitFor({ state: "detached", timeout: 10_000 });
   const afterBrowse = await readCampaignDetail(ctx, campaignId);
@@ -1002,7 +1011,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
       if (sc) sc.scrollTop = sc.scrollHeight;
     });
-    await delay(120);
+    await browserProof.waitForScrollSettled(page);
   };
 
   // Measures the bar's natural growth (open content height minus strip
@@ -1041,7 +1050,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     { width: 390, height: 600 },
   ]) {
     await page.setViewportSize(vp);
-    await delay(300);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await browserProof.closeMobileSidebar(page);
     const tag = `${vp.width}x${vp.height}`;
 
@@ -1051,8 +1065,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       const active = host.shadowRoot?.activeElement;
       if (active instanceof HTMLElement) active.blur();
     });
-    await delay(150);
-
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     // Force follow mode from any starting mode using only real wheel input
     // for the mode transitions:
     // - pinned: 80px of deliberate upward wheel releases the 56px threshold
@@ -1069,10 +1087,9 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
       if (sc) sc.scrollTop = 0;
     });
-    await delay(120);
+    await browserProof.waitForScrollSettled(page);
     await wheelStory(40);
-    await delay(120);
-
+    await browserProof.waitForScrollSettled(page);
     // Now in follow mode. Measure the bar growth and ramp, then position at
     // mid-ramp. At the very bottom the story end sits growth+48 above the
     // compact top (p=1). Scrolling up by (growth+48) puts the end at the
@@ -1184,7 +1201,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
 
   // ---- Part 2: 56px release, growth+48 at-end hold, Hide/re-arm at 390x700 ----
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(300);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   await browserProof.closeMobileSidebar(page);
 
   // Blur any focused element (a focused textarea pins the bar at p=1 through
@@ -1202,14 +1219,19 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       const active = host.shadowRoot?.activeElement;
       if (active instanceof HTMLElement) active.blur();
     });
-    await delay(150);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const pBefore = await readDockP();
     if (pBefore > 0.25) {
       // The composer region is non-inert at p >= 0.2, so Hide is clickable.
       const hideBtn = element.locator('[data-testid="dock-collapse"]');
       if ((await hideBtn.count()) > 0 && (await hideBtn.isVisible().catch(() => false))) {
         await hideBtn.click().catch(() => undefined);
-        await delay(400);
+        await browserProof.waitForStableGeometry(page, ".play-ui .dock");
       }
     }
     // Scroll away from the story end so follow mode also gives p=0. In hidden
@@ -1223,15 +1245,15 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       8_000,
       "phone bar compact (p <= 0.2) before strip tap",
     );
-    // Let any bar animation settle so the strip geometry is stable.
-    await delay(400);
+    // Wait for the bar animation to settle so the strip geometry is stable.
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
   };
 
   await blurAndLowerBar();
   const stripBtn = element.locator('[data-testid="dock-strip-write"]');
   if ((await stripBtn.count()) > 0 && (await stripBtn.isVisible().catch(() => false))) {
     await stripBtn.click();
-    await delay(300);
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     const pPinned = await readDockP();
     assert.ok(pPinned >= 0.99, `strip tap pins bar to p=1 (got ${pPinned})`);
     evidence.checks.push({ name: "strip-tap-pins", value: pPinned });
@@ -1244,7 +1266,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     // Measure growth with the bar open (the strip tap shows Ideas, and the
     // post-commit re-measure has settled), so the growth+48 hold matches the
     // client's own ramp geometry for this state.
-    await delay(200);
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     const growth = await measureBarGrowth();
     evidence.checks.push({ name: "bar-growth", value: growth });
 
@@ -1297,7 +1319,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     await blurAndLowerBar();
     if ((await stripBtn.count()) > 0 && (await stripBtn.isVisible().catch(() => false))) {
       await stripBtn.click();
-      await delay(300);
+      await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     }
     const geoBefore = await readScrollGeometry();
     if (geoBefore) {
@@ -1316,7 +1338,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
   const stripBtn2 = element.locator('[data-testid="dock-strip-write"]');
   if ((await stripBtn2.count()) > 0 && (await stripBtn2.isVisible().catch(() => false))) {
     await stripBtn2.click();
-    await delay(300);
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
   }
   const ideaCount = await element.locator('[data-testid^="idea-"]').count();
   if (ideaCount > 0) {
@@ -1329,7 +1351,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     });
     const ideaKind = await ideaBtn.getAttribute("data-choice-kind");
     await ideaBtn.click();
-    await delay(200);
+    await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     const composerText = await element.locator('[data-testid="composer-text"]').inputValue();
     assert.ok(
       ideaText && composerText.includes(ideaText.slice(0, 40)),
@@ -1346,7 +1368,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
 
     // Textarea focus collapses Ideas (phone only).
     await element.locator('[data-testid="composer-text"]').click();
-    await delay(200);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const ideasOpenAfterFocus = await element.evaluate((host) => {
       const details = host.shadowRoot?.querySelector('[data-testid="ideas"]');
       return details ? details.hasAttribute("open") : false;
@@ -1379,8 +1406,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     10_000,
     "host root font size 34px at 200% text",
   );
-  await delay(200);
-
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   // Measures Send reachability by real scrolling + hit testing at the current
   // (bottom, p=1) position, then scrolls the story up in small increments to
   // find where prose becomes visible, recording the bar p at that position.
@@ -1393,7 +1424,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     // Send reachability by real scrolling + shadow-root hit testing.
     const send = element.locator('[data-testid="composer-send"]');
     await send.scrollIntoViewIfNeeded().catch(() => undefined);
-    await delay(150);
+    await browserProof.waitForScrollSettled(page);
     const sendState = await element.evaluate((host) => {
       const root = host.shadowRoot;
       const sendBtn = root?.querySelector('[data-testid="composer-send"]');
@@ -1496,7 +1527,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
   ]) {
     const tag = `${vp.width}x${vp.height}`;
     await page.setViewportSize(vp);
-    await delay(300);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await browserProof.closeMobileSidebar(page);
 
     // Open the bar to p=1 by scrolling to the story end (follow mode clamps
@@ -1508,14 +1544,19 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       const active = host.shadowRoot?.activeElement;
       if (active instanceof HTMLElement) active.blur();
     });
-    await delay(150);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await scrollToBottom();
     await waitForCondition(
       async () => (await readDockP()) >= 0.99,
       8_000,
       `bar open at p=1 at the story end for the 200% reachability check at ${tag}`,
     );
-    await delay(300);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
     // State A: normal height at 200% text, bar open at p=1.
     const normalState = await measureReachability(`200pct-normal-${tag}`);
@@ -1548,7 +1589,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     // textarea (a real focus, which pins the bar open at p=1), then shrink the
     // viewport to mimic the visual viewport reduction a keyboard causes.
     await element.locator('[data-testid="composer-text"]').click();
-    await delay(250);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     const activeAfterFocus = await readActiveTestId();
     assert.equal(
       activeAfterFocus,
@@ -1568,8 +1614,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     // measurable; the geometry is recorded either way.
     const keyboardVp = { width: vp.width, height: Math.max(320, Math.round(vp.height * 0.75)) };
     await page.setViewportSize(keyboardVp);
-    await delay(500);
-    // The bar must stay open with the textarea focused.
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    ); // The bar must stay open with the textarea focused.
     const pKeyboard = await readDockP();
     assert.ok(
       pKeyboard >= 0.99,
@@ -1614,12 +1664,22 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
 
     // Restore the viewport and blur the textarea before the next size.
     await page.setViewportSize(vp);
-    await delay(300);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await element.evaluate((host) => {
       const active = host.shadowRoot?.activeElement;
       if (active instanceof HTMLElement) active.blur();
     });
-    await delay(150);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
   }
 
   // Restore the host text size through the same store path.
@@ -1635,13 +1695,12 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     10_000,
     "host root font size restored after 200% check",
   );
-  await delay(200);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(200);
-
+  await browserProof.waitForViewportSettled(page, 390, 700);
   // ---- Part 6: cleanup — phone -> desktop clears inline styles ----
   await page.setViewportSize({ width: 1440, height: 900 });
-  await delay(300);
+  await browserProof.waitForViewportSettled(page, 1440, 900);
   const desktopCleanup = await element.evaluate((host) => {
     const root = host.shadowRoot;
     const dock = root?.querySelector(".play-ui .dock");
@@ -1678,7 +1737,7 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
   evidence.checks.push({ name: "no-page-errors", value: true });
 
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(200);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   return evidence;
 }
 
@@ -1752,7 +1811,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
     20_000,
     "story campaign reader ready for look-turn follow proof",
   );
-  await delay(500);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   const articleInfos = await readArticleInfos();
   assert.ok(articleInfos.length >= 2, `at least two articles rendered (got ${articleInfos.length})`);
@@ -1851,7 +1910,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
       20_000,
       "story campaign reader ready after route interception reload",
     );
-    await delay(500);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
     // Mark every Turn read by scrolling through the story, so the no-spoiler
     // sceneBarTurn fallback (which applies while the latest Turn is unread)
@@ -1865,7 +1924,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
           scroller.dispatchEvent(new Event("scroll"));
         }, top);
       await scrollStoryTo("bottom");
-      await delay(400);
+      await browserProof.waitForScrollSettled(page);
       const geo = await element.evaluate((host) => {
         const scroller = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
         return scroller ? { max: scroller.scrollHeight - scroller.clientHeight } : null;
@@ -1887,9 +1946,9 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
         }
       }
       await scrollStoryTo("top");
-      await delay(400);
+      await browserProof.waitForScrollSettled(page);
       await scrollStoryTo("bottom");
-      await delay(400);
+      await browserProof.waitForScrollSettled(page);
     }
 
     // Ensure Art is on and paint is not off.
@@ -1915,7 +1974,12 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
       }
       await page.keyboard.press("Escape");
       await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-      await delay(300);
+      await element.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
     }
 
     // Scrolls the story scroller so the target Turn's article top sits just
@@ -1937,7 +2001,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
         return true;
       }, turnId);
       assert.ok(ok, `scrolled to Turn ${turnId}`);
-      await delay(600);
+      await browserProof.waitForScrollSettled(page);
     };
 
     for (const vp of [
@@ -1946,7 +2010,12 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
     ]) {
       const tag = `${vp.width}x${vp.height}`;
       await page.setViewportSize(vp);
-      await delay(400);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       if (vp.width <= 860) {
         await browserProof.closeMobileSidebar(page);
       }
@@ -2122,7 +2191,12 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
 
     await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(touchPage);
-    await delay(800);
+    await touchPage.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await closeReleaseAnnouncement(touchPage);
     await openTavolaByKeyboard();
     await browserProof.waitForTavolaScreen(touchPage);
@@ -2236,7 +2310,12 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
         const active = host.shadowRoot?.activeElement;
         if (active instanceof HTMLElement) active.blur();
       });
-      await delay(200);
+      await touchElement.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await turnPageBtn.click();
       await waitForCondition(
         async () => (await readDockP()) >= 0.99,
@@ -2411,7 +2490,7 @@ export async function runResponsiveStep(ctx) {
 
   // CP3 visual shell checks at short-phone and desktop widths, themes, drawers, and earlier pages.
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(400);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   await browserProof.closeMobileSidebar(page);
   const overflow390x700 = await browserProof.measureTavolaOverflow(page);
   assert.equal(
@@ -2618,19 +2697,34 @@ export async function runResponsiveStep(ctx) {
     await page.keyboard.press("Escape");
     await playDrawer.waitFor({ state: "detached", timeout: 10_000 });
     await page.mouse.move(2, 2);
-    await delay(120);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
   };
 
   // Desktop 1440x900 shell fit in visible host area after focus and inner/outer scroll.
   await page.setViewportSize({ width: 1440, height: 900 });
-  await delay(350);
+  await browserProof.waitForViewportSettled(page, 1440, 900);
   await setTheme("theme-dark");
   const desktopFitInitial = await assertShellFit(page, "1440x900 Dark initial");
   await element.locator('[data-testid="here-now-bar"]').focus();
-  await delay(200);
+  await element.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const fitAfterHereFocus = await assertShellFit(page, "1440x900 after here-now focus");
   await element.locator('[data-testid="composer-text"]').focus();
-  await delay(200);
+  await element.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const fitAfterTextareaFocus = await assertShellFit(page, "1440x900 after composer focus");
   await element.evaluate((host) => {
     const root = host.shadowRoot;
@@ -2638,7 +2732,7 @@ export async function runResponsiveStep(ctx) {
     sc.scrollTop = sc.scrollHeight;
     sc.dispatchEvent(new Event("scroll"));
   });
-  await delay(250);
+  await browserProof.waitForScrollSettled(page);
   const fitAfterInnerScrollBottom = await assertShellFit(page, "1440x900 after inner scroll to bottom");
   await element.evaluate((host) => {
     const root = host.shadowRoot;
@@ -2655,7 +2749,12 @@ export async function runResponsiveStep(ctx) {
       outer = outer.parentElement;
     }
   });
-  await delay(300);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const fitAfterInnerAndOuterScroll = await assertShellFit(page, "1440x900 after inner and outer scroll");
   await captureOn(page, "cp3-live-1440-dark.png", ".play-ui", { block: "center" });
   const desktopFitAfterCapture = await assertShellFit(page, "1440x900 Dark after screenshot scroll");
@@ -2664,7 +2763,12 @@ export async function runResponsiveStep(ctx) {
   const desktopFitLight = await assertShellFit(page, "1440x900 Light initial");
   // Light masthead hover check with pointer moved away: no stale grey box after leave.
   await page.mouse.move(2, 2);
-  await delay(200);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const mastBtnLoc = element.locator('[data-testid="masthead-here-button"]');
   const baseCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
     bg: getComputedStyle(btn).backgroundColor,
@@ -2677,14 +2781,24 @@ export async function runResponsiveStep(ctx) {
     `campaign masthead button base background transparent in Light: ${baseCampaignStyle.bg}`,
   );
   await mastBtnLoc.hover();
-  await delay(150);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const hoverCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
     bg: getComputedStyle(btn).backgroundColor,
     hovered: btn.matches(":hover"),
   }));
   assert.equal(hoverCampaignStyle.hovered, true, "campaign button hover state active while pointer over it");
   await page.mouse.move(2, 2);
-  await delay(250);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const afterLeaveCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
     bg: getComputedStyle(btn).backgroundColor,
     color: getComputedStyle(btn).color,
@@ -2704,16 +2818,31 @@ export async function runResponsiveStep(ctx) {
 
   const lookBtnLoc = element.locator('[data-testid="look-button"]');
   await page.mouse.move(2, 2);
-  await delay(150);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const baseLookStyle = await lookBtnLoc.evaluate((btn) => ({
     bg: getComputedStyle(btn).backgroundColor,
     borderColor: getComputedStyle(btn).borderColor,
     color: getComputedStyle(btn).color,
   }));
   await lookBtnLoc.hover();
-  await delay(120);
+  await lookBtnLoc.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   await page.mouse.move(2, 2);
-  await delay(250);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   const afterLeaveLookStyle = await lookBtnLoc.evaluate((btn) => ({
     bg: getComputedStyle(btn).backgroundColor,
     borderColor: getComputedStyle(btn).borderColor,
@@ -2743,7 +2872,7 @@ export async function runResponsiveStep(ctx) {
 
   // Phone 390x700 live reading prose proof: Ideas closed (tucked) and Ideas open.
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(400);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   await browserProof.closeMobileSidebar(page);
   await ensurePhoneDockExpanded(page);
   assert.equal(
@@ -2918,7 +3047,7 @@ export async function runResponsiveStep(ctx) {
   );
   await setTheme("theme-dark");
   await page.setViewportSize({ width: 390, height: 844 });
-  await delay(300);
+  await browserProof.waitForViewportSettled(page, 390, 844);
   await browserProof.closeMobileSidebar(page);
 
   const shortPhoneProse = {
@@ -2956,7 +3085,12 @@ export async function runResponsiveStep(ctx) {
   );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await delay(200);
+  await page.evaluate(
+    () =>
+      new Promise((r) => {
+        requestAnimationFrame(() => requestAnimationFrame(r));
+      }),
+  );
   await openActiveCampaign(page, finiteResult.campaignId);
   await waitForCondition(
     async () => (await element.locator(".play-ui .recap .chap-btn").count()) >= 2,
@@ -3108,7 +3242,7 @@ export async function runResponsiveStep(ctx) {
 
   await captureOn(page, "cp3-earlier-page-1440-dark.png", ".play-ui", { block: "center" });
   await page.setViewportSize({ width: 390, height: 700 });
-  await delay(400);
+  await browserProof.waitForViewportSettled(page, 390, 700);
   await browserProof.closeMobileSidebar(page);
   const earlierOverflow390 = await browserProof.measureTavolaOverflow(page);
   assert.equal(
@@ -3123,7 +3257,7 @@ export async function runResponsiveStep(ctx) {
 
   // Back to where I was returns to live view and announces the computed live chapter number.
   await page.setViewportSize({ width: 1440, height: 900 });
-  await delay(300);
+  await browserProof.waitForViewportSettled(page, 1440, 900);
   await element.locator('[data-testid="page-present"]').click();
   await waitForCondition(
     async () => {
@@ -3182,7 +3316,12 @@ export async function runResponsiveStep(ctx) {
     const zoomPage = zoomContext.pages()[0] ?? (await zoomContext.newPage());
     await zoomPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(zoomPage);
-    await delay(800);
+    await zoomPage.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await closeReleaseAnnouncement(zoomPage);
     await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(zoomPage);
@@ -3202,7 +3341,7 @@ export async function runResponsiveStep(ctx) {
     assert.equal(openedBaselineZoom.screen, "play", "baseline story campaign opens in Play at 100%");
     await browserProof.closeMobileSidebar(zoomPage);
     await zoomPage.setViewportSize({ width: 390, height: 844 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(zoomPage, 390, 844);
     await browserProof.closeMobileSidebar(zoomPage);
     await ensurePhoneDockExpanded(zoomPage);
     await ensureLiveInstantRevealed(zoomPage);
@@ -3246,7 +3385,7 @@ export async function runResponsiveStep(ctx) {
     assert.equal(opened.screen, "play", "story campaign opens in Play at 200% text");
     await browserProof.closeMobileSidebar(zoomPage);
     await zoomPage.setViewportSize({ width: 390, height: 844 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(zoomPage, 390, 844);
     await browserProof.closeMobileSidebar(zoomPage);
     await ensurePhoneDockExpanded(zoomPage);
     const zoomFonts = await readComputedFonts(zoomPage);
@@ -3347,7 +3486,7 @@ export async function runResponsiveStep(ctx) {
     await captureOn(zoomPage, "cp3-zoom200-reading-390.png", ".play-ui", { block: "nearest" });
 
     await zoomPage.setViewportSize({ width: 1440, height: 900 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(zoomPage, 1440, 900);
     const desktopTurnContainmentAt200 = await zoomPage.evaluate(() => {
       const host = document.querySelector("marinara-capability-tavola");
       const root = host?.shadowRoot;

@@ -39,6 +39,7 @@ import {
 import { parseRequestedStepIds, resolveStepSelection } from "./harness/steps.mjs";
 import { summaryMarkdown } from "./harness/summary.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
+import { runWithCtx } from "./harness/ctx.mjs";
 import {
   apiFetch,
   auditTlsVerificationEnv,
@@ -342,7 +343,7 @@ async function main() {
     const started = Date.now();
     progress.start(label);
     try {
-      const result = await fn(ctx);
+      const result = await runWithCtx(ctx, () => fn(ctx));
       phaseRecord.status = "passed";
       phaseRecord.durationMs = Date.now() - started;
       progress.pass(label, { durationMs: phaseRecord.durationMs });
@@ -413,7 +414,7 @@ async function main() {
       }
       return checkRequiredAssertions(manifest, recorded);
     };
-    const stepPromise = Promise.resolve().then(() => fn(ctx));
+    const stepPromise = Promise.resolve().then(() => runWithCtx(ctx, () => fn(ctx)));
     const watchdog = createStepWatchdog({
       timeoutMs: stepTimeoutMs(id),
       label,

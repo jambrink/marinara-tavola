@@ -73,7 +73,12 @@ async function closeEnginePanels(page) {
   }
   if ((await page.locator(panelSelector).count()) > 0) {
     await page.keyboard.press("Escape");
-    await delay(250);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
   }
 }
 
@@ -278,7 +283,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
   const captureFull = async (name) => {
     await browserProof.dismissToasts(page);
-    await delay(250);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
     screenshots.push(name);
   };
@@ -298,7 +308,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
   try {
     await page.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(page);
-    await delay(800);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await closeReleaseAnnouncement(page);
     await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(page);
@@ -338,7 +353,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     // A. First-time hints: exact storage shape, one per Turn, irrelevance hides
     //    with no replacement, Got it retires permanently across reload.
     await page.setViewportSize({ width: 1440, height: 700 });
-    await delay(350);
+    await browserProof.waitForViewportSettled(page, 1440, 700);
     const turnHint = element.locator('[data-testid="hint-turn"]');
     await turnHint.waitFor({ state: "visible", timeout: 15_000 }).catch(async (error) => {
       const debug = await element.evaluate((host) => ({
@@ -366,7 +381,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       5_000,
       "turn hint hides on page change without any replacement hint",
     );
-    await delay(350);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(await element.locator("[data-hint]").count(), 0, "no replacement hint after delay");
     const slotAfterHide = await readStorageJson(page, HINTS_KEY);
     assert.equal(slotAfterHide.turnId, openingTurnId, "irrelevant hide keeps Turn slot consumed");
@@ -385,7 +405,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       5_000,
       "Got it dismisses turn hint",
     );
-    await delay(300);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(await element.locator("[data-hint]").count(), 0, "Got it spawns no replacement hint");
     const focusAfterGotIt = await element.evaluate((host) => {
       const root = host.shadowRoot;
@@ -417,8 +442,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     // B. Play notes public default Off (0.4.0), Look override On/Off,
     //    Turn-keyed rating, reload persistence, and History unchanged.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(300);
-
+    await browserProof.waitForViewportSettled(page, 1440, 900);
     // Default Off: no turn notes in Play, Look shows playnotes-off pressed.
     assert.equal(
       await element.locator('[data-testid="turn-notes"]').count(),
@@ -664,7 +688,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     //    collapsed. Summary clicks only open/close the panel and never write
     //    ideasHidden. Scroll never writes either, and drafts survive.
     await page.setViewportSize({ width: 390, height: 700 });
-    await delay(350);
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await ensurePhoneDockExpandedLocal(page, element);
     await openLook(page, element);
     await element.locator('[data-testid="ideas-shown"]').click();
@@ -789,9 +813,9 @@ export async function runCp6LookMotionHintsProof(ctx) {
     assert.equal(ideasAriaControls, "tavola-ideas-panel", "CP4 summary aria-controls preserved");
     await focusStoryScroller(page);
     await scrollStoryTo(page, "top");
-    await delay(120);
+    await browserProof.waitForScrollSettled(page);
     await scrollStoryTo(page, "bottom");
-    await delay(200);
+    await browserProof.waitForScrollSettled(page);
     assert.equal(
       (await readStorageJson(page, PREFS_KEY)).ideasHidden,
       false,
@@ -820,7 +844,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
     //    no Off, never writes Engine settings or localStorage fallback.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    await delay(350);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     await openCp6Campaign();
     assert.ok(
       initialHostReduce !== null && typeof initialHostReduce === "boolean",
@@ -839,7 +868,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
     await setHostReduce(page, false);
     await setLookMotion("motion-match");
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    await delay(100);
+    await page.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(
       await reducedClassPresent(element),
       false,
@@ -926,7 +960,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       window.dispatchEvent(new StorageEvent("storage", { key: "marinara-engine-ui" }));
       return raw;
     });
-    await delay(200);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.equal(
       await reducedClassPresent(element),
       false,
@@ -1459,7 +1493,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       { width: 390, height: 667, label: "390x667" },
     ]) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await delay(400);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await browserProof.closeMobileSidebar(page);
 
       const framing = await element.evaluate((host) => {
@@ -1713,7 +1752,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
     // Look modal above check hint at 390x700: layout inert, hint unfocusable, Tab contained, Escape restores.
     await page.setViewportSize({ width: 390, height: 700 });
-    await delay(300);
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await browserProof.closeMobileSidebar(page);
     await openLook(page, element);
     assert.equal(
@@ -1731,7 +1770,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
     // Use (Roll) retires check hint permanently, so next check Turn shows no check hint.
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(350);
+    await browserProof.waitForViewportSettled(page, 1440, 900);
     const checkRollBtn = element.locator('[data-testid="check-roll"]');
     await checkRollBtn.scrollIntoViewIfNeeded();
     await checkRollBtn.click();
@@ -1748,7 +1787,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       text: `Cross the flooded stair again. ${SCRIPTED_MARKERS.checkRoll}`,
     });
     await element.locator('[data-testid="pending-check"]').waitFor({ state: "visible", timeout: 40_000 });
-    await delay(350);
+    await element.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
     assert.equal(
       await element.locator('[data-testid="hint-check"]').count(),
       0,
@@ -1774,7 +1818,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     await browserProof.reloadTavola(page);
     await openCp6Campaign();
     await page.setViewportSize({ width: 390, height: 700 });
-    await delay(400);
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await browserProof.closeMobileSidebar(page);
     const checkHint2 = element.locator('[data-testid="hint-check"]');
     await checkHint2.waitFor({ state: "visible", timeout: 15_000 });
@@ -1792,8 +1836,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       sc.dispatchEvent(new Event("scroll"));
     });
     await element.locator('[data-testid="slim-check-roll"]').waitFor({ state: "visible", timeout: 5_000 });
-    await delay(250);
-
+    await browserProof.waitForScrollSettled(page);
     const slimSetup = await element.evaluate((host) => {
       const root = host.shadowRoot;
       const sc = root.querySelector('[data-testid="story-scroll"]');
@@ -1824,7 +1867,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       null,
       `scroll position found with hint visible and inline Roll clipped below scroller: ${JSON.stringify(slimSetup)}`,
     );
-    await delay(300);
+    await browserProof.waitForScrollSettled(page);
 
     const preSlim = await element.evaluate((host) => {
       const root = host.shadowRoot;
@@ -1894,7 +1937,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     await captureFull("cp6-check-hint-slim-focus-390x700.png");
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(350);
+    await browserProof.waitForViewportSettled(page, 1440, 900);
     const backOffBtn = element.locator('[data-testid="check-back-off"]').first();
     await backOffBtn.scrollIntoViewIfNeeded();
     await backOffBtn.click();
@@ -1979,7 +2022,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
     try {
       await pPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.dismissOnboarding(pPage);
-      await delay(800);
+      await pPage.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await closeReleaseAnnouncement(pPage);
       await pPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.ensureTavolaOpen(pPage);
@@ -1990,7 +2038,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
       // Create campaign at wide size for setup speed, then mount Play fresh at 390x700 tucked.
       await pPage.setViewportSize({ width: 1440, height: 900 });
-      await delay(300);
+      await browserProof.waitForViewportSettled(pPage, 1440, 900);
       await browserProof.backToCampaigns(pPage);
       // No global-defaults reset: the Narrator connection is picked explicitly.
       await browserProof.newCampaignViaUi(pPage);
@@ -2017,7 +2065,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       );
 
       await pPage.setViewportSize({ width: 390, height: 700 });
-      await delay(300);
+      await browserProof.waitForViewportSettled(pPage, 390, 700);
       await browserProof.closeMobileSidebar(pPage);
       // Fresh first-time hint storage so first claim happens on phone at first mount after reload.
       await pPage.evaluate((key) => window.localStorage.removeItem(key), HINTS_KEY);
@@ -2121,7 +2169,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
       });
       if (stripClickable) {
         await pElement.locator('[data-testid="dock-strip-write"]').click();
-        await delay(250);
+        await browserProof.waitForStableGeometry(pPage, ".play-ui .dock");
       }
       const phoneAct = await browserProof.sendActViaUi(pPage, {
         kind: "do",
@@ -2229,8 +2277,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
         "host root font size 34px at 200% text",
       );
       await hereHint.waitFor({ state: "visible", timeout: 10_000 });
-      await delay(250);
-
+      await pPage.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       const measureZoomHintBudget = (doScrollProbe) =>
         pElement.evaluate((host, doProbe) => {
           const root = host.shadowRoot;
@@ -2508,8 +2560,8 @@ export async function runCp6LookMotionHintsProof(ctx) {
         );
       }
 
-      // Prove layout holds after a settle window (rAF/scroll/ResizeObserver effects).
-      await delay(200);
+      // Prove layout holds after rAF/scroll/ResizeObserver effects settle.
+      await browserProof.waitForStableGeometry(page, ".hint-slot");
       const settledZoomMeasure = await measureZoomHintBudget(false);
       assert.equal(
         settledZoomMeasure.hintCardBottomAtOrAboveInnerHeight,
@@ -2528,7 +2580,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       );
 
       await browserProof.dismissToasts(pPage);
-      await delay(200);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await pPage.screenshot({
         path: path.join(ctx.evidenceDir, "cp6-phone-200pct-hint-390x700.png"),
         fullPage: false,
@@ -2544,7 +2601,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
           const hint = root.querySelector(".hint-slot [data-hint]");
           if (hint && hint.scrollHeight > hint.clientHeight + 1) hint.scrollTop = hint.scrollHeight;
         });
-        await delay(120);
+        await browserProof.waitForScrollSettled(pPage);
         const scrolledCheck = await measureZoomHintBudget(false);
         assert.equal(
           scrolledCheck.dockFootAllButtonsAtOrAboveInnerHeight,
@@ -2632,7 +2689,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
     // J. Real two-tab stale-write retirement test in one browser context
     //    (shared localStorage, real browser storage events, no page reloads between steps).
     await page.setViewportSize({ width: 1440, height: 900 });
-    await delay(300);
+    await browserProof.waitForViewportSettled(page, 1440, 900);
     await browserProof.reloadTavola(page);
     await openCp6Campaign();
     await page.evaluate(
@@ -2652,7 +2709,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
     try {
       await tab2.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.dismissOnboarding(tab2);
-      await delay(500);
+      await tab2.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await closeReleaseAnnouncement(tab2);
       await browserProof.ensureTavolaOpen(tab2);
       await browserProof.waitForTavolaScreen(tab2);
@@ -2724,7 +2786,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
         8_000,
         "stale whole-object write repaired and converged across both tabs",
       );
-      await delay(300);
+      await page.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       assert.equal(await element.locator("[data-hint]").count(), 0, "Tab 1 still shows no hint after repair");
       assert.equal(
         await tab2Element.locator("[data-hint]").count(),
@@ -2873,7 +2940,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
 
       await cPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
       await browserProof.dismissOnboarding(cPage);
-      await delay(600);
+      await cPage.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       await closeReleaseAnnouncement(cPage);
       await browserProof.ensureTavolaOpen(cPage);
       await browserProof.waitForTavolaScreen(cPage);
@@ -2903,7 +2975,7 @@ export async function runCp6LookMotionHintsProof(ctx) {
         timeout: 5_000,
       });
       // hasOlderUnloaded is true right now, yet chapterCount is 1 so chapters never claims.
-      await delay(400);
+      await cPage.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       assert.equal(
         await cElement.locator('[data-testid="hint-chapters"]').count(),
         0,
@@ -2933,7 +3005,12 @@ export async function runCp6LookMotionHintsProof(ctx) {
       const articlesAfter = await cElement.locator("article[data-turn-id]").count();
       assert.equal(articlesAfter, 40, "both Chapter 1 chunks render 40 Turns after Load earlier");
       assert.equal(chapterReaderServedEarlier, 1, "Load earlier made one earlier-chunk reader request");
-      await delay(300);
+      await cElement.evaluate(
+        () =>
+          new Promise((r) => {
+            requestAnimationFrame(() => requestAnimationFrame(r));
+          }),
+      );
       assert.equal(await cElement.locator('[data-testid="hint-chapters"]').count(), 0);
       assert.equal(await cElement.locator("[data-hint]").count(), 0);
       const slotAfterPage = await readStorageJson(cPage, HINTS_KEY);

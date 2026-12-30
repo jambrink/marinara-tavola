@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { TAVOLA_SCENE_NEGATIVE_PROMPT } from "../../../src/core/art-generation.ts";
 import { makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
 import * as browserProof from "../browser-proof.mjs";
-import { delay, restartEngine } from "../support.mjs";
+import { restartEngine } from "../support.mjs";
 import {
   openActiveCampaign,
   parseStoredData,
@@ -263,7 +263,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
   const screenshots = [];
   const capture = async (name) => {
     await browserProof.dismissToasts(page).catch(() => undefined);
-    await delay(250);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
     screenshots.push(name);
   };
@@ -489,7 +489,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         scroller.dispatchEvent(new Event("scroll"));
       }
     });
-    await delay(300);
+    await browserProof.waitForScrollSettled(page);
     const artDomState = await element.evaluate((host, assetId) => {
       const root = host.shadowRoot;
       const ui = root?.querySelector(".play-ui");
@@ -618,6 +618,34 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         state: "visible",
         timeout: 20_000,
       });
+    // Diagnostic: capture the art DOM state before waiting for the background layer.
+    const preLayerDom = await element.evaluate((host, assetId) => {
+      const root = host.shadowRoot;
+      const ui = root?.querySelector(".play-ui");
+      return {
+        expectedAssetId: assetId,
+        dataArt: ui?.getAttribute("data-art") ?? null,
+        dataPaint: ui?.getAttribute("data-paint") ?? null,
+        allLayers: [...(ui?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map(
+          (n) => ({
+            assetId: n.getAttribute("data-asset-id"),
+            opacity: getComputedStyle(n).opacity,
+            display: getComputedStyle(n).display,
+            visibility: getComputedStyle(n).visibility,
+            rect: n.getBoundingClientRect().toJSON(),
+          }),
+        ),
+        allSceneArt: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((n) =>
+          n.getAttribute("data-asset-id"),
+        ),
+        dockReaderReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+      };
+    }, generatedPlaceAsset);
+    await writeFile(
+      path.join(ctx.evidenceDir, "cp8-pre-layer-dom.json"),
+      JSON.stringify(preLayerDom, null, 2) + "\n",
+      "utf8",
+    );
     await element
       .locator(`[data-testid="painting-background-layer"][data-asset-id="${generatedPlaceAsset}"]`)
       .waitFor({ state: "visible", timeout: 20_000 });
@@ -673,7 +701,15 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await element.locator('[data-testid="paint-confirm-discard"]').click();
     await element.locator('[data-testid="paint-dialog"]').waitFor({ state: "detached", timeout: 10_000 });
     await releaseHeldGeneration(page);
-    await delay(300);
+    // Wait for the client to process the released-but-discarded result:
+    // the paint-requesting indicator clears and the DOM stabilizes. Replaces
+    // the old fixed 300ms sleep.
+    await waitForCondition(
+      async () => (await element.locator('[data-testid="paint-requesting"]').count()) === 0,
+      10_000,
+      "paint-requesting cleared after discard",
+    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     assert.equal(
       await currentPlaceAssetId(ctx, campaignId),
       beforeDiscardAsset,
@@ -808,7 +844,15 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       beforeProviderFailure.backgroundGenerations + 1,
       "one explicit failed generation attempt",
     );
-    await delay(500);
+    // Wait for any pending generation requests to settle before asserting no
+    // automatic retry. Double-rAF confirms the client processed the failure;
+    // the call-summary comparison then proves no retry was dispatched.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await waitForCondition(
+      async () => (await callSummary(page)) !== null,
+      5_000,
+      "call summary readable after failed generation",
+    );
     assert.deepEqual(await callSummary(page), afterFailure, "no automatic paid retry follows failure");
     assert.equal(await currentPlaceAssetId(ctx, campaignId), assetBeforeMismatch);
     results.failureRetention = {
