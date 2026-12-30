@@ -1957,6 +1957,43 @@ export function recordsCorrectionTarget(
   return "people";
 }
 
+// The correction drawer target the records-failure Correct action opens: the
+// first record of the section the failure route intends, so the matching form
+// opens directly with no model call. Returns null when the head snapshot has
+// no correctable record at all.
+export interface RecordsFailureCorrectionTarget {
+  kind: "npc" | "quest" | "fact";
+  id: string;
+  label: string;
+}
+
+export function recordsFailureCorrectionTarget(
+  snapshot:
+    | {
+        npcs?: readonly { id: string; name: string; knownToPlayer?: boolean }[];
+        quests?: readonly { id: string; title: string }[];
+        facts?: readonly { id: string; text: string }[];
+      }
+    | null
+    | undefined,
+): RecordsFailureCorrectionTarget | null {
+  if (!snapshot) return null;
+  const section = recordsCorrectionTarget(snapshot);
+  if (section === "people") {
+    const npc = snapshot.npcs?.[0];
+    if (!npc) return null;
+    return { kind: "npc", id: npc.id, label: npcDisplayLabel(npc) };
+  }
+  if (section === "quests") {
+    const quest = snapshot.quests?.[0];
+    if (!quest) return null;
+    return { kind: "quest", id: quest.id, label: quest.title };
+  }
+  const fact = snapshot.facts?.[0];
+  if (!fact) return null;
+  return { kind: "fact", id: fact.id, label: fact.text };
+}
+
 // Records sections shown in the Records subview switch.
 export type RecordsSection = "people" | "quests" | "world" | "facts";
 

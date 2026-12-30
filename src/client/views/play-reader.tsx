@@ -71,7 +71,7 @@ import {
   playerSayLine,
   publicCheckActionText,
   readTurnFlagsForChain,
-  recordsCorrectionTarget,
+  recordsFailureCorrectionTarget,
   recordsFailureNotice,
   recordsRecoveryRegenerateEligible,
   RECORDS_FAILURE_NOTICE_CODE,
@@ -263,6 +263,11 @@ export interface PlayReaderViewProps {
   historyContent: ReactNode;
   recordsContent: ReactNode;
   settingsContent: ReactNode;
+  // A correction drawer target requested from outside this view (the History
+  // records-failure Correct link). The drawer stack lives here, so the request
+  // arrives as a prop and is acknowledged once the drawer opens.
+  openCorrectionTarget?: CorrectionDrawerTarget | null;
+  onOpenCorrectionTargetHandled?: () => void;
   gmNotesOn: boolean;
   correctionLocked: boolean;
   onCorrectionCommitted: (nextHeadTurnId: string) => Promise<void>;
@@ -388,6 +393,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     historyContent,
     recordsContent,
     settingsContent,
+    openCorrectionTarget = null,
+    onOpenCorrectionTargetHandled,
     gmNotesOn,
     correctionLocked,
     onCorrectionCommitted,
@@ -931,6 +938,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const popDrawer = () => {
     setDrawerStack((previous) => previous.slice(0, -1));
   };
+
+  // Opens the correction drawer when the parent requests a target (the History
+  // records-failure Correct link). The trigger is unknown here, so focus
+  // returns to the fallback control when the drawer closes. The ref guard
+  // keeps a re-run effect from opening the same request twice.
+  const handledCorrectionTargetRef = useRef<CorrectionDrawerTarget | null>(null);
+  useEffect(() => {
+    if (!openCorrectionTarget) return;
+    if (handledCorrectionTargetRef.current === openCorrectionTarget) return;
+    handledCorrectionTargetRef.current = openCorrectionTarget;
+    openDrawer({ kind: "correction", target: openCorrectionTarget }, null);
+    onOpenCorrectionTargetHandled?.();
+  }, [openCorrectionTarget, onOpenCorrectionTargetHandled]);
 
   const notesInDrawer = currentDrawer?.kind === "notes";
 
@@ -2269,7 +2289,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   };
   const recordsFailure = headTurnView ? recordsFailureNotice(headTurnView.notices) : null;
   const recordsRecoveryEligible = recordsRecoveryRegenerateEligible(headTurnView?.kind);
-  const recordsCorrectionTab = recordsCorrectionTarget(headTurnView?.stateAfter);
+  const recordsFailureTarget = recordsFailureCorrectionTarget(headTurnView?.stateAfter);
   const planOutputExhausted = planOutputExhaustedNotice(headTurnView?.stateAfter);
 
   const ambientTurn =
@@ -4235,13 +4255,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         >
                           History
                         </button>
-                        <button
-                          type="button"
-                          data-testid="records-failed-correct"
-                          onClick={() => onSubviewChange({ kind: "records", section: recordsCorrectionTab })}
-                        >
-                          Correct
-                        </button>
+                        {recordsFailureTarget ? (
+                          <button
+                            type="button"
+                            data-testid="records-failed-correct"
+                            onClick={(event) =>
+                              openCorrectionForTarget(recordsFailureTarget, event.currentTarget)
+                            }
+                          >
+                            Correct
+                          </button>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>

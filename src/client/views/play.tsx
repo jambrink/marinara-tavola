@@ -92,7 +92,7 @@ import {
   parseStoredOpeningState,
   parseStoredRegenerateState,
   PLAY_SUBVIEW_PLAY,
-  recordsCorrectionTarget,
+  recordsFailureCorrectionTarget,
   regenerateErrorOffersCheckAgain,
   regenerateRequestLocked,
   regenerateRequestPayload,
@@ -118,6 +118,7 @@ import {
 } from "../pure.ts";
 import type { TavolaCapabilityProps } from "../props.ts";
 import { CampaignView } from "./campaign.tsx";
+import type { CorrectionDrawerTarget } from "./correction-drawer.tsx";
 import { HistoryView, type RegenerateOutcome } from "./history.tsx";
 import { SettingsView } from "./settings.tsx";
 import { ErrorBox, useConnectionModel } from "./shared.tsx";
@@ -301,6 +302,10 @@ export function PlayView({
   const [sending, setSending] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
   const [subview, setSubview] = useState<PlaySubview>(PLAY_SUBVIEW_PLAY);
+  // A correction drawer target requested from the History records-failure
+  // Correct link. The drawer stack lives in PlayReaderView, which opens it
+  // and acknowledges through onOpenCorrectionTargetHandled.
+  const [correctionDrawerTarget, setCorrectionDrawerTarget] = useState<CorrectionDrawerTarget | null>(null);
   const [gmNotesOn, setGmNotesOn] = useState<boolean>(() =>
     parseGmNotesFlag(readSessionValue(gmNotesStorageKey(campaignId))),
   );
@@ -2068,7 +2073,7 @@ export function PlayView({
         }
       : null;
   const pendingCheck = turn?.stateAfter.pendingCheck ?? null;
-  const recordsCorrectionTab = recordsCorrectionTarget(turn?.stateAfter);
+  const recordsFailureTarget = recordsFailureCorrectionTarget(turn?.stateAfter);
   const turnLost = detail?.progress?.turnLost ?? null;
   const headMissingActive = detail?.state === "active" && detail.headTurn === null;
   const connectionMissing = detail?.campaign != null && detail.campaign.narratorConnectionId === null;
@@ -2261,7 +2266,9 @@ export function PlayView({
       onHeadMoved={applyHeadMoved}
       onRefreshHead={refreshDetail}
       onCampaignUpdated={applyCampaignWrite}
-      onOpenCorrection={() => setSubview({ kind: "records", section: recordsCorrectionTab })}
+      onOpenCorrection={() => {
+        if (recordsFailureTarget) setCorrectionDrawerTarget(recordsFailureTarget);
+      }}
       onAnnounce={onAnnounce}
     />
   ) : null;
@@ -2505,6 +2512,8 @@ export function PlayView({
               onBack={onBack}
               onAnnounce={onAnnounce}
               historyContent={historyView}
+              openCorrectionTarget={correctionDrawerTarget}
+              onOpenCorrectionTargetHandled={() => setCorrectionDrawerTarget(null)}
               recordsContent={
                 <CampaignView
                   campaignId={campaignId}
