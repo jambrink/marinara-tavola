@@ -340,7 +340,7 @@ function validateOptionalText(
   return true;
 }
 
-function validateConnectionId(
+export function validateConnectionId(
   value: unknown,
   path: string,
   errors: ValidationIssue[],

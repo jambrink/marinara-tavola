@@ -35,6 +35,14 @@ import {
   type ProgressNode,
 } from "../core/progress.ts";
 import type { TurnDocument } from "../core/turn.ts";
+import {
+  DEFAULT_TAVOLA_SETTINGS,
+  TAVOLA_SETTINGS_DOCUMENT_ID,
+  TAVOLA_SETTINGS_KEYS,
+  tavolaSettingsFromInput,
+  validateTavolaSettingsFields,
+  type TavolaSettings,
+} from "../core/settings.ts";
 import type {
   CapabilityDocumentRecord,
   CapabilityDocumentStore,
@@ -128,6 +136,9 @@ export const CAMPAIGN_BODY_MAX_BYTES =
 export const OPENING_BODY_MAX_BYTES = 16 * 1024;
 export const TURN_BODY_MAX_BYTES = 16 * 1024;
 export const CORRECTION_BODY_MAX_BYTES = 32 * 1024;
+// Five 200-code-point connection ids plus two booleans and one enum, with
+// headroom for JSON escaping; far below the Engine's own request body limit.
+export const SETTINGS_BODY_MAX_BYTES = 16 * 1024;
 
 const CAMPAIGN_SUMMARY_LIMIT = 200;
 const CAMPAIGN_SUMMARY_TITLE_MAX = 120;
@@ -334,6 +345,16 @@ function storedInvalid(): RouteResult {
   };
 }
 
+function storedSettingsInvalid(): RouteResult {
+  return {
+    status: 500,
+    body: {
+      error: ROUTE_ERROR_CODES.storedInvalid,
+      message: "The stored Tavola settings document is not valid.",
+    },
+  };
+}
+
 function campaignNotReady(): RouteResult {
   return {
     status: 409,
@@ -417,6 +438,31 @@ export function validateSelectLineBody(body: unknown): SelectLineBodyValidation 
   }
   if (issues.length > 0) return bodyValidationFailure(issues);
   return { ok: true, expectedHeadRequestId };
+}
+
+export type TavolaSettingsPutBodyValidation =
+  | { ok: true; value: { expectedRevision: number | null; settings: TavolaSettings } }
+  | { ok: false; issues: ValidationIssue[] };
+
+// PUT /settings replaces the whole settings shape. expectedRevision is the
+// revision the client last read: null when no settings document exists yet,
+// otherwise the document revision it based its edit on.
+export function validateTavolaSettingsPutBody(body: unknown): TavolaSettingsPutBodyValidation {
+  const checked = plainBodyValidator(body, ["expectedRevision", ...TAVOLA_SETTINGS_KEYS]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  let expectedRevision: number | null = null;
+  if (input.expectedRevision === null) {
+    expectedRevision = null;
+  } else if (!isPositiveInteger(input.expectedRevision)) {
+    issues.push(issue("expectedRevision", "expectedRevision.invalid"));
+  } else {
+    expectedRevision = input.expectedRevision as number;
+  }
+  validateTavolaSettingsFields(input, issues);
+  if (issues.length > 0) return bodyValidationFailure(issues);
+  return { ok: true, value: { expectedRevision, settings: tavolaSettingsFromInput(input) } };
 }
 
 function isDuplicateError(error: unknown): boolean {
@@ -704,6 +750,70 @@ export class TavolaService {
     } catch {
       return { status: 200, body: { model: null, available: false } };
     }
+  }
+
+  // Tavola-wide settings. GET returns the built-in defaults without writing
+  // when no settings document exists yet. PUT replaces the whole shape with
+  // compare-and-set semantics under the settings queue key.
+  async handleGetTavolaSettings(): Promise<RouteResult> {
+    const read = await this.store.readTavolaSettingsRecord();
+    if (!read.ok) return storedSettingsInvalid();
+    if (read.record === null || read.settings === null) {
+      return { status: 200, body: { settings: DEFAULT_TAVOLA_SETTINGS, revision: null } };
+    }
+    return { status: 200, body: { settings: read.settings, revision: read.record.revision } };
+  }
+
+  async handlePutTavolaSettings(body: unknown): Promise<RouteResult> {
+    if (jsonByteLength(body) > SETTINGS_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateTavolaSettingsPutBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    const { expectedRevision, settings } = validation.value;
+    // The document is Tavola-wide, so it serializes on its own queue key; no
+    // campaign id can equal it because campaign ids follow their own pattern.
+    return this.queue.run(TAVOLA_SETTINGS_DOCUMENT_ID, async () => {
+      const read = await this.store.readTavolaSettingsRecord();
+      if (!read.ok) return storedSettingsInvalid();
+      const currentRevision = read.record === null ? null : read.record.revision;
+      if (currentRevision !== expectedRevision) {
+        return {
+          status: 409,
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision },
+        };
+      }
+      const now = this.nowIso();
+      if (read.record === null) {
+        let created: CapabilityDocumentRecord;
+        try {
+          created = await this.store.createTavolaSettings(settings, now);
+        } catch (error) {
+          if (!isDuplicateError(error)) throw error;
+          // A concurrent create won the race; report its revision.
+          const latest = await this.store.readTavolaSettingsRecord();
+          return {
+            status: 409,
+            body: {
+              error: ROUTE_ERROR_CODES.conflict,
+              currentRevision: latest.ok && latest.record !== null ? latest.record.revision : null,
+            },
+          };
+        }
+        return { status: 200, body: { settings, revision: created.revision } };
+      }
+      // The equality check above makes read.record.revision the expected revision.
+      const saved = await this.store.updateTavolaSettings(settings, read.record.revision, now);
+      if (!saved) {
+        const latest = await this.store.readTavolaSettingsRecord();
+        return {
+          status: 409,
+          body: {
+            error: ROUTE_ERROR_CODES.conflict,
+            currentRevision: latest.ok && latest.record !== null ? latest.record.revision : null,
+          },
+        };
+      }
+      return { status: 200, body: { settings, revision: saved.revision } };
+    });
   }
 
   private chapterSavePointSkipped(campaign: Campaign, turn: TurnDocument): boolean {

@@ -74,6 +74,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns/:id/turns/:turnId/speaker-labels",
       "GET /connections/:connectionId",
       "GET /jobs/:jobId",
+      "GET /settings",
       "GET /setup-jobs/:jobId",
       "PATCH /campaigns/:id",
       "PATCH /campaigns/:id/save-points/:savePointId",
@@ -103,6 +104,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /setup-jobs/:jobId/cancel",
       "POST /setup-jobs/guided",
       "POST /setup-jobs/pitch",
+      "PUT /settings",
     ],
   );
 

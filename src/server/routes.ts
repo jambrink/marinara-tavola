@@ -49,6 +49,16 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     },
     {
       method: "GET",
+      path: "/settings",
+      handler: wrap(() => service.handleGetTavolaSettings()),
+    },
+    {
+      method: "PUT",
+      path: "/settings",
+      handler: wrap((context) => service.handlePutTavolaSettings(context.body)),
+    },
+    {
+      method: "GET",
       path: "/art/owners",
       handler: wrap((context) => service.handleGetArtOwners(context.query)),
     },

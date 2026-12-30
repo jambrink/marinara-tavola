@@ -21,6 +21,12 @@ import {
   validateTurnDocument,
   type TurnDocument,
 } from "../core/turn.ts";
+import {
+  TAVOLA_SETTINGS_DOCUMENT_ID,
+  TAVOLA_SETTINGS_DOCUMENT_KIND,
+  validateTavolaSettingsDocument,
+  type TavolaSettings,
+} from "../core/settings.ts";
 import type { CapabilityDocumentRecord, CapabilityDocumentStore } from "./host-types.ts";
 import {
   TurnClassificationCache,
@@ -70,6 +76,15 @@ export type TurnRecordRead =
       reason: UnsupportedDocumentReason;
       record: CapabilityDocumentRecord;
       schemaVersion: number | null;
+      errors: ValidationIssue[];
+    };
+
+export type TavolaSettingsRecordRead =
+  | { ok: true; record: CapabilityDocumentRecord | null; settings: TavolaSettings | null }
+  | {
+      ok: false;
+      reason: "invalid";
+      record: CapabilityDocumentRecord;
       errors: ValidationIssue[];
     };
 
@@ -361,6 +376,51 @@ export class TavolaDocumentStore {
 
   async removeProgressIfPresent(campaignId: string): Promise<boolean> {
     return this.removeIfPresent(progressDocumentIdForCampaign(campaignId));
+  }
+
+  // The Tavola-wide settings singleton. It is read and written by its fixed
+  // document id, never listed, and it is not part of any campaign backup.
+  async readTavolaSettingsRecord(): Promise<TavolaSettingsRecordRead> {
+    const record = await this.documents.getById(PACKAGE_ID, TAVOLA_SETTINGS_DOCUMENT_ID);
+    if (!record) return { ok: true, record: null, settings: null };
+    const validation = validateTavolaSettingsDocument(record.data);
+    if (!validation.ok) {
+      return { ok: false, reason: "invalid", record, errors: validation.errors };
+    }
+    return { ok: true, record, settings: validation.value };
+  }
+
+  async createTavolaSettings(settings: TavolaSettings, now: string): Promise<CapabilityDocumentRecord> {
+    const validation = validateTavolaSettingsDocument(settings);
+    if (!validation.ok) throw new StoreValidationError("Tavola settings document is invalid.");
+    return this.documents.create({
+      id: TAVOLA_SETTINGS_DOCUMENT_ID,
+      packageId: PACKAGE_ID,
+      kind: TAVOLA_SETTINGS_DOCUMENT_KIND,
+      name: "Tavola settings",
+      description: "",
+      data: validation.value,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  async updateTavolaSettings(
+    settings: TavolaSettings,
+    expectedRevision: number,
+    now: string,
+  ): Promise<CapabilityDocumentRecord | null> {
+    const validation = validateTavolaSettingsDocument(settings);
+    if (!validation.ok) throw new StoreValidationError("Tavola settings document is invalid.");
+    return this.documents.update({
+      id: TAVOLA_SETTINGS_DOCUMENT_ID,
+      packageId: PACKAGE_ID,
+      expectedRevision,
+      name: "Tavola settings",
+      description: "",
+      data: validation.value,
+      updatedAt: now,
+    });
   }
 
   // Turn documents are read by known id. Listing the turn kind is allowed only
