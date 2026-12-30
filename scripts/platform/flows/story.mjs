@@ -39,6 +39,7 @@ import {
   assertSlimCheckRequired,
   createUiHelpers,
   ensureBrowserPage,
+  ensureEngineHome,
   ensureScriptedProviderAndConnection,
   grantClipboardPermissions,
   offerForScriptedDecision,
@@ -159,6 +160,8 @@ export async function runStoryStep(ctx) {
   const onPageError = (err) => pageErrors.push(String(err?.stack ?? err));
   page.on("pageerror", onPageError);
 
+  // Focused selections start on about:blank; load the Engine home first.
+  await ensureEngineHome(page, ctx.engineBase);
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);

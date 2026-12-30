@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
-import { sha256Hex } from "../support.mjs";
+import { delay, sha256Hex } from "../support.mjs";
 import { campaignArtFilePath, placeKeyForLocation } from "../../../src/core/art.ts";
 import { buildBackupZip, readBackupZip } from "../../../src/server/backup-zip.ts";
 import { makeTestPng } from "../../lib/png-fixture.mjs";
@@ -201,6 +201,10 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
 
   // Phone Backup evidence: the same Settings backup section at 390x700.
   await page.setViewportSize({ width: 390, height: 700 });
+  await delay(400);
+  // At phone width the Engine shell can show its sidebar overlay over the
+  // package view (a focused run has no earlier flow that dismissed it).
+  await browserProof.closeMobileSidebar(page);
   await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 10_000 });
   const phoneOverflow = await browserProof.measureTavolaOverflow(page);
   assert.ok(phoneOverflow.ok, `phone backup section has no page overflow: ${JSON.stringify(phoneOverflow)}`);

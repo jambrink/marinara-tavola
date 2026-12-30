@@ -11,6 +11,7 @@ import {
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
+  ensureEngineHome,
   ensureScriptedProviderAndConnection,
   findKeysDeep,
   openActiveCampaign,
@@ -53,6 +54,8 @@ export async function runBeta9Step(ctx) {
   const connection = await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
 
+  // Focused selections start on about:blank; load the Engine home first.
+  await ensureEngineHome(page, ctx.engineBase);
   await browserProof.reloadTavola(page);
   await browserProof.waitForTavolaScreen(page);
   await browserProof.backToCampaigns(page);

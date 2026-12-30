@@ -221,6 +221,17 @@ export async function ensureBrowserPage(ctx) {
   return ctx.page;
 }
 
+// Navigates the shared page to the Engine home and opens Tavola when no
+// earlier flow has done it yet. Focused step selections start on about:blank,
+// and flows that reload or navigate back to the campaign list first need the
+// Engine page loaded. No-op when the page already shows the Engine, so flows
+// that must create Engine connections before the first page load (Setup's
+// image picker) keep their own explicit navigation instead.
+export async function ensureEngineHome(page, baseUrl) {
+  if (page.url().startsWith(baseUrl)) return;
+  await browserProof.openHomeAndTavola(page, baseUrl);
+}
+
 export function scriptedCallKinds(calls) {
   return calls.map((call) => call.callKind);
 }

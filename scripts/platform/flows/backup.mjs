@@ -15,6 +15,7 @@ import {
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
+  ensureEngineHome,
   ensureScriptedProviderAndConnection,
   findKeysDeep,
   readCampaignDetail,
@@ -118,6 +119,8 @@ export async function runBackupStepBody(ctx) {
     savePoint: sourceFixture.meta.savePoint,
   };
   const page = await ensureBrowserPage(ctx);
+  // Focused selections start on about:blank; load the Engine home first.
+  await ensureEngineHome(page, ctx.engineBase);
   const ui = createUiHelpers(ctx, page);
   const { element } = ui;
   const provider = ctx.scriptedProvider;
@@ -568,15 +571,16 @@ export async function runBackupStepBody(ctx) {
     "campaign list shows the imported campaign title",
   );
 
-  // Duplicate-title coverage: the source and the imported copy share one
-  // title, so the list shows two rows with it. Every open in this flow goes
-  // through the row's data-campaign-id and asserts the loaded detail id, so
-  // the duplicate title cannot misdirect navigation.
+  // Duplicate-title coverage: the source and both imported copies (the
+  // defaults-fill import and the no-defaults import) share one title, so the
+  // list shows several rows with it. Every open in this flow goes through the
+  // row's data-campaign-id and asserts the loaded detail id, so the duplicate
+  // title cannot misdirect navigation.
   const titlesAfterImport = await browserProof.listTitlesViaUi(page);
-  assert.equal(
-    titlesAfterImport.filter((title) => title === source.campaignTitle).length,
-    2,
-    "source and imported copy share one title (duplicate titles listed)",
+  const sameTitleCount = titlesAfterImport.filter((title) => title === source.campaignTitle).length;
+  assert.ok(
+    sameTitleCount >= 2,
+    `duplicate titles listed (${sameTitleCount} rows share "${source.campaignTitle}")`,
   );
   const sourceRowAfterImport = element.locator(
     `[data-testid="campaign-row"][data-campaign-id="${source.campaignId}"]`,

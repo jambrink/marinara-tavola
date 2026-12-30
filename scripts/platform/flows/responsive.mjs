@@ -7,6 +7,7 @@ import { makeTestPng } from "../../lib/png-fixture.mjs";
 import {
   createUiHelpers,
   ensureBrowserPage,
+  ensureEngineHome,
   ensureScriptedProviderAndConnection,
   grantClipboardPermissions,
   openActiveCampaign,
@@ -2305,6 +2306,8 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
 
 export async function runResponsiveStep(ctx) {
   const page = await ensureBrowserPage(ctx);
+  // Focused selections start on about:blank; load the Engine home first.
+  await ensureEngineHome(page, ctx.engineBase);
   const ui = createUiHelpers(ctx, page);
   const element = ui.element;
   const provider = ctx.scriptedProvider;
