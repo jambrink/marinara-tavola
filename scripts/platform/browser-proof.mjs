@@ -1480,7 +1480,14 @@ export async function dismissToasts(page) {
         .locator('[data-close-button], button[aria-label^="Close"], button[aria-label^="Dismiss"]')
         .first();
       if ((await close.count()) > 0 && (await close.isVisible().catch(() => false))) {
-        await close.click();
+        // A toast can animate out or auto-dismiss while the close click is
+        // being attempted (the button detaches mid-click and the locator then
+        // waits for a toast that never reappears). A toast that is gone is not
+        // a blocker; only a toast that stays visible after the bounded click
+        // attempt fails here, preserving the fail-at-dismissal semantics.
+        await close.click({ timeout: 5_000 }).catch(async (error) => {
+          if ((await page.locator("[data-sonner-toast]:visible").count()) > 0) throw error;
+        });
       } else {
         throw new Error("A host toast covers the Tavola view with no visible close control.");
       }
