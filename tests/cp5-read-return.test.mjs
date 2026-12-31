@@ -76,6 +76,7 @@ import {
   stepTurnJump,
   storySoFarRecapRows,
   unreadArrivalSignEligible,
+  waitingBlockAboveDockFade,
   welcomeBackThreadLine,
   INSTANT_REVEAL_STORAGE_KEY,
   PHONE_BAR_OPEN_INERT_BELOW,
@@ -1414,6 +1415,46 @@ test("send following: real end or visible story end follows, rereading above the
       bottomThresholdPx: 150,
     }),
     true,
+  );
+});
+
+test("send reveal verification: waiting block fully above the dock top fade", () => {
+  // The dock's top fade is 30px (DOCK_TOP_FADE_PX) above dock.top; the block
+  // must sit fully above it, with the same 1px tolerance the platform proof
+  // asserts.
+  const dockTop = 800;
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: dockTop - 30, dockTopViewportPx: dockTop }),
+    true,
+    "block bottom exactly at the fade top is above the fade",
+  );
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: dockTop - 29, dockTopViewportPx: dockTop }),
+    true,
+    "1px tolerance keeps a rounding-level overlap passing",
+  );
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: dockTop - 28, dockTopViewportPx: dockTop }),
+    false,
+    "2px into the fade fails",
+  );
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: dockTop + 40, dockTopViewportPx: dockTop }),
+    false,
+    "a block stranded behind the fade fails",
+  );
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: dockTop - 200, dockTopViewportPx: dockTop }),
+    true,
+    "a block well above the fade passes",
+  );
+  // The fade moves with the dock: the same block bottom passes against a
+  // settled dock and fails against a dock that grew 80px (hint card mount).
+  assert.equal(waitingBlockAboveDockFade({ blockBottomViewportPx: 754, dockTopViewportPx: 800 }), true);
+  assert.equal(
+    waitingBlockAboveDockFade({ blockBottomViewportPx: 754, dockTopViewportPx: 720 }),
+    false,
+    "the same block bottom is behind the fade once the dock grew",
   );
 });
 

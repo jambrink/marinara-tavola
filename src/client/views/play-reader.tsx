@@ -91,6 +91,9 @@ import {
   signTimerHome,
   stepTurnJump,
   unreadArrivalSignEligible,
+  waitingBlockAboveDockFade,
+  SEND_REVEAL_MAX_RESCROLLS,
+  SEND_REVEAL_VERIFY_DEADLINE_MS,
   PLAY_SUBVIEW_PLAY,
   RECORDS_SECTIONS,
   subviewForMenuDestination,
@@ -2012,7 +2015,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (!actJobActive || pendingCheck !== null) return;
     if (!sendFollowRef.current.revealPending) return;
     sendFollowRef.current = { ...sendFollowRef.current, revealPending: false };
-    const raf = requestAnimationFrame(() => {
+    let raf = 0;
+    let verifyRaf = 0;
+    let cancelled = false;
+    raf = requestAnimationFrame(() => {
       const scroller = scrollRef.current;
       const block = waitingBlockRef.current;
       if (!scroller || !block || !sendFollowRef.current.following) return;
@@ -2030,8 +2036,67 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         active instanceof HTMLElement && dockRef.current !== null && dockRef.current.contains(active);
       const focusLost = active === null || active === document.body;
       if (focusInDock || focusLost) scroller.focus({ preventScroll: true });
+
+      // The dock can grow or shrink immediately after the send (a dock hint
+      // card mounts when the writing sign shows), moving the top fade under a
+      // scroll target that was already computed from the old layout and
+      // stranding the waiting block behind the fade. Verify the settled
+      // geometry and re-scroll while the follow still holds and the player
+      // has not taken over with real scroll input. Bounded in attempts and
+      // time so it can never fight the player.
+      const revealStartedAtMs = performance.now();
+      let attempts = 0;
+      let lastScrollTop = scroller.scrollTop;
+      let stableFrames = 0;
+      const verify = () => {
+        if (cancelled || attempts >= SEND_REVEAL_MAX_RESCROLLS) return;
+        if (performance.now() - revealStartedAtMs > SEND_REVEAL_VERIFY_DEADLINE_MS) return;
+        const currentScroller = scrollRef.current;
+        const currentBlock = waitingBlockRef.current;
+        if (!currentScroller || !currentBlock || !sendFollowRef.current.following) return;
+        if (currentScroller.scrollTop !== lastScrollTop) {
+          lastScrollTop = currentScroller.scrollTop;
+          stableFrames = 0;
+        } else {
+          stableFrames += 1;
+        }
+        if (stableFrames < 2) {
+          verifyRaf = requestAnimationFrame(verify);
+          return;
+        }
+        const dock = dockRef.current;
+        const dockTopViewportPx = dock
+          ? dock.getBoundingClientRect().top
+          : currentScroller.getBoundingClientRect().bottom;
+        if (
+          waitingBlockAboveDockFade({
+            blockBottomViewportPx: currentBlock.getBoundingClientRect().bottom,
+            dockTopViewportPx,
+          })
+        ) {
+          return;
+        }
+        if (scrollIntentRef.current.lastRealInputAtMs > revealStartedAtMs) return;
+        attempts += 1;
+        scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
+          smooth: !reducedMotion,
+        });
+        currentBlock.scrollIntoView({
+          block: "nearest",
+          inline: "nearest",
+          behavior: reducedMotion ? "auto" : "smooth",
+        });
+        stableFrames = 0;
+        lastScrollTop = currentScroller.scrollTop;
+        verifyRaf = requestAnimationFrame(verify);
+      };
+      verifyRaf = requestAnimationFrame(verify);
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      cancelAnimationFrame(verifyRaf);
+    };
   }, [actJobActive, pendingCheck, reducedMotion]);
 
   // A failed send is brought into view under the same rule as the waiting

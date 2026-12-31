@@ -6999,6 +6999,31 @@ export function shouldFollowSend(input: {
 // send, so a player who starts rereading is never pulled back on commit.
 export const SEND_FOLLOW_CANCEL_PX = 8;
 
+// The dock's top fade height: the 30px gradient above dock.top
+// (`.dock::before` in play-styles.ts) that the story scroller's bottom edge
+// slides under. A waiting block must sit fully above it to stay readable.
+export const DOCK_TOP_FADE_PX = 30;
+
+// Whether a waiting block sits fully above the dock's top fade (viewport
+// coordinates, 1px tolerance) — the invariant a followed send's reveal
+// guarantees for the waiting block.
+export function waitingBlockAboveDockFade(input: {
+  blockBottomViewportPx: number;
+  dockTopViewportPx: number;
+}): boolean {
+  return input.blockBottomViewportPx <= input.dockTopViewportPx - DOCK_TOP_FADE_PX + 1;
+}
+
+// Bounded re-scroll budget for the send-reveal verification. The dock can
+// grow or shrink immediately after a followed send (a dock hint card mounts
+// when the writing sign shows), moving the top fade under a scroll target
+// that was already computed from the old layout and stranding the waiting
+// block behind the fade. The reveal verifies the settled geometry and
+// re-scrolls while the follow still holds and no real scroll input arrived
+// since the reveal started; the bounds keep it from ever fighting the player.
+export const SEND_REVEAL_MAX_RESCROLLS = 3;
+export const SEND_REVEAL_VERIFY_DEADLINE_MS = 2000;
+
 // Send-follow state for ordinary Say/Do sends. A composer send, an ordinary
 // Retry, or an ordinary Check again captures whether the reader was at the
 // story end; the arrival frames the new Turn only while that follow still
