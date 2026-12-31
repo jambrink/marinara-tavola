@@ -3117,20 +3117,16 @@ test("backup validation accepts figures with framing, refuses invalid art, and r
     sourceTurnId: artTurnId,
     ...extra,
   });
+  const target = { kind: "person", id: npcId };
+  const art = {
+    assets: [
+      artAsset(headId, "portrait"),
+      artAsset(figureId, "figure", { framing: "full-body", height: 1344 }),
+    ],
+    assignments: [headId, figureId].map((assetId) => ({ assetId, target, atTurnId: artTurnId })),
+  };
   const envelope = buildBackupEnvelope({
-    campaign: {
-      ...campaignDoc(),
-      art: {
-        assets: [
-          artAsset(headId, "portrait"),
-          artAsset(figureId, "figure", { framing: "full-body", height: 1344 }),
-        ],
-        assignments: [
-          { assetId: headId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
-          { assetId: figureId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
-        ],
-      },
-    },
+    campaign: { ...campaignDoc(), art },
     progress: progressFor([openingTurn, actTurn]),
     turns: [openingTurn, actTurn],
     exportedAt: NOW,

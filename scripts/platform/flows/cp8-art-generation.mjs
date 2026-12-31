@@ -188,32 +188,26 @@ async function currentPlaceAssetId(ctx, campaignId) {
   return art.json.place?.assetId ?? null;
 }
 
-// The product always mounts two coexisting painting layers (painting-layer-a
-// and painting-layer-b) and cross-fades their opacity. A layer shows real
-// painted output when its computed opacity is positive and its background
-// image is a real Tavola asset URL. With an assetId, `matching` counts only
-// painted layers carrying that asset id; without one, `painted` counts every
-// visibly painted layer.
+// Painted output means positive opacity plus a real Tavola asset background on the always-mounted
+// dual layers; `matching` narrows painted layers to one asset id (all painted when null).
 async function paintingLayerState(element, assetId = null) {
   return element.evaluate((host, expected) => {
-    const root = host.shadowRoot;
-    const layers = [
-      ...(root?.querySelectorAll('[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]') ?? []),
-    ];
+    const ui = host.shadowRoot?.querySelector(".play-ui");
+    const layers = [...(host.shadowRoot?.querySelectorAll('[data-testid^="painting-layer-"]') ?? [])];
     const painted = layers.filter((node) => {
       const style = getComputedStyle(node);
       return Number(style.opacity) > 0 && style.backgroundImage.includes("/api/tavola/");
     });
-    const matching =
-      expected === null ? painted : painted.filter((node) => node.getAttribute("data-asset-id") === expected);
-    const best = matching[0] ?? null;
+    const matching = expected ? painted.filter((n) => n.getAttribute("data-asset-id") === expected) : painted;
+    const style = matching[0] ? getComputedStyle(matching[0]) : null;
     return {
       mounted: layers.length,
-      painted: painted.length,
       matching: matching.length,
-      opacity: best ? Number(getComputedStyle(best).opacity) : 0,
-      filter: best ? getComputedStyle(best).filter : "",
-      backgroundImage: best ? getComputedStyle(best).backgroundImage.includes("/api/tavola/") : false,
+      opacity: style ? Number(style.opacity) : 0,
+      filter: style?.filter ?? "",
+      backgroundImage: style ? style.backgroundImage.includes("/api/tavola/") : false,
+      ink: ui?.style.getPropertyValue("--ink") ?? "",
+      bg: ui?.style.getPropertyValue("--bg") ?? "",
     };
   }, assetId);
 }
@@ -559,10 +553,6 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         sceneAssets: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((node) =>
           node.getAttribute("data-asset-id"),
         ),
-        layers: [
-          ...(ui?.querySelectorAll('[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]') ??
-            []),
-        ].map((node) => node.getAttribute("data-asset-id")),
       };
     }, generatedPlaceAsset);
     assert.ok(
@@ -574,21 +564,9 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       20_000,
       "generated place painting shows a visible painted layer",
     );
-    const layerGrade = await paintingLayerState(element, generatedPlaceAsset);
-    const toneVars = await element.evaluate((host) => {
-      const ui = host.shadowRoot?.querySelector(".play-ui");
-      return {
-        ink: ui?.style.getPropertyValue("--ink") ?? "",
-        page: ui?.style.getPropertyValue("--bg") ?? "",
-      };
-    });
-    const measuredGrade = {
-      assetId: generatedPlaceAsset,
-      opacity: layerGrade.opacity,
-      filter: layerGrade.filter,
-      backgroundImage: layerGrade.backgroundImage,
-      ...toneVars,
-    };
+    const grade = await paintingLayerState(element, generatedPlaceAsset);
+    const { opacity, filter, backgroundImage, ink, bg } = grade;
+    const measuredGrade = { assetId: generatedPlaceAsset, opacity, filter, backgroundImage, ink, page: bg };
     assert.ok(measuredGrade.opacity > 0 && measuredGrade.backgroundImage);
     assert.ok(measuredGrade.filter.includes("brightness"));
     results.measuredPainting = measuredGrade;
@@ -685,9 +663,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         state: "visible",
         timeout: 20_000,
       });
-    // The reused painting must reach a visibly painted dual layer carrying the
-    // expected asset id; the generic failure capture preserves the DOM snapshot
-    // and trace when this wait fails.
+    // The reused painting must show a visibly painted layer with the expected asset id.
     await waitForCondition(
       async () => (await paintingLayerState(element, generatedPlaceAsset)).matching > 0,
       20_000,
@@ -908,8 +884,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     };
 
     // A deliberate same-job retry after the recorded failure returns one good
-    // fake image. A scripted canvas failure keeps neutral colours: both layers
-    // stay mounted, but no layer may show a positive-opacity Tavola painting.
+    // fake image. A scripted canvas failure keeps neutral colours: layers stay mounted, none painted.
     await page.evaluate(() => {
       window.__cp8Control.generate = "ok";
       window.__cp8Control.canvasFail = true;
@@ -925,7 +900,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         timeout: 20_000,
       });
     await waitForCondition(
-      async () => (await paintingLayerState(element)).painted === 0,
+      async () => (await paintingLayerState(element)).matching === 0,
       15_000,
       "canvas failure leaves no visible painted layer",
     );
@@ -938,15 +913,9 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         art: ui?.getAttribute("data-art") ?? "",
       };
     });
-    assert.equal(layerState.mounted, 2, "both painting layers remain mounted");
-    assert.equal(layerState.painted, 0, "no layer shows a positive-opacity Tavola painting");
+    assert.deepEqual([layerState.mounted, layerState.matching], [2, 0], "both layers mounted, none painted");
     assert.ok(neutral.ink && neutral.page);
-    results.canvasFailureNeutral = {
-      ...neutral,
-      mountedLayers: layerState.mounted,
-      paintedLayers: layerState.painted,
-      assetId: canvasFailureAsset,
-    };
+    results.canvasFailureNeutral = { ...neutral, ...layerState, assetId: canvasFailureAsset };
     await capture("cp8-canvas-failure-neutral.png");
 
     // Restart clears the server reservation while the review remains open. The
@@ -1034,11 +1003,9 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
                 feature.getAttribute("data-asset-id"),
               ),
             })),
-            layers: [
-              ...(root?.querySelectorAll(
-                '[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]',
-              ) ?? []),
-            ].map((layer) => layer.getAttribute("data-asset-id")),
+            layers: [...(root?.querySelectorAll('[data-testid^="painting-layer-"]') ?? [])].map(
+              (n) => n.dataset.assetId,
+            ),
           };
         })
         .catch(() => null),

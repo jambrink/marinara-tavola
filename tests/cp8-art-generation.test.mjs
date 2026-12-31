@@ -888,22 +888,19 @@ test("figure prompts and requests carry the binding framings, dimensions, and he
     "three-quarter": { width: 768, height: 1152 },
     "full-body": { width: 768, height: 1344 },
   });
-  // One-image mode: a three-quarter figure with the head near the top, centred,
-  // and unobscured so the client face crop finds it.
+  // One-image mode: a three-quarter figure with the head near the top, centred, and unobscured.
   const threeQuarter = figureEngineRequest("image-1", input, "three-quarter");
   assert.deepEqual([threeQuarter.name, threeQuarter.purpose], ["tavola-figure", "avatar"]);
   assert.deepEqual([threeQuarter.width, threeQuarter.height], [768, 1152]);
   assert.equal(threeQuarter.promptOverrides[0].id, "avatar:tavola-figure");
   assert.equal(threeQuarter.promptOverrides[0].prompt, threeQuarter.appearance);
   assert.equal(expectedTavolaPrompt(threeQuarter), threeQuarter.appearance);
-  for (const phrase of [
-    "head to about the knees",
-    "near the top of the image",
-    "centred horizontally",
-    "unobscured",
-  ]) {
-    assert.ok(threeQuarter.appearance.includes(phrase), phrase);
-  }
+  assert.ok(
+    ["head to about the knees", "near the top of the image", "centred horizontally", "unobscured"].every(
+      (phrase) => threeQuarter.appearance.includes(phrase),
+    ),
+    "head placement phrases",
+  );
   assert.equal(threeQuarter.referenceImages, undefined);
   // Two-image mode step two: a full-body figure referencing the committed head.
   const headBase64 = Buffer.from("head-bytes").toString("base64");

@@ -1038,11 +1038,9 @@ test("client wire parsers accept valid art/owner responses and reject malformed 
   });
   assert.ok(valid);
   assert.deepEqual(valid.portraits["npc:1"].urls, ["/api/sprites/x/y.png", "/api/avatars/file/a.png"]);
-  assert.equal(valid.portraits["npc:1"].faceFraming, "three-quarter");
-  assert.deepEqual(valid.portraits["npc:1"].figureUrls, [
-    "/api/tavola/campaigns/x/art/fig",
-    "/api/sprites/x/y.png",
-  ]);
+  const npc1 = valid.portraits["npc:1"];
+  assert.equal(npc1.faceFraming, "three-quarter");
+  assert.deepEqual(npc1.figureUrls, ["/api/tavola/campaigns/x/art/fig", "/api/sprites/x/y.png"]);
   assert.equal("npc:2" in valid.portraits, false);
   assert.equal(parseCampaignArtView({ turnId: 3 }), null);
   assert.equal(parseCampaignArtView(null), null);
@@ -1651,12 +1649,6 @@ test("remapBackup carries owner links/art direction, clears image connection, an
 
 const FIG_FB = "dddddddd-4444-4444-8444-444444444444";
 
-function artCheck(art) {
-  const errors = [];
-  const ok = validateCampaignArt(art, CID, "art", errors);
-  return { ok, codes: errors.map((entry) => entry.code) };
-}
-
 test("figure assets require a valid framing, only figures carry one, and person targets accept portraits and figures", () => {
   assert.deepEqual([...ART_FRAMINGS], ["three-quarter", "full-body"]);
   const placeAssign = assignment({ target: { kind: "place", placeKey: "the drowned lantern" } });
@@ -1675,18 +1667,17 @@ test("figure assets require a valid framing, only figures carry one, and person 
     [{ kind: "place" }, assignment(), "art.assignment.kind.invalid"],
   ];
   for (const [assetOverride, assign, code] of cases) {
-    const result = artCheck({
-      assets: [asset({ id: ASSET_1, ...assetOverride })],
-      assignments: [assign],
-    });
+    const errors = [];
+    const art = { assets: [asset({ id: ASSET_1, ...assetOverride })], assignments: [assign] };
+    const ok = validateCampaignArt(art, CID, "art", errors);
+    const codes = errors.map((entry) => entry.code);
     if (code === null) {
-      assert.equal(result.ok, true, JSON.stringify(result.codes));
+      assert.equal(ok, true, JSON.stringify(codes));
     } else {
-      assert.equal(result.ok, false, code);
-      assert.ok(result.codes.includes(code), `${code}: ${JSON.stringify(result.codes)}`);
+      assert.equal(ok, false, code);
+      assert.ok(codes.includes(code), `${code}: ${JSON.stringify(codes)}`);
     }
   }
-  // A full-body figure is never a face asset.
   assert.equal(isFaceAsset(asset({ id: FIG_FB, kind: "figure", framing: "full-body" })), false);
   assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "figure", framing: "three-quarter" })), true);
   assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "portrait" })), true);

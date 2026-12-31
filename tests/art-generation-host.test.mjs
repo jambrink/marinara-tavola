@@ -561,26 +561,25 @@ test("false-to-true correction reserves person Paint at the correction head and 
   assert.equal(reserved.body.request.name, "tavola-portrait");
 });
 
-function reservePerson(host, campaignId, turnId, personId, extra = {}) {
-  return host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, {
+const reservePerson = (host, campaignId, turnId, personId, extra = {}) =>
+  host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, {
     target: { kind: "person", id: personId },
     atTurnId: turnId,
     ...extra,
   });
-}
 
 async function commitReserved(host, campaignId, reserved, image) {
-  const committed = await host.invoke(
-    "POST",
-    `/campaigns/${campaignId}/art/jobs/${reserved.body.jobId}/commit`,
-    commitBody(image, reserved.body.expectedRevision),
-  );
+  const { jobId, expectedRevision } = reserved.body;
+  const url = `/campaigns/${campaignId}/art/jobs/${jobId}/commit`;
+  const committed = await host.invoke("POST", url, commitBody(image, expectedRevision));
   assert.equal(committed.status, 200, JSON.stringify(committed.body));
   return committed;
 }
 
-test("reserve refuses invalid framing and reference combinations before holding a reservation", async (t) => {
-  const { host, campaignId, turnId, knownNpcId, location } = await seedArtCampaign(t);
+test("figure reservations request the binding shapes, validate the head reference, and commit figure assets", async (t) => {
+  const { host, clock, campaignId, turnId, knownNpcId, location, headRequestId } = await seedArtCampaign(t);
+  const modelCallsBefore = host.models.calls.length;
+  // Invalid framing and reference combinations fail before any reservation is held.
   const person = { kind: "person", id: knownNpcId };
   const ref = "aaaaaaaa-0000-4000-8000-000000000000";
   const invalid = [
@@ -595,15 +594,7 @@ test("reserve refuses invalid framing and reference combinations before holding 
     const response = await host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, body);
     assert.equal(response.status, 400, JSON.stringify(body));
   }
-  // No refused body held a reservation: a valid reserve still succeeds.
-  const ok = await reservePerson(host, campaignId, turnId, knownNpcId, { framing: "three-quarter" });
-  assert.equal(ok.status, 201, JSON.stringify(ok.body));
-});
-
-test("figure reservations request the binding shapes, validate the head reference, and commit figure assets", async (t) => {
-  const { host, clock, campaignId, turnId, knownNpcId, location, headRequestId } = await seedArtCampaign(t);
-  const modelCallsBefore = host.models.calls.length;
-  // One-image mode: a three-quarter figure request and commit.
+  // One-image mode: a three-quarter request and commit (proves no refused body held a reservation).
   const tqReserve = await reservePerson(host, campaignId, turnId, knownNpcId, { framing: "three-quarter" });
   assert.equal(tqReserve.status, 201, JSON.stringify(tqReserve.body));
   const tqRequest = tqReserve.body.request;
@@ -621,16 +612,11 @@ test("figure reservations request the binding shapes, validate the head referenc
   });
   assert.equal(fullReserve.status, 201, JSON.stringify(fullReserve.body));
   const fullRequest = fullReserve.body.request;
-  assert.equal(fullRequest.height, 1344);
-  assert.deepEqual(fullRequest.referenceImages, [PNG_A.split(",")[1]], "exact committed head bytes");
+  assert.deepEqual([fullRequest.height, fullRequest.referenceImages], [1344, [PNG_A.split(",")[1]]]);
   const fullCommit = await commitReserved(host, campaignId, fullReserve, PNG_B);
   assert.deepEqual([fullCommit.body.asset.kind, fullCommit.body.asset.framing], ["figure", "full-body"]);
-  const art = storedArt(host, campaignId);
-  assert.equal(art.assets.length, 3);
-  assert.ok(
-    art.assets.some((entry) => entry.id === headId && entry.kind === "portrait"),
-    "head kept",
-  );
+  const assets = storedArt(host, campaignId).assets;
+  assert.deepEqual([assets.length, assets.some((e) => e.id === headId && e.kind === "portrait")], [3, true]);
   // Projection: the newer head portrait is the face; the full-body figure leads the lightbox.
   const view = await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${turnId}`);
   const portrait = view.body.portraits[knownNpcId];
