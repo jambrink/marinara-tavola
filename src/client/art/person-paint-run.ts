@@ -1,6 +1,6 @@
 import type { ArtJobStart, ArtCommitResult } from "../api.ts";
 import type { ArtFraming } from "../../core/art.ts";
-import { artRequestCostCopy, personPaintPlan, type PersonPaintStep } from "../../core/art-generation.ts";
+import { artRequestCostCopy, personPaintPlan } from "../../core/art-generation.ts";
 import type { TavolaPortraitMode } from "../../core/settings.ts";
 import {
   decideAfterTavolaPreview,
@@ -10,30 +10,41 @@ import {
   type PaintPhase,
 } from "./paint-flow.ts";
 
-// Two-image person painting orchestration, extracted from the Paint dialog so
-// the sequence is testable without a DOM. It composes the shared paint-flow
-// seams (free preview, review gate, heartbeat immediately before the paid
-// request, exact-prompt verification, byte retention, same-bytes commit
-// recovery) and runs the plan steps strictly one at a time: one reservation and
-// one generation in flight, no automatic retry.
+// Shared manual painting orchestration, extracted from the Paint dialog so the
+// sequence is testable without a DOM. One runner drives both manual place
+// painting (a single step) and manual person painting (the personPaintPlan
+// steps). It composes the shared paint-flow seams (free preview, review gate,
+// heartbeat immediately before the paid request, exact-prompt verification,
+// byte retention, same-bytes commit recovery) and runs the plan steps strictly
+// one at a time: one reservation and one generation in flight, no automatic
+// retry. The Paint dialog is a view over this runner; the automatic painting
+// controller drives the same seams with its own deps in a later checkpoint.
 
-export interface PersonPaintReserveOptions {
+export interface PaintReserveOptions {
   framing: ArtFraming | null;
   referenceAssetId: string | null;
 }
 
-// Reserve options for one plan step. A legacy head portrait carries no
-// framing; a three-quarter step requests that framing; a full-body step always
-// names the committed head asset it references.
-export function reserveOptionsForStep(
-  step: PersonPaintStep,
-  headAssetId: string | null,
-): PersonPaintReserveOptions {
-  if (step.kind === "portrait") return { framing: null, referenceAssetId: null };
-  if (step.framing === "full-body") {
-    return { framing: "full-body", referenceAssetId: headAssetId };
+// One step of a shared manual painting plan. Place painting is a single step
+// with no framing; person painting uses the personPaintPlan steps, where a
+// portrait step commits the head asset that a later full-body step references.
+export type PaintPlanStep =
+  { kind: "place" | "portrait"; framing?: null } | { kind: "figure"; framing: ArtFraming };
+
+// The manual place plan: one scene request with no framing and no reference.
+export const PLACE_PAINT_PLAN: PaintPlanStep[] = [{ kind: "place" }];
+
+// Reserve options for one plan step. A place or legacy head portrait carries
+// no framing; a three-quarter step requests that framing; a full-body step
+// always names the committed head asset it references.
+export function reserveOptionsForStep(step: PaintPlanStep, headAssetId: string | null): PaintReserveOptions {
+  if (step.kind === "figure") {
+    if (step.framing === "full-body") {
+      return { framing: "full-body", referenceAssetId: headAssetId };
+    }
+    return { framing: step.framing, referenceAssetId: null };
   }
-  return { framing: step.framing, referenceAssetId: null };
+  return { framing: null, referenceAssetId: null };
 }
 
 // --- Paid setting read: fail closed -------------------------------------
@@ -263,7 +274,7 @@ export function personPaintErrorDisplay(input: {
 
 // --- Orchestration --------------------------------------------------------
 
-export interface PersonPaintDeps {
+export interface PaintRunDeps {
   // Job-specific: a run stays current only while the dialog still holds the
   // exact job being driven, so a late old run can never retain bytes, commit,
   // or fire current-step callbacks after a replacement job is installed.
@@ -281,7 +292,7 @@ export interface PersonPaintDeps {
   onStepCommitted: (stepIndex: number, result: ArtCommitResult, usedFallback: boolean) => Promise<void>;
 }
 
-export type PersonPaintStepFailure =
+export type PaintStepFailure =
   | { status: "generation-error"; job: ArtJobStart; cause: unknown }
   | { status: "commit-error"; job: ArtJobStart; image: string; cause: unknown }
   | { status: "held"; job: ArtJobStart; image: string }
@@ -292,20 +303,20 @@ export type PersonPaintStepFailure =
   | { status: "step-callback-error"; job: ArtJobStart; cause: unknown }
   | { status: "stale" };
 
-export interface PersonPaintRunSummary {
+export interface PaintRunSummary {
   completedSteps: Array<{ stepIndex: number; result: ArtCommitResult; usedFallback: boolean }>;
   headAssetId: string | null;
 }
 
-export type PersonPaintRunResult =
-  | { status: "completed"; summary: PersonPaintRunSummary }
+export type PaintRunResult =
+  | { status: "completed"; summary: PaintRunSummary }
   | {
       status: "step-failed";
-      summary: PersonPaintRunSummary;
+      summary: PaintRunSummary;
       stepIndex: number;
-      outcome: PersonPaintStepFailure;
+      outcome: PaintStepFailure;
     }
-  | { status: "stale"; summary: PersonPaintRunSummary };
+  | { status: "stale"; summary: PaintRunSummary };
 
 type StepDriveResult =
   | { status: "committed"; result: ArtCommitResult; usedFallback: boolean }
@@ -316,7 +327,7 @@ type StepDriveResult =
       usedFallback: boolean;
       cause: unknown;
     }
-  | Exclude<PersonPaintStepFailure, { status: "step-callback-error" }>;
+  | Exclude<PaintStepFailure, { status: "step-callback-error" }>;
 
 // Drives one reserved job from free preview to commit: review gate when the
 // host requires confirmation, heartbeat immediately before the paid request,
@@ -330,7 +341,7 @@ type StepDriveResult =
 async function driveJobToCommit(
   job: ArtJobStart,
   stepIndex: number,
-  deps: PersonPaintDeps,
+  deps: PaintRunDeps,
 ): Promise<StepDriveResult> {
   deps.onPhase("preview", stepIndex);
   let decision: Awaited<ReturnType<typeof decideAfterTavolaPreview>>;
@@ -406,30 +417,29 @@ async function driveJobToCommit(
   }
 }
 
-// Runs the person painting plan from startStepIndex. firstJob re-drives an
-// existing reservation (a manual retry of the failed step only); otherwise each
-// step reserves fresh, and a full-body step references the head asset committed
-// by the earlier portrait step. Steps run strictly sequentially. A step whose
-// commit succeeded but whose callback failed is recorded in the summary —
-// including the head asset id — before the failure is reported, so a retry
-// never repaints the committed head.
-export async function runPersonPainting(input: {
-  mode: TavolaPortraitMode;
+// Runs one shared manual painting plan from startStepIndex. firstJob re-drives
+// an existing reservation (a manual retry of the failed step only); otherwise
+// each step reserves fresh, and a full-body step references the head asset
+// committed by the earlier portrait step. Steps run strictly sequentially. A
+// step whose commit succeeded but whose callback failed is recorded in the
+// summary — including the head asset id — before the failure is reported, so a
+// retry never repaints the committed head.
+export async function runPaintPlan(input: {
+  plan: PaintPlanStep[];
   startStepIndex?: number;
   headAssetId?: string | null;
   firstJob?: ArtJobStart | null;
-  reserve: (options: PersonPaintReserveOptions) => Promise<ArtJobStart>;
-  deps: PersonPaintDeps;
-}): Promise<PersonPaintRunResult> {
+  reserve: (options: PaintReserveOptions) => Promise<ArtJobStart>;
+  deps: PaintRunDeps;
+}): Promise<PaintRunResult> {
   const { deps } = input;
-  const plan = personPaintPlan(input.mode);
   const startStepIndex = input.startStepIndex ?? 0;
-  const summary: PersonPaintRunSummary = {
+  const summary: PaintRunSummary = {
     completedSteps: [],
     headAssetId: input.headAssetId ?? null,
   };
-  for (let stepIndex = startStepIndex; stepIndex < plan.length; stepIndex += 1) {
-    const step = plan[stepIndex]!;
+  for (let stepIndex = startStepIndex; stepIndex < input.plan.length; stepIndex += 1) {
+    const step = input.plan[stepIndex]!;
     let job: ArtJobStart;
     if (stepIndex === startStepIndex && input.firstJob) {
       job = input.firstJob;
@@ -472,4 +482,24 @@ export async function runPersonPainting(input: {
     return { status: "step-failed", summary, stepIndex, outcome: driven };
   }
   return { status: "completed", summary };
+}
+
+// The person painting entry: the shared runner over the personPaintPlan steps
+// for the confirmed Tavola Portraits setting.
+export async function runPersonPainting(input: {
+  mode: TavolaPortraitMode;
+  startStepIndex?: number;
+  headAssetId?: string | null;
+  firstJob?: ArtJobStart | null;
+  reserve: (options: PaintReserveOptions) => Promise<ArtJobStart>;
+  deps: PaintRunDeps;
+}): Promise<PaintRunResult> {
+  return runPaintPlan({
+    plan: personPaintPlan(input.mode),
+    startStepIndex: input.startStepIndex,
+    headAssetId: input.headAssetId,
+    firstJob: input.firstJob,
+    reserve: input.reserve,
+    deps: input.deps,
+  });
 }

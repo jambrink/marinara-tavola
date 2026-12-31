@@ -30,12 +30,14 @@ import {
 } from "../src/client/art/paint-flow.ts";
 import {
   HEAD_SAVED_FULL_BODY_FAILED_COPY,
+  PLACE_PAINT_PLAN,
   PORTRAIT_MODE_READ_ERROR_COPY,
   personPaintCostCopy,
   personPaintErrorDisplay,
   personPaintStartAllowed,
   readPortraitMode,
   reserveOptionsForStep,
+  runPaintPlan,
   runPersonPainting,
 } from "../src/client/art/person-paint-run.ts";
 import {
@@ -876,13 +878,18 @@ test("r20 large floated known-speaker faces replace inline circles and Paint has
   );
 
   const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
-  assert.ok(dialog.includes("decideAfterTavolaPreview"));
-  // Every generation call goes through the stubbable gateway seam (the place
-  // path and the person-painting deps); none calls the Engine route directly.
-  assert.equal((dialog.match(/engineImageGateway\.generate\(/gu) ?? []).length, 2);
+  // One shared runner drives both targets: the dialog keeps no inline preview
+  // or generation pipeline of its own.
+  assert.equal(dialog.includes("decideAfterTavolaPreview("), false, "no inline preview pipeline");
+  assert.equal(dialog.includes("settleGeneratedPainting("), false, "no inline generation pipeline");
+  assert.equal(dialog.includes("verifyGeneratedImagePrompt("), false);
+  assert.ok(dialog.includes("runPaintPlan("), "place painting uses the shared runner");
+  assert.ok(dialog.includes("runPersonPainting("), "person painting uses the shared runner");
+  // Every generation call goes through the stubbable gateway seam in the one
+  // shared deps factory; none calls the Engine route directly.
+  assert.equal((dialog.match(/engineImageGateway\.generate\(/gu) ?? []).length, 1);
   assert.equal(dialog.includes("generateEngineImage("), false);
-  assert.ok(dialog.includes("settleGeneratedPainting<ArtCommitResult>"));
-  assert.ok(dialog.includes("backgroundHeartbeatFailed: () => backgroundHeartbeatFailureRef.current"));
+  assert.ok(dialog.includes("backgroundHeartbeatFailed: (job) => backgroundHeartbeatFailureRef.current"));
   assert.ok(dialog.includes("commitReservedPaintingWithRecovery(reserved, image,"));
   assert.ok(dialog.includes("Opening or re-entering the dialog reads only the existing place pool"));
   const foundation = readFileSync(new URL("../src/client/art/art-foundation.tsx", import.meta.url), "utf8");
@@ -1079,6 +1086,36 @@ test("one-image orchestration reserves a single three-quarter figure", async () 
     ),
     { framing: "full-body", referenceAssetId: "asset-9" },
   );
+});
+
+test("the shared runner drives a single place step with no framing or reference", async () => {
+  const h = paintHarness();
+  const result = await runPaintPlan({ plan: PLACE_PAINT_PLAN, reserve: h.reserve, deps: h.deps });
+  assert.equal(result.status, "completed");
+  // One scene request: no framing, no reference, heartbeat immediately before
+  // the paid request, exactly one generation and one commit.
+  assert.deepEqual(h.calls.reserve, [{ framing: null, referenceAssetId: null }]);
+  assert.deepEqual(h.calls.heartbeat, ["job-head-1"]);
+  assert.deepEqual(h.calls.generate, ["job-head-1"]);
+  assert.equal(h.calls.committed.length, 1);
+  assert.equal(h.maxActive(), 1);
+  assert.equal(result.summary.headAssetId, null, "a place step never commits a head asset");
+  // A place step reserves no framing and never names a reference asset.
+  assert.deepEqual(reserveOptionsForStep({ kind: "place" }, "asset-9"), {
+    framing: null,
+    referenceAssetId: null,
+  });
+  // A manual retry re-drives the same reservation without a new reserve.
+  const retry = paintHarness();
+  const firstJob = await retry.reserve({ framing: null, referenceAssetId: null });
+  const retried = await runPaintPlan({
+    plan: PLACE_PAINT_PLAN,
+    firstJob,
+    reserve: retry.reserve,
+    deps: retry.deps,
+  });
+  assert.equal(retried.status, "completed");
+  assert.deepEqual(retry.calls.generate, [firstJob.jobId], "the retry reuses the existing reservation");
 });
 
 test("review gating holds generation until confirmation, for each step", async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ART_REQUEST_COST_COPY, type ArtAssignmentTarget, type ArtFraming } from "../../core/art.ts";
+import { ART_REQUEST_COST_COPY, type ArtAssignmentTarget } from "../../core/art.ts";
 import { personPaintPlan } from "../../core/art-generation.ts";
 import type { TavolaPortraitMode } from "../../core/settings.ts";
 import type { ArtJobStart } from "../api.ts";
@@ -18,14 +18,18 @@ import { readHostUiStore } from "../props.ts";
 import { ModalSurface } from "../ui/modal-surface.tsx";
 import { engineImageGateway } from "./engine-image.ts";
 import {
+  PLACE_PAINT_PLAN,
   personPaintCostCopy,
   personPaintErrorDisplay,
   personPaintStartAllowed,
   readPortraitMode,
+  runPaintPlan,
   runPersonPainting,
-  type PersonPaintDeps,
+  type PaintPlanStep,
+  type PaintReserveOptions,
+  type PaintRunDeps,
+  type PaintRunResult,
   type PersonPaintErrorDisplay,
-  type PersonPaintRunResult,
   type PortraitModeGate,
 } from "./person-paint-run.ts";
 import {
@@ -33,11 +37,8 @@ import {
   commitFailureCanRetry,
   commitReservedPaintingWithRecovery,
   conflictRevision,
-  decideAfterTavolaPreview,
   isRevisionConflict,
   paintCloseDecision,
-  settleGeneratedPainting,
-  verifyGeneratedImagePrompt,
   type PaintPhase,
 } from "./paint-flow.ts";
 
@@ -278,10 +279,11 @@ export function PaintDialog({
       refresh: onRefresh,
     });
 
-  // Dependencies for the person-painting orchestration. Every callback works
-  // through refs, so a run keeps honest identity and heartbeat state across
-  // React renders. Place painting keeps the inline path below, unchanged.
-  const makePersonDeps = (): PersonPaintDeps => ({
+  // Dependencies for the shared paint runner. Every callback works through
+  // refs, so a run keeps honest identity and heartbeat state across React
+  // renders. Both place and person painting drive these same seams; the runner
+  // owns the preview, review gate, heartbeat, generation, and commit pipeline.
+  const makePaintDeps = (): PaintRunDeps => ({
     // Job-specific: a run stays current only while the dialog lives and still
     // holds the exact job being driven, so a late old run can never retain
     // bytes, commit, or fire current-step callbacks after a replacement job is
@@ -318,7 +320,7 @@ export function PaintDialog({
       setPendingImage(image);
     },
     onStepCommitted: async (committedStepIndex, result, usedFallback) => {
-      const plan = personPaintPlan(portraitModeRef.current ?? "one");
+      const plan = currentPlan();
       setFailureStep(null);
       setError(null);
       setPersonErrorDisplay(null);
@@ -345,12 +347,47 @@ export function PaintDialog({
         return;
       }
       setNotice(null);
+      if (target.kind === "place") updatePhase("saved");
       await onCommitted(result, { usedFallback });
     },
   });
 
-  const reservePersonJob = (options: { framing: ArtFraming | null; referenceAssetId: string | null }) =>
+  // The active manual plan: one place step, or the person steps for the
+  // confirmed Portraits setting.
+  const currentPlan = (): PaintPlanStep[] =>
+    target.kind === "person" ? personPaintPlan(portraitModeRef.current ?? "one") : PLACE_PAINT_PLAN;
+
+  const reservePersonJob = (options: PaintReserveOptions) =>
     reserveArtJob(campaignId, assignmentFor(target), target.turnId, options);
+
+  // Place painting reserves one scene request with no framing or reference.
+  const reservePlaceJob = (_options: PaintReserveOptions) =>
+    reserveArtJob(campaignId, assignmentFor(target), target.turnId);
+
+  // One shared runner entry for both targets: the person plan for a person,
+  // the single-step place plan for a place. firstJob re-drives an existing
+  // reservation (a manual retry of the failed step only).
+  const runTargetPainting = (startStepIndex: number, firstJob: ArtJobStart | null) => {
+    const deps = makePaintDeps();
+    if (target.kind === "person") {
+      return runPersonPainting({
+        mode: portraitModeRef.current ?? "one",
+        startStepIndex,
+        headAssetId: headAssetIdRef.current,
+        firstJob,
+        reserve: reservePersonJob,
+        deps,
+      });
+    }
+    return runPaintPlan({
+      plan: PLACE_PAINT_PLAN,
+      startStepIndex,
+      headAssetId: headAssetIdRef.current,
+      firstJob,
+      reserve: reservePlaceJob,
+      deps,
+    });
+  };
 
   // Renders the selected person-error display: the message is what the player
   // reads, and the retry label drives the visible manual action.
@@ -364,7 +401,7 @@ export function PaintDialog({
   // Maps an orchestration result onto the dialog's error and retry state
   // through the pure error selector, so the displayed copy always names the
   // saved head and the failed full body after a partial success.
-  const handlePersonRunResult = (result: PersonPaintRunResult) => {
+  const handlePersonRunResult = (result: PaintRunResult) => {
     if (result.status === "completed" || result.status === "stale") return;
     const { stepIndex: failedStepIndex, outcome, summary } = result;
     headAssetIdRef.current = summary.headAssetId;
@@ -473,55 +510,11 @@ export function PaintDialog({
     }
   };
 
-  const generateAndCommit = async (reserved: ArtJobStart) => {
-    if (!activeRef.current || jobRef.current?.jobId !== reserved.jobId) return;
-    backgroundHeartbeatFailureRef.current = null;
-    setFailureStep(null);
-    setError(null);
-    try {
-      // Every paid attempt needs a successful heartbeat immediately before the
-      // gateway's version check and generation request.
-      await heartbeatArtJob(campaignId, reserved.jobId);
-    } catch (cause: unknown) {
-      invalidateReservation();
-      fail(
-        "reservation",
-        cause,
-        "The painting reservation expired. No image was requested. Wait for the reservation to expire before reserving again.",
-      );
-      return;
-    }
-    if (!activeRef.current || jobRef.current?.jobId !== reserved.jobId) return;
-    updatePhase("requesting");
-    const outcome = await settleGeneratedPainting<ArtCommitResult>(
-      // Exactly one generation call per explicit confirmation. The Engine's own
-      // configured fallback policy is disclosed separately; Tavola adds no retry.
-      engineImageGateway.generate(reserved.request),
-      {
-        isCurrent: () => activeRef.current && jobRef.current?.jobId === reserved.jobId,
-        verify: (generated) => verifyGeneratedImagePrompt(reserved, generated.prompt),
-        retain: (generated) => {
-          // Valid returned bytes are retained before the background-failure
-          // check so a late generation can always use explicit same-job recovery.
-          usedFallbackRef.current = generated.usedFallback === true;
-          pendingImageRef.current = generated.image;
-          setPendingImage(generated.image);
-        },
-        backgroundHeartbeatFailed: () => backgroundHeartbeatFailureRef.current === reserved.jobId,
-        commit: (image) => {
-          updatePhase("committing");
-          return commitWithRecovery(reserved, image);
-        },
-        onCommitted: async (result, generated) => {
-          updatePhase("saved");
-          setFailureStep(null);
-          setError(null);
-          backgroundHeartbeatFailureRef.current = null;
-          await onCommitted(result, { usedFallback: generated.usedFallback === true });
-        },
-      },
-    );
-    if (!activeRef.current || jobRef.current?.jobId !== reserved.jobId) return;
+  // Maps a shared-runner result onto the place dialog's error and retry state
+  // with the exact place copy for each failure step.
+  const handlePlaceRunResult = (result: PaintRunResult) => {
+    if (result.status === "completed" || result.status === "stale") return;
+    const { outcome } = result;
     switch (outcome.status) {
       case "generation-error":
         fail(
@@ -530,15 +523,30 @@ export function PaintDialog({
           "The image request failed. Existing art is unchanged and no automatic retry was made.",
         );
         break;
-      case "discarded":
-        // The paid result was never retained or committed.
-        invalidateReservation();
-        fail("compatibility", new Error(outcome.message), outcome.message);
+      case "preview-error":
+        fail(
+          "preview",
+          outcome.cause,
+          "The Image connection could not complete its free preview. No image was requested and existing art is unchanged.",
+        );
         break;
-      case "held":
-        setFailureStep("commit");
-        setError(backgroundHeartbeatFailureMessage("error", true));
-        updatePhase("error");
+      case "reservation-error":
+        if (outcome.job) {
+          // A failed pre-generation heartbeat kills the reservation, matching
+          // the person path; a failed reserve never created one.
+          invalidateReservation();
+          fail(
+            "reservation",
+            outcome.cause,
+            "The painting reservation expired. No image was requested. Wait for the reservation to expire before reserving again.",
+          );
+        } else {
+          fail(
+            "reservation",
+            outcome.cause,
+            "A painting could not be reserved. Existing art is unchanged and no image was requested.",
+          );
+        }
         break;
       case "commit-error":
         fail(
@@ -547,43 +555,39 @@ export function PaintDialog({
           "The returned image could not be committed. Existing art is unchanged.",
         );
         break;
-      case "committed":
+      case "held":
+        setFailureStep("commit");
+        setError(backgroundHeartbeatFailureMessage("error", true));
+        updatePhase("error");
+        break;
+      case "discarded":
+        // The paid result was never retained or committed.
+        invalidateReservation();
+        fail("compatibility", new Error(outcome.message), outcome.message);
+        break;
+      case "step-callback-error":
+        // The commit succeeded server-side; only the view refresh failed.
+        fail(
+          "reservation",
+          outcome.cause,
+          "The painting was saved, but the campaign view could not refresh. Reload the campaign to see the new art.",
+        );
+        break;
+      case "review-declined":
       case "stale":
         break;
     }
   };
 
-  // The caller holds busyRef. Preview is a free connection/error check only;
-  // the confirmation view uses Tavola's own reserved prompt, not preview text.
-  const previewThenMaybeGenerate = async (reserved: ArtJobStart) => {
-    updatePhase("preview");
-    setFailureStep(null);
-    setError(null);
-    let decision: { action: "review" | "generate"; prompt: string; negativePrompt: string };
-    try {
-      decision = await decideAfterTavolaPreview(
-        reserved,
-        { preview: (request) => engineImageGateway.preview(request) },
-        reviewRef.current,
-      );
-    } catch (cause: unknown) {
-      fail(
-        "preview",
-        cause,
-        "The Image connection could not complete its free preview. No image was requested and existing art is unchanged.",
-      );
-      return;
-    }
-    if (!activeRef.current || jobRef.current?.jobId !== reserved.jobId) return;
-    setReviewPrompt(decision.prompt);
-    setReviewNegativePrompt(decision.negativePrompt);
-    if (decision.action === "review") {
-      updatePhase("review");
-      return;
-    }
-    await generateAndCommit(reserved);
+  const handleRunResult = (result: PaintRunResult) => {
+    if (target.kind === "person") handlePersonRunResult(result);
+    else handlePlaceRunResult(result);
   };
 
+  // Both targets run the shared runner, which owns the free preview, the
+  // review gate, the heartbeat immediately before the paid request, generation,
+  // exact-prompt verification, byte retention, and commit. The confirmation
+  // view uses Tavola's own reserved prompt, not preview text.
   const reserveAndPreview = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -595,25 +599,9 @@ export function PaintDialog({
     backgroundHeartbeatFailureRef.current = null;
     clearPendingImage();
     try {
-      if (target.kind === "person") {
-        // Person painting follows the Tavola Portraits setting: one three-quarter
-        // figure, or a head portrait then a full body that references it. A
-        // retry after a step failure resumes at that step only.
-        const result = await runPersonPainting({
-          mode: portraitModeRef.current ?? "one",
-          startStepIndex: stepIndexRef.current,
-          headAssetId: headAssetIdRef.current,
-          reserve: reservePersonJob,
-          deps: makePersonDeps(),
-        });
-        if (!activeRef.current) return;
-        handlePersonRunResult(result);
-        return;
-      }
-      const reserved = await reserveArtJob(campaignId, assignmentFor(target), target.turnId);
+      const result = await runTargetPainting(stepIndexRef.current, null);
       if (!activeRef.current) return;
-      rememberJob(reserved);
-      await previewThenMaybeGenerate(reserved);
+      handleRunResult(result);
     } catch (cause: unknown) {
       fail(
         "reservation",
@@ -625,127 +613,70 @@ export function PaintDialog({
     }
   };
 
-  const confirmReviewedRequest = async () => {
-    if (target.kind === "person") {
-      // The orchestration waits at the review gate; confirmation releases it.
-      const gate = reviewGateRef.current;
-      reviewGateRef.current = null;
-      gate?.(true);
-      return;
-    }
-    if (!job || busyRef.current) return;
-    busyRef.current = true;
-    try {
-      await generateAndCommit(job);
-    } finally {
-      busyRef.current = false;
-    }
+  const confirmReviewedRequest = () => {
+    // The shared runner waits at the review gate; confirmation releases it and
+    // the run continues to the pre-request heartbeat and the paid request.
+    const gate = reviewGateRef.current;
+    reviewGateRef.current = null;
+    gate?.(true);
   };
 
+  // Manual retry of the failed step only, on its existing reservation. A
+  // full-body retry never repaints the committed head.
   const retryPreview = async () => {
-    if (target.kind === "person") {
-      // Manual retry of the failed step only, on its existing reservation. A
-      // full-body retry never repaints the committed head.
-      const existingJob = jobRef.current;
-      if (!existingJob || busyRef.current) {
-        if (!existingJob) await reserveAndPreview();
-        return;
-      }
-      busyRef.current = true;
-      updatePhase("preview");
-      setFailureStep(null);
-      setError(null);
-      setPersonErrorDisplay(null);
-      setNotice(null);
-      try {
-        const result = await runPersonPainting({
-          mode: portraitModeRef.current ?? "one",
-          startStepIndex: stepIndexRef.current,
-          headAssetId: headAssetIdRef.current,
-          firstJob: existingJob,
-          reserve: reservePersonJob,
-          deps: makePersonDeps(),
-        });
-        if (!activeRef.current) return;
-        handlePersonRunResult(result);
-      } finally {
-        busyRef.current = false;
-      }
-      return;
-    }
-    if (!job || busyRef.current) {
-      if (!job) await reserveAndPreview();
+    const existingJob = jobRef.current;
+    if (!existingJob || busyRef.current) {
+      if (!existingJob) await reserveAndPreview();
       return;
     }
     busyRef.current = true;
+    updatePhase("preview");
+    setFailureStep(null);
+    setError(null);
+    setPersonErrorDisplay(null);
+    setNotice(null);
     try {
-      await previewThenMaybeGenerate(job);
+      const result = await runTargetPainting(stepIndexRef.current, existingJob);
+      if (!activeRef.current) return;
+      handleRunResult(result);
     } finally {
       busyRef.current = false;
     }
   };
 
+  // Same-bytes recovery: commit the retained image on its existing job, then
+  // settle through the same step-committed seam as a normal commit — an
+  // inter-step refresh for a kept head, or the final onCommitted — and continue
+  // any remaining plan steps. No new image is requested.
   const commitPendingAgain = async () => {
     const image = pendingImageRef.current;
-    if (!job || !image || busyRef.current) return;
+    const existingJob = jobRef.current;
+    if (!existingJob || !image || busyRef.current) return;
     busyRef.current = true;
     updatePhase("committing");
     setError(null);
+    const deps = makePaintDeps();
     try {
-      const result = await commitWithRecovery(job, image);
-      if (!activeRef.current || jobRef.current?.jobId !== job.jobId) return;
-      updatePhase("saved");
-      setFailureStep(null);
-      setError(null);
-      backgroundHeartbeatFailureRef.current = null;
-      if (target.kind === "person") {
-        const plan = personPaintPlan(portraitModeRef.current ?? "one");
-        const committedStep = stepIndexRef.current;
-        if (committedStep < plan.length - 1) {
-          // Same-bytes recovery committed the head; the full body remains, so
-          // the dialog stays open, refreshes, and continues the plan. The head
-          // id is recorded BEFORE the refresh and a refresh failure is caught
-          // honestly: it must not become a commit failure, discard the head
-          // id, or cause a head repaint. The next reserve reads the current
-          // server revision itself.
-          const step = plan[committedStep];
-          if (step !== undefined && step.kind === "portrait") {
-            headAssetIdRef.current = result.asset.id;
-          }
-          rememberJob(null);
-          clearPendingImage();
-          setPersonErrorDisplay(null);
-          try {
-            await onRefresh();
-            setNotice(null);
-          } catch {
-            if (activeRef.current) {
-              setNotice(
-                "The head portrait was saved, but the campaign view could not refresh. The full-body painting continues; reload the campaign if the new art does not appear.",
-              );
-            }
-          }
-          if (!activeRef.current) return;
-          const continued = await runPersonPainting({
-            mode: portraitModeRef.current ?? "one",
-            startStepIndex: committedStep + 1,
-            headAssetId: headAssetIdRef.current,
-            reserve: reservePersonJob,
-            deps: makePersonDeps(),
-          });
-          if (!activeRef.current) return;
-          handlePersonRunResult(continued);
-          return;
-        }
+      let result: ArtCommitResult;
+      try {
+        result = await deps.commit(existingJob, image);
+      } catch (cause: unknown) {
+        fail(
+          commitFailureCanRetry(cause) ? "commit" : "commit_invalid",
+          cause,
+          "The saved image still could not be committed. Existing art is unchanged.",
+        );
+        return;
       }
-      setNotice(null);
-      await onCommitted(result, { usedFallback: usedFallbackRef.current });
-    } catch (cause: unknown) {
-      fail(
-        commitFailureCanRetry(cause) ? "commit" : "commit_invalid",
-        cause,
-        "The saved image still could not be committed. Existing art is unchanged.",
-      );
+      if (!activeRef.current || jobRef.current?.jobId !== existingJob.jobId) return;
+      const committedStep = stepIndexRef.current;
+      await deps.onStepCommitted(committedStep, result, usedFallbackRef.current);
+      if (!activeRef.current) return;
+      if (committedStep < currentPlan().length - 1) {
+        const continued = await runTargetPainting(committedStep + 1, null);
+        if (!activeRef.current) return;
+        handleRunResult(continued);
+      }
     } finally {
       busyRef.current = false;
     }
