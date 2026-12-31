@@ -4,6 +4,7 @@ import { SAVE_VERSION } from "../src/core/save-version.ts";
 import { createCampaign, createHost } from "./host-kit.mjs";
 
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000002";
+const SETTINGS_ID = "tavola:settings";
 const NO_MODEL_CALLS = { resolve: 0, resolveForRequest: 0, chatComplete: 0, fitContext: 0 };
 
 function artAutoIdFor(campaignId) {
@@ -18,6 +19,10 @@ function expectEmptyDoc(host, campaignId, paintAutomatically) {
 function countCreates(host, id) {
   const log = host.documents.calls.callLog;
   return log.filter((entry) => entry.op === "create" && entry.id === id).length;
+}
+
+function faultSettingsRead(host) {
+  host.documents.faults.add({ op: "getById", when: (i) => i.id === SETTINGS_ID, mode: "error", times: 99 });
 }
 
 function modelCallCounts(host) {
@@ -131,10 +136,23 @@ test("campaign creation copies the current Tavola default once, and later change
   assert.deepEqual(modelCallCounts(withSettings), NO_MODEL_CALLS);
 });
 
-test("first detail load initializes a predating campaign once, copying the then-current default", async (t) => {
+test("detail load initializes a predating campaign once; concurrent loads converge", async (t) => {
   const host = await createHost(t, { "conn-1": {} });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
+  // Absent settings: the built-in default (On) is copied, and concurrent
+  // loads converge on one create.
+  await stripArtAuto(host, campaignId);
+  host.documents.resetCalls();
+  const [a, b] = await Promise.all([
+    host.invoke("GET", `/campaigns/${campaignId}`),
+    host.invoke("GET", `/campaigns/${campaignId}`),
+  ]);
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  assert.equal(b.status, 200, JSON.stringify(b.body));
+  assert.equal(countCreates(host, artAutoIdFor(campaignId)), 1, "concurrent loads converge on one create");
+  expectEmptyDoc(host, campaignId, true);
+  // A readable default is copied exactly once; later loads write nothing.
   await stripArtAuto(host, campaignId);
   await putSettings(host, { paintAutomatically: false });
   host.documents.resetCalls();
@@ -143,25 +161,57 @@ test("first detail load initializes a predating campaign once, copying the then-
   expectEmptyDoc(host, campaignId, false);
   assert.equal(countCreates(host, artAutoIdFor(campaignId)), 1, "exactly one initialization create");
   host.documents.resetCalls();
-  const second = await host.invoke("GET", `/campaigns/${campaignId}`);
-  assert.equal(second.status, 200);
+  assert.equal((await host.invoke("GET", `/campaigns/${campaignId}`)).status, 200);
   assert.equal(host.documents.calls.create, 0, "the second load writes nothing");
 });
 
-test("concurrent detail loads converge on one initialization with no clobber", async (t) => {
-  const host = await createHost(t, { "conn-1": {} });
-  const created = await createCampaign(host);
-  const campaignId = created.campaign.id;
-  await stripArtAuto(host, campaignId);
-  host.documents.resetCalls();
-  const [first, second] = await Promise.all([
-    host.invoke("GET", `/campaigns/${campaignId}`),
-    host.invoke("GET", `/campaigns/${campaignId}`),
-  ]);
-  assert.equal(first.status, 200, JSON.stringify(first.body));
-  assert.equal(second.status, 200, JSON.stringify(second.body));
-  assert.equal(countCreates(host, artAutoIdFor(campaignId)), 1, "concurrent loads converge on one create");
-  expectEmptyDoc(host, campaignId, true);
+test("unreadable Tavola settings skip initialization; a later detail retries exactly once", async (t) => {
+  const breaks = [
+    ["malformed record", (host) => seedRawDoc(host, SETTINGS_ID, "tavola-settings", { bogus: true })],
+    ["thrown read", (host) => faultSettingsRead(host)],
+  ];
+  const putBody = { expectedRevision: 1, paintAutomatically: true, stopped: null };
+  // Unavailable phase, then recovery, against one campaign.
+  const exercise = async (host, campaignId, label) => {
+    const detail = () => host.invoke("GET", `/campaigns/${campaignId}`);
+    const route = `/campaigns/${campaignId}/art-auto`;
+    host.documents.resetCalls();
+    assert.equal((await detail()).status, 200, `${label} detail`);
+    assert.equal(host.documents.peek(artAutoIdFor(campaignId)), null, `${label} no write`);
+    assert.equal(countCreates(host, artAutoIdFor(campaignId)), 0, `${label} no create`);
+    for (const method of ["GET", "PUT"]) {
+      const res = await host.invoke(method, route, method === "PUT" ? putBody : undefined);
+      assert.equal(res.status, 500, `${label} ${method}`);
+      assert.equal(res.body.error, "stored_invalid");
+    }
+    // Recovery: readable settings with default Off; a later detail copies it once.
+    host.documents.faults.clear();
+    const bad = host.documents.peek(SETTINGS_ID);
+    if (bad) await host.documents.store.remove("tavola", bad.id, bad.revision);
+    await putSettings(host, { paintAutomatically: false });
+    host.documents.resetCalls();
+    assert.equal((await detail()).status, 200, `${label} recovered`);
+    expectEmptyDoc(host, campaignId, false);
+    assert.equal(countCreates(host, artAutoIdFor(campaignId)), 1, `${label} one create`);
+    host.documents.resetCalls();
+    await detail();
+    assert.equal(host.documents.calls.create, 0, `${label} stable`);
+  };
+  for (const [label, breakSettings] of breaks) {
+    // New campaign: creation itself skips initialization while settings are unreadable.
+    const fresh = await createHost(t, { "conn-1": {} });
+    await breakSettings(fresh);
+    const created = await createCampaign(fresh);
+    const freshId = created.campaign.id;
+    assert.equal(fresh.documents.peek(artAutoIdFor(freshId)), null, `${label} creation`);
+    await exercise(fresh, freshId, `${label} new`);
+    // Pre-existing campaign: the detail load skips and retries.
+    const old = await createHost(t, { "conn-1": {} });
+    const createdOld = await createCampaign(old);
+    await stripArtAuto(old, createdOld.campaign.id);
+    await breakSettings(old);
+    await exercise(old, createdOld.campaign.id, `${label} existing`);
+  }
 });
 
 test("an existing malformed document fails honestly instead of being defaulted over", async (t) => {
@@ -197,6 +247,17 @@ test("JSON and story+art ZIP imports create the document Off with no claims rega
   }));
   const envelope = await exportDraft(source, created.campaign.id);
   const zipBytes = await exportDraft(source, created.campaign.id, true);
+  // Backups never carry the document, its claims, or its stopped state.
+  const serialized = JSON.stringify(envelope);
+  for (const marker of [
+    "tavola-art-auto",
+    "tavola:art-auto:",
+    "paintAutomatically",
+    "zzqclaimmarker",
+    "generation_failed",
+  ]) {
+    assert.equal(serialized.includes(marker), false, marker);
+  }
 
   const jsonTarget = await createHost(t, { "conn-1": {} });
   await putSettings(jsonTarget, { paintAutomatically: true });
@@ -211,26 +272,13 @@ test("JSON and story+art ZIP imports create the document Off with no claims rega
   });
   assert.equal(zipImported.status, 201, JSON.stringify(zipImported.body));
   expectEmptyDoc(zipTarget, zipImported.body.campaign.id, false);
-});
 
-test("backups never carry the document, its claims, or its stopped state", async (t) => {
-  const host = await createHost(t, { "conn-1": {} });
-  const created = await createCampaign(host);
-  await seedArtAuto(host, created.campaign.id, (data) => ({
-    ...data,
-    claims: [{ target: { kind: "place", placeKey: "zzqclaimmarker" }, atTurnId: TURN_ID }],
-    stopped: { reason: "capacity_reached", at: "2026-12-31T00:00:00.000Z" },
-  }));
-  const serialized = JSON.stringify(await exportDraft(host, created.campaign.id));
-  for (const marker of [
-    "tavola-art-auto",
-    "tavola:art-auto:",
-    "paintAutomatically",
-    "zzqclaimmarker",
-    "capacity_reached",
-  ]) {
-    assert.equal(serialized.includes(marker), false, marker);
-  }
+  // Import stays explicitly Off even while Tavola settings are unreadable.
+  const brokenTarget = await createHost(t, { "conn-1": {} });
+  await seedRawDoc(brokenTarget, SETTINGS_ID, "tavola-settings", { bogus: true });
+  const brokenImport = await brokenTarget.invoke("POST", "/campaigns/import", structuredClone(envelope));
+  assert.equal(brokenImport.status, 201, JSON.stringify(brokenImport.body));
+  expectEmptyDoc(brokenTarget, brokenImport.body.campaign.id, false);
 });
 
 test("unsupported-campaign removal deletes the document, and refusal keeps it", async (t) => {
@@ -278,11 +326,12 @@ test("failed import cleanup leaves no orphan document", async (t) => {
   assert.equal(target.documents.records.size, 0, "no orphan document survives the failed import");
 });
 
-test("GET and PUT art-auto routes read and CAS-update the editable state", async (t) => {
+test("GET and PUT art-auto routes read, CAS-update, and preserve claims", async (t) => {
   const host = await createHost(t, { "conn-1": {} });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
   const route = `/campaigns/${campaignId}/art-auto`;
+  const put = (body) => host.invoke("PUT", route, body);
   const read = await host.invoke("GET", route);
   assert.equal(read.status, 200, JSON.stringify(read.body));
   assert.deepEqual(read.body, {
@@ -290,33 +339,22 @@ test("GET and PUT art-auto routes read and CAS-update the editable state", async
     revision: 1,
   });
 
-  const updated = await host.invoke("PUT", route, {
-    expectedRevision: 1,
-    paintAutomatically: false,
-    stopped: null,
-  });
+  const updated = await put({ expectedRevision: 1, paintAutomatically: false, stopped: null });
   assert.equal(updated.status, 200, JSON.stringify(updated.body));
   assert.equal(updated.body.revision, 2);
   expectEmptyDoc(host, campaignId, false);
 
-  const stale = await host.invoke("PUT", route, {
-    expectedRevision: 1,
-    paintAutomatically: true,
-    stopped: null,
-  });
+  const stale = await put({ expectedRevision: 1, paintAutomatically: true, stopped: null });
   assert.equal(stale.status, 409);
   assert.deepEqual(stale.body, { error: "conflict", currentRevision: 2 });
 
+  const at = "2026-12-31T00:00:00.000Z";
   const badBodies = [
     [{ expectedRevision: 2, paintAutomatically: false, stopped: null, claims: [] }, "unknown_key"],
     [{ expectedRevision: 0, paintAutomatically: false, stopped: null }, "expectedRevision.invalid"],
     [{ expectedRevision: 2, paintAutomatically: "no", stopped: null }, "paintAutomatically.invalid"],
     [
-      {
-        expectedRevision: 2,
-        paintAutomatically: false,
-        stopped: { reason: "unknown", at: "2026-12-31T00:00:00.000Z" },
-      },
+      { expectedRevision: 2, paintAutomatically: false, stopped: { reason: "unknown", at } },
       "stopped.reason.invalid",
     ],
     [
@@ -325,7 +363,7 @@ test("GET and PUT art-auto routes read and CAS-update the editable state", async
     ],
   ];
   for (const [body, code] of badBodies) {
-    const response = await host.invoke("PUT", route, body);
+    const response = await put(body);
     assert.equal(response.status, 400, JSON.stringify(body));
     assert.equal(response.body.error, "invalid_input");
     assert.ok(
@@ -341,25 +379,15 @@ test("GET and PUT art-auto routes read and CAS-update the editable state", async
     "/campaigns/tavola:campaign:00000000-0000-4000-8000-000000000099/art-auto",
   );
   assert.equal(missing.status, 404);
-  assert.deepEqual(modelCallCounts(host), NO_MODEL_CALLS);
-});
 
-test("PUT preserves stored claims and Resume clears a seeded stopped record", async (t) => {
-  const host = await createHost(t, { "conn-1": {} });
-  const created = await createCampaign(host);
-  const campaignId = created.campaign.id;
-  const route = `/campaigns/${campaignId}/art-auto`;
+  // The switch keeps stored claims; Resume clears a seeded stopped record.
   const claim = { target: { kind: "person", id: "npc:1" }, atTurnId: TURN_ID };
-  const stopped = { reason: "connection_lost", at: "2026-12-31T00:00:00.000Z" };
+  const stopped = { reason: "connection_lost", at };
   const seeded = await seedArtAuto(host, campaignId, (data) => ({ ...data, claims: [claim], stopped }));
-  const toggled = await host.invoke("PUT", route, {
-    expectedRevision: seeded.revision,
-    paintAutomatically: false,
-    stopped,
-  });
+  const toggled = await put({ expectedRevision: seeded.revision, paintAutomatically: false, stopped });
   assert.equal(toggled.status, 200, JSON.stringify(toggled.body));
   assert.deepEqual(toggled.body.artAuto.claims, [claim], "the switch keeps stored claims");
-  const resumed = await host.invoke("PUT", route, {
+  const resumed = await put({
     expectedRevision: toggled.body.revision,
     paintAutomatically: true,
     stopped: null,

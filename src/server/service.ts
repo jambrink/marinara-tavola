@@ -375,6 +375,24 @@ function storedArtAutoInvalid(): RouteResult {
   };
 }
 
+function artAutoSettingsUnavailable(): RouteResult {
+  return {
+    status: 500,
+    body: {
+      error: ROUTE_ERROR_CODES.storedInvalid,
+      message: "Tavola settings could not be read, so automatic painting state is unavailable.",
+    },
+  };
+}
+
+// Result of ensuring the per-campaign automatic-painting document exists.
+// "invalid" is an existing malformed document (never overwritten);
+// "settings_unavailable" means Tavola settings could not be read, so the
+// document was left uninitialized instead of guessing a paid-feature default.
+type ArtAutoEnsure =
+  | { ok: true; record: CapabilityDocumentRecord; artAuto: TavolaArtAuto }
+  | { ok: false; reason: "invalid" | "settings_unavailable" };
+
 function campaignNotReady(): RouteResult {
   return {
     status: 409,
@@ -875,36 +893,58 @@ export class TavolaService {
     });
   }
 
-  // Create-if-absent initialization of the per-campaign automatic-painting
-  // document for a current-save campaign that predates it. Runs under the
-  // campaign queue, so concurrent loads converge on one create with no
-  // duplicate or clobber. The Tavola default is copied once at
-  // initialization; later default changes never touch the document. An
-  // existing malformed document fails honestly instead of being defaulted
-  // over. Returns an error result, or null when the document is present.
-  private async ensureArtAutoDocument(campaignId: string): Promise<RouteResult | null> {
-    const read = await this.store.readArtAutoRecord(campaignId);
-    if (!read.ok) return storedArtAutoInvalid();
-    if (read.record !== null) return null;
-    const settingsRead = await this.store.readTavolaSettingsRecord();
-    const paintAutomatically = settingsRead.ok
-      ? (settingsRead.settings ?? DEFAULT_TAVOLA_SETTINGS).paintAutomatically
-      : DEFAULT_TAVOLA_SETTINGS.paintAutomatically;
+  // Resolves the Tavola paintAutomatically default for one-time art-auto
+  // initialization. A genuinely absent settings record uses the built-in
+  // default; a present, readable record copies its value. A malformed record
+  // or a read failure returns null: initialization must not guess a
+  // paid-feature default, so the document stays uninitialized and a later
+  // detail load retries when settings are readable.
+  private async paintAutomaticallyDefaultForInit(): Promise<boolean | null> {
     try {
-      await this.store.createArtAuto(emptyArtAuto(paintAutomatically), campaignId, this.nowIso());
+      const read = await this.store.readTavolaSettingsRecord();
+      if (!read.ok) return null;
+      return (read.settings ?? DEFAULT_TAVOLA_SETTINGS).paintAutomatically;
+    } catch {
+      return null;
+    }
+  }
+
+  // Create-if-absent initialization of the per-campaign automatic-painting
+  // document. Runs under the campaign queue, so concurrent loads converge on
+  // one create with no duplicate or clobber. The Tavola default is copied
+  // once at initialization; later default changes or settings outages never
+  // touch an initialized document. An existing malformed document fails
+  // honestly and is never overwritten. Unreadable settings leave the document
+  // uninitialized instead of guessing On or Off; campaign creation and detail
+  // stay usable, and a later detail load retries the initialization.
+  private async ensureArtAutoDocument(campaignId: string): Promise<ArtAutoEnsure> {
+    const read = await this.store.readArtAutoRecord(campaignId);
+    if (!read.ok) return { ok: false, reason: "invalid" };
+    if (read.record !== null && read.artAuto !== null) {
+      return { ok: true, record: read.record, artAuto: read.artAuto };
+    }
+    const paintAutomatically = await this.paintAutomaticallyDefaultForInit();
+    if (paintAutomatically === null) return { ok: false, reason: "settings_unavailable" };
+    const fresh = emptyArtAuto(paintAutomatically);
+    try {
+      const created = await this.store.createArtAuto(fresh, campaignId, this.nowIso());
+      return { ok: true, record: created, artAuto: fresh };
     } catch (error) {
       if (!isDuplicateError(error)) throw error;
-      // A concurrent create won the race; confirm the stored document reads
-      // valid instead of assuming its shape.
+      // A concurrent create won the race; converge on the stored document
+      // instead of assuming its shape.
       const again = await this.store.readArtAutoRecord(campaignId);
-      if (!again.ok) return storedArtAutoInvalid();
+      if (!again.ok) return { ok: false, reason: "invalid" };
+      if (again.record === null || again.artAuto === null) throw error;
+      return { ok: true, record: again.record, artAuto: again.artAuto };
     }
-    return null;
   }
 
   // GET /campaigns/:id/art-auto reads the per-campaign automatic-painting
   // document under the campaign queue after the campaign read. It makes no
-  // model calls and starts no automatic work.
+  // model calls and starts no automatic work. While Tavola settings are
+  // unreadable and the document is absent, it answers an honest error instead
+  // of guessing a default.
   async handleGetArtAuto(campaignId: unknown): Promise<RouteResult> {
     if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
       return invalidInput([issue("id", "id.invalid")]);
@@ -913,16 +953,10 @@ export class TavolaService {
       const loaded = await this.loadCampaignForRead(campaignId);
       if (!loaded.ok) return loaded.result;
       const ensured = await this.ensureArtAutoDocument(campaignId);
-      if (ensured) return ensured;
-      const read = await this.store.readArtAutoRecord(campaignId);
-      if (!read.ok) return storedArtAutoInvalid();
-      if (read.record === null || read.artAuto === null) {
-        return {
-          status: 404,
-          body: { error: ROUTE_ERROR_CODES.notFound, message: "Automatic painting state not found." },
-        };
+      if (!ensured.ok) {
+        return ensured.reason === "invalid" ? storedArtAutoInvalid() : artAutoSettingsUnavailable();
       }
-      return { status: 200, body: { artAuto: read.artAuto, revision: read.record.revision } };
+      return { status: 200, body: { artAuto: ensured.artAuto, revision: ensured.record.revision } };
     });
   }
 
@@ -942,27 +976,21 @@ export class TavolaService {
       const loaded = await this.loadCampaignForRead(campaignId);
       if (!loaded.ok) return loaded.result;
       const ensured = await this.ensureArtAutoDocument(campaignId);
-      if (ensured) return ensured;
-      const read = await this.store.readArtAutoRecord(campaignId);
-      if (!read.ok) return storedArtAutoInvalid();
-      if (read.record === null || read.artAuto === null) {
-        return {
-          status: 404,
-          body: { error: ROUTE_ERROR_CODES.notFound, message: "Automatic painting state not found." },
-        };
+      if (!ensured.ok) {
+        return ensured.reason === "invalid" ? storedArtAutoInvalid() : artAutoSettingsUnavailable();
       }
-      if (read.record.revision !== expectedRevision) {
+      if (ensured.record.revision !== expectedRevision) {
         return {
           status: 409,
-          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: read.record.revision },
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: ensured.record.revision },
         };
       }
       const next: TavolaArtAuto = {
         paintAutomatically,
-        claims: read.artAuto.claims,
+        claims: ensured.artAuto.claims,
         stopped,
       };
-      const saved = await this.store.updateArtAuto(next, campaignId, read.record.revision, this.nowIso());
+      const saved = await this.store.updateArtAuto(next, campaignId, ensured.record.revision, this.nowIso());
       if (!saved) {
         const latest = await this.store.readArtAutoRecord(campaignId);
         return {
@@ -1041,29 +1069,32 @@ export class TavolaService {
       }
       throw error;
     }
-    // The per-campaign automatic-painting document is created with the
-    // campaign, copying the current Tavola paintAutomatically default once.
-    // Later default changes never touch it. An unreadable settings document
-    // falls back to the built-in default, the same value GET /settings returns
-    // when no settings document exists.
-    const settingsRead = await this.store.readTavolaSettingsRecord();
-    const paintAutomatically = settingsRead.ok
-      ? (settingsRead.settings ?? DEFAULT_TAVOLA_SETTINGS).paintAutomatically
-      : DEFAULT_TAVOLA_SETTINGS.paintAutomatically;
+    // The per-campaign automatic-painting document is initialized with the
+    // campaign through the same create-if-absent path as a detail load: the
+    // current Tavola default is copied once, unreadable settings leave the
+    // document uninitialized (the first detail load retries) instead of
+    // guessing a paid-feature default, and a host write failure keeps
+    // creation atomic.
+    let ensured: ArtAutoEnsure;
     try {
-      await this.store.createArtAuto(emptyArtAuto(paintAutomatically), id, now);
+      ensured = await this.ensureArtAutoDocument(id);
     } catch (error) {
-      if (!isDuplicateError(error)) {
-        // Keep creation atomic: a campaign without its document must not
-        // exist. The removal is best effort; a leftover campaign is
-        // initialized on its first detail load instead.
-        try {
-          await this.store.removeCampaignIfPresent(id);
-        } catch {
-          // The detail-load initialization covers a leftover campaign.
-        }
-        throw error;
+      try {
+        await this.store.removeCampaignIfPresent(id);
+      } catch {
+        // The detail-load initialization covers a leftover campaign.
       }
+      throw error;
+    }
+    if (!ensured.ok && ensured.reason === "invalid") {
+      // A malformed document already stored under this fresh id is never
+      // overwritten; fail creation honestly instead of attaching to it.
+      try {
+        await this.store.removeCampaignIfPresent(id);
+      } catch {
+        // Best effort; the malformed document still fails honestly on read.
+      }
+      return storedArtAutoInvalid();
     }
     return { status: 201, body: { campaign: campaignView(campaign), revision: record.revision } };
   }
@@ -1086,9 +1117,11 @@ export class TavolaService {
       }
       // A current-save campaign that predates the automatic-painting document
       // is initialized once here, on its first detail load, under the campaign
-      // queue.
-      const artAutoFailure = await this.ensureArtAutoDocument(id);
-      if (artAutoFailure) return artAutoFailure;
+      // queue. Unreadable Tavola settings leave it uninitialized (a later load
+      // retries) without making the detail unusable; an existing malformed
+      // document still fails honestly.
+      const ensured = await this.ensureArtAutoDocument(id);
+      if (!ensured.ok && ensured.reason === "invalid") return storedArtAutoInvalid();
       const recovered = await this.recoverFirstTouchWithCampaign(campaign);
       if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(id);
