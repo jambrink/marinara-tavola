@@ -406,7 +406,7 @@ export async function runSetupStepBody(ctx) {
   assert.equal(settingsPutBody?.speakerConnectionId, null, "Speaker default stays Off");
   assert.equal(settingsPutBody?.imageConnectionId, null, "Image default stays unset");
   assert.equal(settingsPutBody?.paintAutomatically, true, "hidden painting field keeps its read value");
-  assert.equal(settingsPutBody?.portraits, "one", "hidden portraits field keeps its read value");
+  assert.equal(settingsPutBody?.portraits, "one", "unedited portraits field keeps its read value");
   const pitchJobResponse = await pitchJobPromise;
   const pitchJobBody = await pitchJobResponse.json();
   assert.equal(created.status(), 201, `UI campaign create status: ${JSON.stringify(createdBody)}`);
@@ -782,7 +782,6 @@ export async function runSetupStepBody(ctx) {
   assert.equal(await element.locator('[data-testid="tavola-settings-debug-row"]').count(), 1, "Debug row");
   const settingsScreenText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
   assert.ok(!settingsScreenText.includes("Automatic painting"), "no automatic painting row yet");
-  assert.ok(!settingsScreenText.includes("Portraits"), "no portraits row yet");
   await waitForCondition(
     async () => (await ui.textOf("tavola-settings-narrator-value")) === SCRIPTED_MODEL_ID,
     15_000,
@@ -1189,7 +1188,7 @@ export async function runSetupStepBody(ctx) {
   assert.equal(
     multiPutBody?.portraits,
     multiBaseline.json?.settings?.portraits,
-    "hidden portraits field preserved",
+    "unedited portraits field preserved",
   );
   assert.equal(
     multiPutBody?.storeRawModelOutput,
