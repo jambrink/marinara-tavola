@@ -188,6 +188,36 @@ async function currentPlaceAssetId(ctx, campaignId) {
   return art.json.place?.assetId ?? null;
 }
 
+// The product always mounts two coexisting painting layers (painting-layer-a
+// and painting-layer-b) and cross-fades their opacity. A layer shows real
+// painted output when its computed opacity is positive and its background
+// image is a real Tavola asset URL. With an assetId, `matching` counts only
+// painted layers carrying that asset id; without one, `painted` counts every
+// visibly painted layer.
+async function paintingLayerState(element, assetId = null) {
+  return element.evaluate((host, expected) => {
+    const root = host.shadowRoot;
+    const layers = [
+      ...(root?.querySelectorAll('[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]') ?? []),
+    ];
+    const painted = layers.filter((node) => {
+      const style = getComputedStyle(node);
+      return Number(style.opacity) > 0 && style.backgroundImage.includes("/api/tavola/");
+    });
+    const matching =
+      expected === null ? painted : painted.filter((node) => node.getAttribute("data-asset-id") === expected);
+    const best = matching[0] ?? null;
+    return {
+      mounted: layers.length,
+      painted: painted.length,
+      matching: matching.length,
+      opacity: best ? Number(getComputedStyle(best).opacity) : 0,
+      filter: best ? getComputedStyle(best).filter : "",
+      backgroundImage: best ? getComputedStyle(best).backgroundImage.includes("/api/tavola/") : false,
+    };
+  }, assetId);
+}
+
 async function storedArt(ctx, campaignId, minimumAssets = 0) {
   let art = null;
   await waitForCondition(
@@ -529,38 +559,37 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         sceneAssets: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((node) =>
           node.getAttribute("data-asset-id"),
         ),
-        layers: [...(ui?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map((node) =>
-          node.getAttribute("data-asset-id"),
-        ),
+        layers: [
+          ...(ui?.querySelectorAll('[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]') ??
+            []),
+        ].map((node) => node.getAttribute("data-asset-id")),
       };
     }, generatedPlaceAsset);
     assert.ok(
       artDomState.sceneAssets.includes(generatedPlaceAsset),
       `generated place did not reach the live scene DOM: ${JSON.stringify(artDomState)}`,
     );
-    await element
-      .locator(`[data-testid="painting-background-layer"][data-asset-id="${generatedPlaceAsset}"]`)
-      .waitFor({
-        state: "visible",
-        timeout: 20_000,
-      });
-    const measuredGrade = await element.evaluate((host, assetId) => {
-      const root = host.shadowRoot;
-      const layer = root?.querySelector(
-        `[data-testid="painting-background-layer"][data-asset-id="${assetId}"]`,
-      );
-      const ui = root?.querySelector(".play-ui");
-      if (!layer || !ui) return null;
+    await waitForCondition(
+      async () => (await paintingLayerState(element, generatedPlaceAsset)).matching > 0,
+      20_000,
+      "generated place painting shows a visible painted layer",
+    );
+    const layerGrade = await paintingLayerState(element, generatedPlaceAsset);
+    const toneVars = await element.evaluate((host) => {
+      const ui = host.shadowRoot?.querySelector(".play-ui");
       return {
-        assetId,
-        opacity: Number(getComputedStyle(layer).opacity),
-        filter: getComputedStyle(layer).filter,
-        backgroundImage: getComputedStyle(layer).backgroundImage.includes("/api/tavola/"),
-        ink: ui.style.getPropertyValue("--ink"),
-        page: ui.style.getPropertyValue("--bg"),
+        ink: ui?.style.getPropertyValue("--ink") ?? "",
+        page: ui?.style.getPropertyValue("--bg") ?? "",
       };
-    }, generatedPlaceAsset);
-    assert.ok(measuredGrade && measuredGrade.opacity > 0 && measuredGrade.backgroundImage);
+    });
+    const measuredGrade = {
+      assetId: generatedPlaceAsset,
+      opacity: layerGrade.opacity,
+      filter: layerGrade.filter,
+      backgroundImage: layerGrade.backgroundImage,
+      ...toneVars,
+    };
+    assert.ok(measuredGrade.opacity > 0 && measuredGrade.backgroundImage);
     assert.ok(measuredGrade.filter.includes("brightness"));
     results.measuredPainting = measuredGrade;
     await capture("cp8-measured-place-painting.png");
@@ -656,46 +685,14 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         state: "visible",
         timeout: 20_000,
       });
-    // The background-layer wait is the intermittent CP8 timeout site. Capture
-    // the art-layer DOM state only on failure, so the timeout stays
-    // diagnosable without a success-path evidence file. The generic failure
-    // capture also preserves the actual-page DOM snapshot and trace.
-    try {
-      await element
-        .locator(`[data-testid="painting-background-layer"][data-asset-id="${generatedPlaceAsset}"]`)
-        .waitFor({ state: "visible", timeout: 20_000 });
-    } catch (error) {
-      const preLayerDom = await element
-        .evaluate((host, assetId) => {
-          const root = host.shadowRoot;
-          const ui = root?.querySelector(".play-ui");
-          return {
-            expectedAssetId: assetId,
-            dataArt: ui?.getAttribute("data-art") ?? null,
-            dataPaint: ui?.getAttribute("data-paint") ?? null,
-            allLayers: [...(ui?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map(
-              (n) => ({
-                assetId: n.getAttribute("data-asset-id"),
-                opacity: getComputedStyle(n).opacity,
-                display: getComputedStyle(n).display,
-                visibility: getComputedStyle(n).visibility,
-                rect: n.getBoundingClientRect().toJSON(),
-              }),
-            ),
-            allSceneArt: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((n) =>
-              n.getAttribute("data-asset-id"),
-            ),
-            dockReaderReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
-          };
-        }, generatedPlaceAsset)
-        .catch(() => null);
-      await writeFile(
-        path.join(ctx.evidenceDir, "cp8-pre-layer-dom.json"),
-        JSON.stringify(preLayerDom, null, 2) + "\n",
-        "utf8",
-      ).catch(() => undefined);
-      throw error;
-    }
+    // The reused painting must reach a visibly painted dual layer carrying the
+    // expected asset id; the generic failure capture preserves the DOM snapshot
+    // and trace when this wait fails.
+    await waitForCondition(
+      async () => (await paintingLayerState(element, generatedPlaceAsset)).matching > 0,
+      20_000,
+      "reused place painting shows a visible painted layer",
+    );
     results.exactPlaceReuse = { assetId: generatedPlaceAsset, paidCalls: 0, beforeGenerationChoices: true };
     await capture("cp8-exact-place-reuse.png");
 
@@ -911,7 +908,8 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     };
 
     // A deliberate same-job retry after the recorded failure returns one good
-    // fake image. A scripted canvas failure keeps neutral colours and no layer.
+    // fake image. A scripted canvas failure keeps neutral colours: both layers
+    // stay mounted, but no layer may show a positive-opacity Tavola painting.
     await page.evaluate(() => {
       window.__cp8Control.generate = "ok";
       window.__cp8Control.canvasFail = true;
@@ -927,22 +925,28 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         timeout: 20_000,
       });
     await waitForCondition(
-      async () => (await element.locator('[data-testid="painting-background-layer"]').count()) === 0,
+      async () => (await paintingLayerState(element)).painted === 0,
       15_000,
-      "canvas failure leaves no painting background layer",
+      "canvas failure leaves no visible painted layer",
     );
+    const layerState = await paintingLayerState(element);
     const neutral = await element.evaluate((host) => {
       const ui = host.shadowRoot?.querySelector(".play-ui");
       return {
-        layers: ui?.querySelectorAll('[data-testid="painting-background-layer"]').length ?? -1,
         ink: ui?.style.getPropertyValue("--ink") ?? "",
         page: ui?.style.getPropertyValue("--bg") ?? "",
         art: ui?.getAttribute("data-art") ?? "",
       };
     });
-    assert.equal(neutral.layers, 0);
+    assert.equal(layerState.mounted, 2, "both painting layers remain mounted");
+    assert.equal(layerState.painted, 0, "no layer shows a positive-opacity Tavola painting");
     assert.ok(neutral.ink && neutral.page);
-    results.canvasFailureNeutral = { ...neutral, assetId: canvasFailureAsset };
+    results.canvasFailureNeutral = {
+      ...neutral,
+      mountedLayers: layerState.mounted,
+      paintedLayers: layerState.painted,
+      assetId: canvasFailureAsset,
+    };
     await capture("cp8-canvas-failure-neutral.png");
 
     // Restart clears the server reservation while the review remains open. The
@@ -1030,9 +1034,11 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
                 feature.getAttribute("data-asset-id"),
               ),
             })),
-            layers: [...(root?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map(
-              (layer) => layer.getAttribute("data-asset-id"),
-            ),
+            layers: [
+              ...(root?.querySelectorAll(
+                '[data-testid="painting-layer-a"], [data-testid="painting-layer-b"]',
+              ) ?? []),
+            ].map((layer) => layer.getAttribute("data-asset-id")),
           };
         })
         .catch(() => null),

@@ -1043,14 +1043,7 @@ export function parseCampaignArtView(payload: unknown): CampaignArtView | null {
         if (isSameOriginImagePath(url) && !figureUrls.includes(url)) figureUrls.push(url);
       }
     }
-    portraits[key] = {
-      urls,
-      source,
-      faceFraming,
-      // A response without figureUrls (an older server) falls back to the face
-      // sources, which always end the lightbox candidate list.
-      figureUrls: figureUrls.length > 0 ? figureUrls : [...urls],
-    };
+    portraits[key] = { urls, source, faceFraming, figureUrls };
   }
   return { turnId: payload.turnId, placeKey: payload.placeKey, place, portraits };
 }

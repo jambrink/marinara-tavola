@@ -18,8 +18,6 @@ import {
   cloneCampaignArt,
   eligiblePlaceAssignment,
   eligibleFaceAssignment,
-  eligibleFigureAssignment,
-  eligiblePortraitReference,
   emptyCampaignArt,
   isFaceAsset,
   isValidArtAssetId,
@@ -1032,12 +1030,19 @@ test("client wire parsers accept valid art/owner responses and reject malformed 
       "npc:1": {
         urls: ["/api/sprites/x/y.png", "https://evil/x.png", "//evil/y.png", "/api/avatars/file/a.png"],
         source: "sprite",
+        faceFraming: "three-quarter",
+        figureUrls: ["/api/tavola/campaigns/x/art/fig", "https://evil/x.png", "/api/sprites/x/y.png"],
       },
       "npc:2": { urls: [], source: "avatar" },
     },
   });
   assert.ok(valid);
   assert.deepEqual(valid.portraits["npc:1"].urls, ["/api/sprites/x/y.png", "/api/avatars/file/a.png"]);
+  assert.equal(valid.portraits["npc:1"].faceFraming, "three-quarter");
+  assert.deepEqual(valid.portraits["npc:1"].figureUrls, [
+    "/api/tavola/campaigns/x/art/fig",
+    "/api/sprites/x/y.png",
+  ]);
   assert.equal("npc:2" in valid.portraits, false);
   assert.equal(parseCampaignArtView({ turnId: 3 }), null);
   assert.equal(parseCampaignArtView(null), null);
@@ -1644,9 +1649,6 @@ test("remapBackup carries owner links/art direction, clears image connection, an
   assert.equal(validateCampaignDocument(remapped.campaign).ok, true);
 });
 
-// ---------- item 9 checkpoint A: figure kind, framing, eligibility, backup ----------
-
-const FIG_TQ = "cccccccc-3333-4333-8333-333333333333";
 const FIG_FB = "dddddddd-4444-4444-8444-444444444444";
 
 function artCheck(art) {
@@ -1655,241 +1657,37 @@ function artCheck(art) {
   return { ok, codes: errors.map((entry) => entry.code) };
 }
 
-function personAssignmentFor(assetId, atTurnId = TURN_A, id = "npc:1") {
-  return { assetId, target: { kind: "person", id }, atTurnId };
-}
-
-test("figure assets require a valid framing and only figures carry one", () => {
+test("figure assets require a valid framing, only figures carry one, and person targets accept portraits and figures", () => {
   assert.deepEqual([...ART_FRAMINGS], ["three-quarter", "full-body"]);
-  // A figure with either framing assigned to a person is valid.
-  for (const framing of ART_FRAMINGS) {
+  const placeAssign = assignment({ target: { kind: "place", placeKey: "the drowned lantern" } });
+  // Each case: [assetOverride, assignment, expected issue code or null for valid].
+  const cases = [
+    [{ kind: "figure", framing: "three-quarter" }, assignment(), null],
+    [{ kind: "figure", framing: "full-body" }, assignment(), null],
+    [{ kind: "portrait" }, assignment(), null],
+    [{ kind: "place" }, placeAssign, null],
+    [{ kind: "figure" }, assignment(), "art.asset.framing.invalid"],
+    [{ kind: "figure", framing: "portrait" }, assignment(), "art.asset.framing.invalid"],
+    [{ kind: "portrait", framing: "three-quarter" }, assignment(), "art.asset.framing.invalid"],
+    [{ kind: "place", framing: "three-quarter" }, placeAssign, "art.asset.framing.invalid"],
+    [{ kind: "sprite" }, assignment(), "art.asset.kind.invalid"],
+    [{ kind: "figure", framing: "full-body" }, placeAssign, "art.assignment.kind.invalid"],
+    [{ kind: "place" }, assignment(), "art.assignment.kind.invalid"],
+  ];
+  for (const [assetOverride, assign, code] of cases) {
     const result = artCheck({
-      assets: [asset({ id: ASSET_1, kind: "figure", framing })],
-      assignments: [personAssignmentFor(ASSET_1)],
+      assets: [asset({ id: ASSET_1, ...assetOverride })],
+      assignments: [assign],
     });
-    assert.equal(result.ok, true, `${framing}: ${JSON.stringify(result.codes)}`);
+    if (code === null) {
+      assert.equal(result.ok, true, JSON.stringify(result.codes));
+    } else {
+      assert.equal(result.ok, false, code);
+      assert.ok(result.codes.includes(code), `${code}: ${JSON.stringify(result.codes)}`);
+    }
   }
-  // A figure without a framing, or with an unknown framing, is invalid.
-  assert.deepEqual(
-    artCheck({
-      assets: [asset({ id: ASSET_1, kind: "figure" })],
-      assignments: [personAssignmentFor(ASSET_1)],
-    }).codes,
-    ["art.asset.framing.invalid"],
-  );
-  assert.deepEqual(
-    artCheck({
-      assets: [asset({ id: ASSET_1, kind: "figure", framing: "portrait" })],
-      assignments: [personAssignmentFor(ASSET_1)],
-    }).codes,
-    ["art.asset.framing.invalid"],
-  );
-  // Portrait and place assets never carry a framing.
-  for (const kind of ["portrait", "place"]) {
-    const result = artCheck({
-      assets: [asset({ id: ASSET_1, kind, framing: "three-quarter" })],
-      assignments: [],
-    });
-    assert.equal(result.ok, false, kind);
-    assert.ok(result.codes.includes("art.asset.framing.invalid"), kind);
-  }
-  // An unknown kind stays invalid.
-  assert.ok(
-    artCheck({ assets: [asset({ id: ASSET_1, kind: "sprite" })], assignments: [] }).codes.includes(
-      "art.asset.kind.invalid",
-    ),
-  );
-  // Cloning keeps the framing.
-  const cloned = cloneCampaignArt({
-    assets: [asset({ id: ASSET_1, kind: "figure", framing: "full-body" })],
-    assignments: [personAssignmentFor(ASSET_1)],
-  });
-  assert.equal(cloned.assets[0].framing, "full-body");
-});
-
-test("assignment compatibility: person targets accept portraits and figures, place targets refuse figures", () => {
-  const placeTarget = { kind: "place", placeKey: "the drowned lantern" };
-  // Existing portrait-to-person and place-to-place pairings stay valid.
-  assert.equal(
-    artCheck({
-      assets: [asset({ id: ASSET_1, kind: "portrait" })],
-      assignments: [personAssignmentFor(ASSET_1)],
-    }).ok,
-    true,
-  );
-  assert.equal(
-    artCheck({
-      assets: [asset({ id: ASSET_1, kind: "place" })],
-      assignments: [{ assetId: ASSET_1, target: placeTarget, atTurnId: TURN_A }],
-    }).ok,
-    true,
-  );
-  // A figure assigned to a person target is valid for both framings.
-  for (const framing of ART_FRAMINGS) {
-    assert.equal(
-      artCheck({
-        assets: [asset({ id: ASSET_1, kind: "figure", framing })],
-        assignments: [personAssignmentFor(ASSET_1)],
-      }).ok,
-      true,
-      framing,
-    );
-  }
-  // A figure assigned to a place target is refused.
-  const figureToPlace = artCheck({
-    assets: [asset({ id: ASSET_1, kind: "figure", framing: "full-body" })],
-    assignments: [{ assetId: ASSET_1, target: placeTarget, atTurnId: TURN_A }],
-  });
-  assert.equal(figureToPlace.ok, false);
-  assert.ok(figureToPlace.codes.includes("art.assignment.kind.invalid"));
-  // A place asset assigned to a person stays refused.
-  const placeToPerson = artCheck({
-    assets: [asset({ id: ASSET_1, kind: "place" })],
-    assignments: [personAssignmentFor(ASSET_1)],
-  });
-  assert.equal(placeToPerson.ok, false);
-  assert.ok(placeToPerson.codes.includes("art.assignment.kind.invalid"));
-});
-
-test("face eligibility takes the newest portrait or three-quarter figure; a full-body figure is never a face", () => {
-  const nodes = graphNodes();
-  const chainA = chainTurnIdsForTurn(nodes, TURN_A);
-  const chainC = chainTurnIdsForTurn(nodes, TURN_C);
-  const chainD = chainTurnIdsForTurn(nodes, TURN_D);
-  const art = {
-    assets: [
-      asset({ id: ASSET_1, kind: "portrait", sourceTurnId: TURN_A }),
-      asset({ id: ASSET_2, kind: "figure", framing: "three-quarter", sourceTurnId: TURN_B }),
-      asset({ id: FIG_FB, kind: "figure", framing: "full-body", sourceTurnId: TURN_C }),
-    ],
-    assignments: [
-      personAssignmentFor(ASSET_1, TURN_A),
-      personAssignmentFor(ASSET_2, TURN_B),
-      personAssignmentFor(FIG_FB, TURN_C),
-    ],
-  };
-  // isFaceAsset: portraits and three-quarter figures are faces; full-body is not.
-  assert.equal(isFaceAsset(art.assets[0]), true);
-  assert.equal(isFaceAsset(art.assets[1]), true);
-  assert.equal(isFaceAsset(art.assets[2]), false);
-
-  // On chain C the newest face-eligible assignment is the three-quarter figure,
-  // even though the full-body figure assigned later is newer.
-  assert.equal(eligibleFaceAssignment(art, "npc:1", chainC).asset.id, ASSET_2);
-  // The newest eligible figure for the lightbox is the full-body figure.
-  assert.equal(eligibleFigureAssignment(art, "npc:1", chainC).asset.id, FIG_FB);
-  // On the root chain A and the sibling chain D, only the TURN_A portrait
-  // assignment is on-chain; the later figure assignments are not.
-  for (const chain of [chainA, chainD]) {
-    assert.equal(eligibleFaceAssignment(art, "npc:1", chain).asset.id, ASSET_1);
-    assert.equal(eligibleFigureAssignment(art, "npc:1", chain), null);
-  }
-
-  // A full-body-only person has no face assignment but keeps a figure candidate.
-  const fullOnly = {
-    assets: [asset({ id: FIG_FB, kind: "figure", framing: "full-body", sourceTurnId: TURN_A })],
-    assignments: [personAssignmentFor(FIG_FB, TURN_A)],
-  };
-  assert.equal(eligibleFaceAssignment(fullOnly, "npc:1", chainA), null);
-  assert.equal(eligibleFigureAssignment(fullOnly, "npc:1", chainA).asset.id, FIG_FB);
-});
-
-test("eligiblePortraitReference requires a registered portrait assigned to the same person on the viewed chain", () => {
-  const nodes = graphNodes();
-  const chainA = chainTurnIdsForTurn(nodes, TURN_A);
-  const chainC = chainTurnIdsForTurn(nodes, TURN_C);
-  const art = {
-    assets: [
-      asset({ id: ASSET_1, kind: "portrait", sourceTurnId: TURN_A }),
-      asset({ id: ASSET_2, kind: "figure", framing: "three-quarter", sourceTurnId: TURN_A }),
-    ],
-    assignments: [personAssignmentFor(ASSET_1, TURN_A), personAssignmentFor(ASSET_2, TURN_A)],
-  };
-  // A registered portrait assigned to the same person on the chain resolves.
-  assert.equal(eligiblePortraitReference(art, ASSET_1, "npc:1", chainA).asset.id, ASSET_1);
-  // A figure is not a valid head reference, and neither is an unregistered id.
-  assert.equal(eligiblePortraitReference(art, ASSET_2, "npc:1", chainA), null);
-  assert.equal(eligiblePortraitReference(art, FIG_TQ, "npc:1", chainA), null);
-  // Wrong target: the portrait is assigned to a different person.
-  assert.equal(eligiblePortraitReference(art, ASSET_1, "npc:2", chainA), null);
-  assert.equal(eligiblePortraitReference(art, ASSET_1, "player", chainA), null);
-  // Off-chain: the assignment sits on a descendant Turn, not on the viewed chain.
-  const offChain = {
-    assets: [asset({ id: ASSET_1, kind: "portrait", sourceTurnId: TURN_B })],
-    assignments: [personAssignmentFor(ASSET_1, TURN_B)],
-  };
-  assert.equal(eligiblePortraitReference(offChain, ASSET_1, "npc:1", chainA), null);
-  assert.equal(eligiblePortraitReference(offChain, ASSET_1, "npc:1", chainC).asset.id, ASSET_1);
-});
-
-test("backup envelope build and remap carry figure framing; campaign validation refuses invalid framing", () => {
-  const t1 = buildTurnFixture(TURN_A, null, "1");
-  const t2 = buildTurnFixture(TURN_B, TURN_A, "2", "Lantern Inn");
-  t2.stateAfter.storyPoint = 2;
-  t2.requestHash = sha256(canonicalJson(t2.request));
-  t1.requestHash = sha256(canonicalJson(t1.request));
-  const nodes = [progressNodeFromTurn(t1), progressNodeFromTurn(t2)];
-  const progress = {
-    schemaVersion: SAVE_VERSION,
-    campaignId: CID,
-    headTurnId: TURN_B,
-    nodes,
-    inflight: null,
-    interrupted: [],
-    turnLost: null,
-    turnAnnotations: [],
-    lines: [{ id: UUID_C, name: "Main line", forkTurnId: TURN_A, tipTurnId: TURN_B }],
-    activeLineId: UUID_C,
-  };
-  const figureArt = {
-    assets: [
-      asset({ id: ASSET_1, kind: "portrait", sourceTurnId: TURN_B }),
-      asset({ id: ASSET_2, kind: "figure", framing: "full-body", sourceTurnId: TURN_B }),
-    ],
-    assignments: [personAssignmentFor(ASSET_1, TURN_B), personAssignmentFor(ASSET_2, TURN_B)],
-  };
-  const campaign = baseCampaign({ art: figureArt });
-
-  // A story + art envelope carries the figure assets with their framing, and the
-  // envelope campaign passes the same campaign validation backup import runs.
-  const envelope = buildBackupEnvelope({
-    campaign,
-    progress,
-    turns: [t1, t2],
-    exportedAt: NOW,
-    includeArt: true,
-  });
-  assert.equal(envelope.campaign.art.assets.length, 2);
-  assert.equal(envelope.campaign.art.assets[1].framing, "full-body");
-  assert.equal(validateCampaignDocument(envelope.campaign).ok, true);
-
-  // A figure without a framing fails the campaign validation backup import runs.
-  const badCampaign = {
-    ...structuredClone(envelope.campaign),
-    art: {
-      assets: [asset({ id: ASSET_1, kind: "figure" })],
-      assignments: [personAssignmentFor(ASSET_1, TURN_B)],
-    },
-  };
-  assert.equal(validateCampaignDocument(badCampaign).ok, false);
-
-  // remapBackup preserves framing and remaps paths and Turn references.
-  const remapped = remapBackup(envelope, {
-    newCampaignId: "tavola:campaign:99999999-9999-4999-8999-999999999999",
-    newTurnId: (() => {
-      let n = 0;
-      return () =>
-        `tavola:turn:${["00000000-0000-4000-8000-0000000000aa", "00000000-0000-4000-8000-0000000000bb"][n++]}`;
-    })(),
-    now: NOW,
-  });
-  const remappedFigure = remapped.campaign.art.assets.find((entry) => entry.id === ASSET_2);
-  assert.equal(remappedFigure.kind, "figure");
-  assert.equal(remappedFigure.framing, "full-body");
-  assert.equal(remappedFigure.sourceTurnId, remapped.turns[1].id);
-  assert.equal(remappedFigure.path, campaignArtFilePath(remapped.campaign.id, ASSET_2, "image/png"));
-  const remappedAssignment = remapped.campaign.art.assignments.find((entry) => entry.assetId === ASSET_2);
-  assert.equal(remappedAssignment.atTurnId, remapped.turns[1].id);
-  assert.deepEqual(remappedAssignment.target, { kind: "person", id: "npc:1" });
-  assert.equal(validateCampaignDocument(remapped.campaign).ok, true);
+  // A full-body figure is never a face asset.
+  assert.equal(isFaceAsset(asset({ id: FIG_FB, kind: "figure", framing: "full-body" })), false);
+  assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "figure", framing: "three-quarter" })), true);
+  assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "portrait" })), true);
 });

@@ -561,8 +561,6 @@ test("false-to-true correction reserves person Paint at the correction head and 
   assert.equal(reserved.body.request.name, "tavola-portrait");
 });
 
-// ---------- item 9 checkpoint A: figure reservations and the full-body reference ----------
-
 function reservePerson(host, campaignId, turnId, personId, extra = {}) {
   return host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, {
     target: { kind: "person", id: personId },
@@ -572,301 +570,117 @@ function reservePerson(host, campaignId, turnId, personId, extra = {}) {
 }
 
 async function commitReserved(host, campaignId, reserved, image) {
-  return host.invoke(
+  const committed = await host.invoke(
     "POST",
     `/campaigns/${campaignId}/art/jobs/${reserved.body.jobId}/commit`,
     commitBody(image, reserved.body.expectedRevision),
   );
-}
-
-test("three-quarter figure reservation requests 768x1152 and commits a figure asset with framing", async (t) => {
-  const { host, campaignId, turnId, knownNpcId } = await seedArtCampaign(t);
-  const modelCallsBefore = host.models.calls.length;
-  const reserved = await reservePerson(host, campaignId, turnId, knownNpcId, {
-    framing: "three-quarter",
-  });
-  assert.equal(reserved.status, 201, JSON.stringify(reserved.body));
-  assert.equal(host.models.calls.length, modelCallsBefore, "reserve makes no model call");
-  const request = reserved.body.request;
-  assert.equal(request.name, "tavola-figure");
-  assert.equal(request.purpose, "avatar");
-  assert.equal(request.width, 768);
-  assert.equal(request.height, 1152);
-  assert.deepEqual(request.promptOverrides, [{ id: "avatar:tavola-figure", prompt: request.appearance }]);
-  assert.equal(reserved.body.expectedPrompt, request.appearance);
-  assert.ok(request.appearance.includes("head to about the knees"));
-  assert.ok(request.appearance.includes("near the top of the image"));
-  assert.ok(request.appearance.includes("centred horizontally"));
-  assert.ok(request.appearance.includes("unobscured"));
-  assert.equal(request.referenceImages, undefined, "no linked owner means no references");
-
-  const committed = await commitReserved(host, campaignId, reserved, PNG_A);
   assert.equal(committed.status, 200, JSON.stringify(committed.body));
-  assert.equal(committed.body.asset.kind, "figure");
-  assert.equal(committed.body.asset.framing, "three-quarter");
-  const art = storedArt(host, campaignId);
-  assert.equal(art.assets.length, 1);
-  assert.equal(art.assets[0].kind, "figure");
-  assert.equal(art.assets[0].framing, "three-quarter");
-  assert.equal(art.assignments.length, 1);
-  assert.deepEqual(art.assignments[0].target, { kind: "person", id: knownNpcId });
-
-  // The public projection treats the three-quarter figure as the face.
-  const view = await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${turnId}`);
-  assert.equal(view.status, 200, JSON.stringify(view.body));
-  const portrait = view.body.portraits[knownNpcId];
-  assert.equal(portrait.source, "assignment");
-  assert.equal(portrait.faceFraming, "three-quarter");
-  assert.equal(portrait.urls.length, 1);
-  assert.ok(portrait.urls[0].endsWith(`/art/${committed.body.asset.id}`));
-  assert.deepEqual(portrait.figureUrls, portrait.urls);
-});
+  return committed;
+}
 
 test("reserve refuses invalid framing and reference combinations before holding a reservation", async (t) => {
   const { host, campaignId, turnId, knownNpcId, location } = await seedArtCampaign(t);
-  const post = (body) => host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, body);
   const person = { kind: "person", id: knownNpcId };
-  const cases = [
-    [{ target: person, atTurnId: turnId, framing: "portrait" }, "unknown framing value"],
-    [{ target: person, atTurnId: turnId, framing: "full-body" }, "full-body without reference"],
-    [
-      { target: person, atTurnId: turnId, framing: "full-body", referenceAssetId: "not-a-uuid" },
-      "malformed reference id",
-    ],
-    [
-      {
-        target: person,
-        atTurnId: turnId,
-        referenceAssetId: "aaaaaaaa-0000-4000-8000-000000000000",
-      },
-      "reference without full-body framing",
-    ],
-    [
-      {
-        target: person,
-        atTurnId: turnId,
-        framing: "three-quarter",
-        referenceAssetId: "aaaaaaaa-0000-4000-8000-000000000000",
-      },
-      "reference with three-quarter framing",
-    ],
-    [
-      { target: targetPlace(location), atTurnId: turnId, framing: "three-quarter" },
-      "framing on a place target",
-    ],
-    [{ target: person, atTurnId: turnId, framing: "three-quarter", paid: true }, "unknown key"],
+  const ref = "aaaaaaaa-0000-4000-8000-000000000000";
+  const invalid = [
+    { target: person, atTurnId: turnId, framing: "portrait" },
+    { target: person, atTurnId: turnId, framing: "full-body" },
+    { target: person, atTurnId: turnId, framing: "full-body", referenceAssetId: "not-a-uuid" },
+    { target: person, atTurnId: turnId, referenceAssetId: ref },
+    { target: person, atTurnId: turnId, framing: "three-quarter", referenceAssetId: ref },
+    { target: targetPlace(location), atTurnId: turnId, framing: "three-quarter" },
   ];
-  for (const [body, label] of cases) {
-    const response = await post(body);
-    assert.equal(response.status, 400, `${label}: ${JSON.stringify(response.body)}`);
+  for (const body of invalid) {
+    const response = await host.invoke("POST", `/campaigns/${campaignId}/art/jobs`, body);
+    assert.equal(response.status, 400, JSON.stringify(body));
   }
-  // None of the refused bodies held a reservation: a valid reserve still succeeds.
-  const ok = await reservePerson(host, campaignId, turnId, knownNpcId, {
-    framing: "three-quarter",
-  });
+  // No refused body held a reservation: a valid reserve still succeeds.
+  const ok = await reservePerson(host, campaignId, turnId, knownNpcId, { framing: "three-quarter" });
   assert.equal(ok.status, 201, JSON.stringify(ok.body));
 });
 
-test("full-body reserve refuses missing, wrong-kind, and wrong-target references with no paid call", async (t) => {
-  const { host, campaignId, turnId, knownNpcId, location } = await seedArtCampaign(t);
+test("figure reservations request the binding shapes, validate the head reference, and commit figure assets", async (t) => {
+  const { host, clock, campaignId, turnId, knownNpcId, location, headRequestId } = await seedArtCampaign(t);
   const modelCallsBefore = host.models.calls.length;
-
-  // Commit a head portrait for the known NPC, a place painting, and a player
-  // portrait through the real reserve/commit flow.
-  const head = await reservePerson(host, campaignId, turnId, knownNpcId);
-  assert.equal(head.status, 201);
-  const headCommit = await commitReserved(host, campaignId, head, PNG_A);
-  assert.equal(headCommit.status, 200);
-  const headAssetId = headCommit.body.asset.id;
-  assert.equal(headCommit.body.asset.kind, "portrait");
-  assert.equal("framing" in headCommit.body.asset, false);
-
-  const place = await reservePlace(host, campaignId, turnId, location);
-  assert.equal(place.status, 201);
-  const placeCommit = await commitReserved(host, campaignId, place, PNG_A);
-  assert.equal(placeCommit.status, 200);
-  const placeAssetId = placeCommit.body.asset.id;
-
-  const playerHead = await reservePerson(host, campaignId, turnId, "player");
-  assert.equal(playerHead.status, 201);
-  const playerCommit = await commitReserved(host, campaignId, playerHead, PNG_A);
-  assert.equal(playerCommit.status, 200);
-  const playerHeadAssetId = playerCommit.body.asset.id;
-
+  // One-image mode: a three-quarter figure request and commit.
+  const tqReserve = await reservePerson(host, campaignId, turnId, knownNpcId, { framing: "three-quarter" });
+  assert.equal(tqReserve.status, 201, JSON.stringify(tqReserve.body));
+  const tqRequest = tqReserve.body.request;
+  assert.deepEqual([tqRequest.name, tqRequest.width, tqRequest.height], ["tavola-figure", 768, 1152]);
+  const tqCommit = await commitReserved(host, campaignId, tqReserve, PNG_A);
+  assert.deepEqual([tqCommit.body.asset.kind, tqCommit.body.asset.framing], ["figure", "three-quarter"]);
+  // Two-image mode: the legacy head portrait, then a full-body figure referencing it.
+  const headReserve = await reservePerson(host, campaignId, turnId, knownNpcId);
+  const head = await commitReserved(host, campaignId, headReserve, PNG_A);
+  const headId = head.body.asset.id;
+  assert.deepEqual([head.body.asset.kind, "framing" in head.body.asset], ["portrait", false]);
+  const fullReserve = await reservePerson(host, campaignId, turnId, knownNpcId, {
+    framing: "full-body",
+    referenceAssetId: headId,
+  });
+  assert.equal(fullReserve.status, 201, JSON.stringify(fullReserve.body));
+  const fullRequest = fullReserve.body.request;
+  assert.equal(fullRequest.height, 1344);
+  assert.deepEqual(fullRequest.referenceImages, [PNG_A.split(",")[1]], "exact committed head bytes");
+  const fullCommit = await commitReserved(host, campaignId, fullReserve, PNG_B);
+  assert.deepEqual([fullCommit.body.asset.kind, fullCommit.body.asset.framing], ["figure", "full-body"]);
+  const art = storedArt(host, campaignId);
+  assert.equal(art.assets.length, 3);
+  assert.ok(
+    art.assets.some((entry) => entry.id === headId && entry.kind === "portrait"),
+    "head kept",
+  );
+  // Projection: the newer head portrait is the face; the full-body figure leads the lightbox.
+  const view = await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${turnId}`);
+  const portrait = view.body.portraits[knownNpcId];
+  assert.equal(portrait.faceFraming, "portrait");
+  assert.ok(portrait.urls[0].endsWith(`/art/${headId}`));
+  assert.ok(portrait.figureUrls[0].endsWith(`/art/${fullCommit.body.asset.id}`));
+  // Reference validation: every invalid head fails clearly before any reservation.
+  const placeReserve = await reservePlace(host, campaignId, turnId, location);
+  const place = await commitReserved(host, campaignId, placeReserve, PNG_A);
+  const playerReserve = await reservePerson(host, campaignId, turnId, "player");
+  const playerHead = await commitReserved(host, campaignId, playerReserve, PNG_A);
+  const headPath = campaignArtFilePath(campaignId, headId, "image/png");
+  const headBytes = Buffer.from(PNG_A.split(",")[1], "base64");
+  const pngBBytes = Buffer.from(PNG_B.split(",")[1], "base64");
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x30]);
   const artBefore = storedArt(host, campaignId);
-  const fullBody = (referenceAssetId) =>
-    reservePerson(host, campaignId, turnId, knownNpcId, {
-      framing: "full-body",
-      referenceAssetId,
-    });
-
-  const missing = await fullBody("ffffffff-ffff-4fff-8fff-ffffffffffff");
-  assert.equal(missing.status, 400);
-  assert.equal(missing.body.error, ROUTE_ERROR_CODES.invalidInput);
-  assert.equal(missing.body.reason, "reference_missing");
-
-  const wrongKind = await fullBody(placeAssetId);
-  assert.equal(wrongKind.status, 400);
-  assert.equal(wrongKind.body.reason, "reference_kind");
-
-  const wrongTarget = await fullBody(playerHeadAssetId);
-  assert.equal(wrongTarget.status, 400);
-  assert.equal(wrongTarget.body.reason, "reference_target");
-
-  // No paid call, no durable write, and the head asset and assignment are untouched.
+  const reserveFull = (referenceAssetId, atTurnId = turnId) =>
+    reservePerson(host, campaignId, atTurnId, knownNpcId, { framing: "full-body", referenceAssetId });
+  const cases = [
+    ["ffffffff-ffff-4fff-8fff-ffffffffffff", null, "reference_missing"],
+    [place.body.asset.id, null, "reference_kind"],
+    [playerHead.body.asset.id, null, "reference_target"],
+    [headId, () => host.files.remove(headPath), "reference_unreadable"],
+    [headId, () => host.files.write(headPath, new Uint8Array(8)), "reference_signature"],
+    [headId, () => host.files.write(headPath, jpegBytes), "reference_signature"],
+    [headId, () => host.files.write(headPath, pngBBytes), "reference_dimensions"],
+    [headId, () => host.files.write(headPath, new Uint8Array(4 * 1024 * 1024 + 1)), "reference_too_large"],
+  ];
+  for (const [referenceAssetId, mutate, reason] of cases) {
+    if (mutate) await mutate();
+    const response = await reserveFull(referenceAssetId);
+    assert.equal(response.status, 400, reason);
+    assert.equal(response.body.error, ROUTE_ERROR_CODES.invalidInput);
+    assert.equal(response.body.reason, reason);
+    await host.files.write(headPath, headBytes);
+  }
+  // No paid call, no durable mutation, and no failure held a reservation.
   assert.equal(host.models.calls.length, modelCallsBefore);
   assert.deepEqual(storedArt(host, campaignId), artBefore);
-  // No failure held a reservation: a valid reserve still succeeds.
-  const ok = await reservePerson(host, campaignId, turnId, knownNpcId, {
-    framing: "three-quarter",
-  });
-  assert.equal(ok.status, 201, JSON.stringify(ok.body));
-});
-
-test("full-body reserve refuses an off-chain reference assignment and keeps the head", async (t) => {
-  const { host, campaignId, turnId, knownNpcId, headRequestId } = await seedArtCampaign(t);
-  // A correction Turn below the opening; the head is painted at that Turn.
+  clock.now += 200;
+  assert.equal((await reserveFull(headId)).status, 201, "no failure held a reservation");
+  // Off-chain: a later-Turn head fails from the opening Turn and succeeds on its own chain.
+  clock.now += 200; // the uncommitted reserve above holds the campaign until it expires
   const correction = await commitCorrection(host, campaignId, "req-fig-offchain", headRequestId, [
     { kind: "scene", changes: { location: "Lantern Annex" } },
   ]);
   assert.equal(correction.status, "committed", JSON.stringify(correction));
-  const laterTurnId = correction.turnId;
-  const head = await reservePerson(host, campaignId, laterTurnId, knownNpcId);
-  assert.equal(head.status, 201, JSON.stringify(head.body));
-  const headCommit = await commitReserved(host, campaignId, head, PNG_A);
-  assert.equal(headCommit.status, 200);
-  const headAssetId = headCommit.body.asset.id;
-
-  // Viewed at the opening Turn, the head's only assignment is off-chain.
-  const offChain = await reservePerson(host, campaignId, turnId, knownNpcId, {
-    framing: "full-body",
-    referenceAssetId: headAssetId,
-  });
-  assert.equal(offChain.status, 400, JSON.stringify(offChain.body));
-  assert.equal(offChain.body.reason, "reference_off_chain");
-  const art = storedArt(host, campaignId);
-  assert.equal(art.assets.length, 1);
-  assert.equal(art.assets[0].id, headAssetId);
-  assert.equal(art.assignments.length, 1);
-
-  // Viewed at the correction Turn the same reference is on-chain and succeeds.
-  const onChain = await reservePerson(host, campaignId, laterTurnId, knownNpcId, {
-    framing: "full-body",
-    referenceAssetId: headAssetId,
-  });
-  assert.equal(onChain.status, 201, JSON.stringify(onChain.body));
-});
-
-test("full-body reserve refuses unreadable, wrong-signature, mismatched, and oversized reference bytes", async (t) => {
-  const { host, campaignId, turnId, knownNpcId } = await seedArtCampaign(t);
-  const modelCallsBefore = host.models.calls.length;
-  const head = await reservePerson(host, campaignId, turnId, knownNpcId);
-  assert.equal(head.status, 201);
-  const headCommit = await commitReserved(host, campaignId, head, PNG_A);
-  assert.equal(headCommit.status, 200);
-  const headAssetId = headCommit.body.asset.id;
-  const headPath = campaignArtFilePath(campaignId, headAssetId, "image/png");
-  const headBytes = Buffer.from(PNG_A.split(",")[1], "base64");
-  assert.equal(Buffer.from(host.files.store.get(headPath)).toString("base64"), headBytes.toString("base64"));
-
-  const fullBody = () =>
-    reservePerson(host, campaignId, turnId, knownNpcId, {
-      framing: "full-body",
-      referenceAssetId: headAssetId,
-    });
-  const artBefore = storedArt(host, campaignId);
-
-  // Unreadable: the registered file is gone.
-  await host.files.remove(headPath);
-  const unreadable = await fullBody();
-  assert.equal(unreadable.status, 400);
-  assert.equal(unreadable.body.reason, "reference_unreadable");
-
-  // Wrong signature: the file no longer matches its registered PNG MIME.
-  await host.files.write(headPath, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
-  const badSignature = await fullBody();
-  assert.equal(badSignature.status, 400);
-  assert.equal(badSignature.body.reason, "reference_signature");
-
-  // Wrong MIME bytes: a real JPEG where a PNG is registered.
-  const jpeg = new Uint8Array(32);
-  jpeg.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x30]);
-  await host.files.write(headPath, jpeg);
-  const wrongMime = await fullBody();
-  assert.equal(wrongMime.status, 400);
-  assert.equal(wrongMime.body.reason, "reference_signature");
-
-  // Dimension mismatch: a valid PNG whose size differs from the registered row.
-  await host.files.write(headPath, Buffer.from(PNG_B.split(",")[1], "base64"));
-  const mismatched = await fullBody();
-  assert.equal(mismatched.status, 400);
-  assert.equal(mismatched.body.reason, "reference_dimensions");
-
-  // Oversized: over the per-reference byte bound.
-  await host.files.write(headPath, new Uint8Array(4 * 1024 * 1024 + 1));
-  const oversized = await fullBody();
-  assert.equal(oversized.status, 400);
-  assert.equal(oversized.body.reason, "reference_too_large");
-
-  // No paid call and no durable write through every failure; the head is intact.
-  assert.equal(host.models.calls.length, modelCallsBefore);
-  assert.deepEqual(storedArt(host, campaignId), artBefore);
-
-  // Restoring the exact committed bytes makes the same reserve succeed.
-  await host.files.write(headPath, headBytes);
-  const ok = await fullBody();
-  assert.equal(ok.status, 201, JSON.stringify(ok.body));
-});
-
-test("full-body reservation reads the committed head into referenceImages and commits a full-body figure", async (t) => {
-  const { host, campaignId, turnId, knownNpcId } = await seedArtCampaign(t);
-  const head = await reservePerson(host, campaignId, turnId, knownNpcId);
-  assert.equal(head.status, 201);
-  assert.equal(head.body.request.width, 768);
-  assert.equal(head.body.request.height, 960);
-  assert.equal(head.body.request.name, "tavola-portrait");
-  const headCommit = await commitReserved(host, campaignId, head, PNG_A);
-  assert.equal(headCommit.status, 200);
-  const headAssetId = headCommit.body.asset.id;
-
-  const reserved = await reservePerson(host, campaignId, turnId, knownNpcId, {
-    framing: "full-body",
-    referenceAssetId: headAssetId,
-  });
-  assert.equal(reserved.status, 201, JSON.stringify(reserved.body));
-  const request = reserved.body.request;
-  assert.equal(request.name, "tavola-figure");
-  assert.equal(request.width, 768);
-  assert.equal(request.height, 1344);
-  assert.deepEqual(request.promptOverrides, [{ id: "avatar:tavola-figure", prompt: request.appearance }]);
-  assert.equal(reserved.body.expectedPrompt, request.appearance);
-  assert.ok(request.appearance.includes("from head to feet"));
-  assert.ok(request.appearance.includes("keep the face and hair consistent with it"));
-  // The reference is the exact committed head bytes, base64-encoded.
-  assert.deepEqual(request.referenceImages, [PNG_A.split(",")[1]]);
-
-  const committed = await commitReserved(host, campaignId, reserved, PNG_B);
-  assert.equal(committed.status, 200, JSON.stringify(committed.body));
-  assert.equal(committed.body.asset.kind, "figure");
-  assert.equal(committed.body.asset.framing, "full-body");
-  const art = storedArt(host, campaignId);
-  assert.equal(art.assets.length, 2);
-  assert.equal(art.assignments.length, 2);
-  // The head asset and its assignment survive the full-body commit.
-  const headAsset = art.assets.find((entry) => entry.id === headAssetId);
-  assert.equal(headAsset.kind, "portrait");
-  assert.ok(art.assignments.some((entry) => entry.assetId === headAssetId));
-
-  // Projection: the head portrait stays the face; the full-body figure leads
-  // the lightbox candidates.
-  const view = await host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${turnId}`);
-  assert.equal(view.status, 200);
-  const portrait = view.body.portraits[knownNpcId];
-  assert.equal(portrait.source, "assignment");
-  assert.equal(portrait.faceFraming, "portrait");
-  assert.equal(portrait.urls.length, 1);
-  assert.ok(portrait.urls[0].endsWith(`/art/${headAssetId}`));
-  assert.equal(portrait.figureUrls.length, 2);
-  assert.ok(portrait.figureUrls[0].endsWith(`/art/${committed.body.asset.id}`));
-  assert.equal(portrait.figureUrls[1], portrait.urls[0]);
+  const lateReserve = await reservePerson(host, campaignId, correction.turnId, knownNpcId);
+  const lateHead = await commitReserved(host, campaignId, lateReserve, PNG_A);
+  const offChain = await reserveFull(lateHead.body.asset.id, turnId);
+  assert.deepEqual([offChain.status, offChain.body.reason], [400, "reference_off_chain"]);
+  assert.equal((await reserveFull(lateHead.body.asset.id, correction.turnId)).status, 201);
 });

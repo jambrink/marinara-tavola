@@ -3100,42 +3100,37 @@ test("backup accepts world_resolves player-choice cards only with explicit main 
   }
 });
 
-test("backup validation accepts figure assets with framing, refuses invalid framing, and remap preserves it", () => {
+test("backup validation accepts figures with framing, refuses invalid art, and remap preserves framing", () => {
   const { openingTurn, actTurn } = buildFixture();
   const npcId = openingTurn.stateAfter.npcs[0]?.id;
   assert.ok(npcId, "fixture opening has an NPC");
-  const headAssetId = "aaaaaaaa-1111-4111-8111-111111111111";
-  const figureAssetId = "bbbbbbbb-2222-4222-8222-222222222222";
+  const headId = "aaaaaaaa-1111-4111-8111-111111111111";
+  const figureId = "bbbbbbbb-2222-4222-8222-222222222222";
   const artTurnId = TURN_IDS[1];
-  const art = {
-    assets: [
-      {
-        id: headAssetId,
-        kind: "portrait",
-        path: campaignArtFilePath(CAMPAIGN_ID, headAssetId, "image/png"),
-        mime: "image/png",
-        width: 768,
-        height: 960,
-        sourceTurnId: artTurnId,
-      },
-      {
-        id: figureAssetId,
-        kind: "figure",
-        framing: "full-body",
-        path: campaignArtFilePath(CAMPAIGN_ID, figureAssetId, "image/png"),
-        mime: "image/png",
-        width: 768,
-        height: 1344,
-        sourceTurnId: artTurnId,
-      },
-    ],
-    assignments: [
-      { assetId: headAssetId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
-      { assetId: figureAssetId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
-    ],
-  };
+  const artAsset = (id, kind, extra = {}) => ({
+    id,
+    kind,
+    path: campaignArtFilePath(CAMPAIGN_ID, id, "image/png"),
+    mime: "image/png",
+    width: 768,
+    height: 960,
+    sourceTurnId: artTurnId,
+    ...extra,
+  });
   const envelope = buildBackupEnvelope({
-    campaign: { ...campaignDoc(), art },
+    campaign: {
+      ...campaignDoc(),
+      art: {
+        assets: [
+          artAsset(headId, "portrait"),
+          artAsset(figureId, "figure", { framing: "full-body", height: 1344 }),
+        ],
+        assignments: [
+          { assetId: headId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
+          { assetId: figureId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
+        ],
+      },
+    },
     progress: progressFor([openingTurn, actTurn]),
     turns: [openingTurn, actTurn],
     exportedAt: NOW,
@@ -3143,25 +3138,18 @@ test("backup validation accepts figure assets with framing, refuses invalid fram
   });
   const validated = validateBackupEnvelope(envelope, { sha256 });
   assert.equal(validated.ok, true, JSON.stringify(validated.ok ? null : validated.errors));
-  const validatedFigure = validated.value.campaign.art.assets.find((entry) => entry.id === figureAssetId);
-  assert.equal(validatedFigure.kind, "figure");
-  assert.equal(validatedFigure.framing, "full-body");
-
-  // A figure without a framing, or a portrait carrying one, is refused.
-  const noFraming = structuredClone(envelope);
-  delete noFraming.campaign.art.assets[1].framing;
-  assert.equal(validateBackupEnvelope(noFraming, { sha256 }).ok, false);
-  const portraitFraming = structuredClone(envelope);
-  portraitFraming.campaign.art.assets[0].framing = "three-quarter";
-  assert.equal(validateBackupEnvelope(portraitFraming, { sha256 }).ok, false);
-  // A figure assigned to a place target is refused.
-  const figureToPlace = structuredClone(envelope);
-  figureToPlace.campaign.art.assignments[1].target = {
-    kind: "place",
-    placeKey: "river dock",
-  };
-  assert.equal(validateBackupEnvelope(figureToPlace, { sha256 }).ok, false);
-
+  assert.equal(validated.value.campaign.art.assets[1].framing, "full-body");
+  // Invalid art is refused: figure without framing, portrait with one, figure on a place target.
+  const invalidArt = [
+    (bad) => delete bad.campaign.art.assets[1].framing,
+    (bad) => (bad.campaign.art.assets[0].framing = "three-quarter"),
+    (bad) => (bad.campaign.art.assignments[1].target = { kind: "place", placeKey: "river dock" }),
+  ];
+  for (const mutate of invalidArt) {
+    const bad = structuredClone(envelope);
+    mutate(bad);
+    assert.equal(validateBackupEnvelope(bad, { sha256 }).ok, false);
+  }
   // remapBackup preserves framing and remaps paths and Turn references.
   let nextTurn = 0;
   const remapped = remapBackup(validated.value, {
@@ -3169,14 +3157,11 @@ test("backup validation accepts figure assets with framing, refuses invalid fram
     newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(900 + (nextTurn += 1)).padStart(12, "0")}`,
     now: NOW,
   });
-  const remappedFigure = remapped.campaign.art.assets.find((entry) => entry.id === figureAssetId);
-  assert.equal(remappedFigure.kind, "figure");
-  assert.equal(remappedFigure.framing, "full-body");
-  assert.equal(remappedFigure.sourceTurnId, remapped.turns[1].id);
-  assert.equal(remappedFigure.path, campaignArtFilePath(remapped.campaign.id, figureAssetId, "image/png"));
-  const remappedAssignment = remapped.campaign.art.assignments.find(
-    (entry) => entry.assetId === figureAssetId,
-  );
-  assert.equal(remappedAssignment.atTurnId, remapped.turns[1].id);
-  assert.deepEqual(remappedAssignment.target, { kind: "person", id: npcId });
+  const figure = remapped.campaign.art.assets.find((entry) => entry.id === figureId);
+  assert.equal(figure.framing, "full-body");
+  assert.equal(figure.sourceTurnId, remapped.turns[1].id);
+  assert.equal(figure.path, campaignArtFilePath(remapped.campaign.id, figureId, "image/png"));
+  const assignment = remapped.campaign.art.assignments.find((entry) => entry.assetId === figureId);
+  assert.equal(assignment.atTurnId, remapped.turns[1].id);
+  assert.deepEqual(assignment.target, { kind: "person", id: npcId });
 });

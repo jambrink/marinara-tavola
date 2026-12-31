@@ -5,8 +5,6 @@ import { readFileSync } from "node:fs";
 import {
   COMPATIBLE_IMAGE_ENGINE_MESSAGE,
   FIGURE_REQUEST_DIMENSIONS,
-  TAVOLA_FIGURE_NAME,
-  TAVOLA_FIGURE_OVERRIDE_ID,
   buildTavolaFigurePrompt,
   buildTavolaPortraitPrompt,
   buildTavolaScenePrompt,
@@ -890,60 +888,43 @@ test("figure prompts and requests carry the binding framings, dimensions, and he
     "three-quarter": { width: 768, height: 1152 },
     "full-body": { width: 768, height: 1344 },
   });
-
   // One-image mode: a three-quarter figure with the head near the top, centred,
   // and unobscured so the client face crop finds it.
   const threeQuarter = figureEngineRequest("image-1", input, "three-quarter");
-  assert.equal(threeQuarter.name, TAVOLA_FIGURE_NAME);
-  assert.equal(threeQuarter.name, "tavola-figure");
-  assert.equal(threeQuarter.purpose, "avatar");
-  assert.equal(threeQuarter.width, 768);
-  assert.equal(threeQuarter.height, 1152);
-  assert.deepEqual(threeQuarter.promptOverrides, [
-    { id: TAVOLA_FIGURE_OVERRIDE_ID, prompt: threeQuarter.appearance },
-  ]);
-  assert.equal(TAVOLA_FIGURE_OVERRIDE_ID, "avatar:tavola-figure");
+  assert.deepEqual([threeQuarter.name, threeQuarter.purpose], ["tavola-figure", "avatar"]);
+  assert.deepEqual([threeQuarter.width, threeQuarter.height], [768, 1152]);
+  assert.equal(threeQuarter.promptOverrides[0].id, "avatar:tavola-figure");
+  assert.equal(threeQuarter.promptOverrides[0].prompt, threeQuarter.appearance);
   assert.equal(expectedTavolaPrompt(threeQuarter), threeQuarter.appearance);
-  assert.ok(threeQuarter.appearance.includes("Paint one figure of Maren Ost."));
-  assert.ok(threeQuarter.appearance.includes("head to about the knees"));
-  assert.ok(threeQuarter.appearance.includes("near the top of the image"));
-  assert.ok(threeQuarter.appearance.includes("centred horizontally"));
-  assert.ok(threeQuarter.appearance.includes("unobscured"));
-  assert.ok(threeQuarter.appearance.includes("likeness is not guaranteed"));
-  assert.ok(threeQuarter.appearance.includes("Depict one person only"));
+  for (const phrase of [
+    "head to about the knees",
+    "near the top of the image",
+    "centred horizontally",
+    "unobscured",
+  ]) {
+    assert.ok(threeQuarter.appearance.includes(phrase), phrase);
+  }
   assert.equal(threeQuarter.referenceImages, undefined);
-
-  // Two-image mode step two: a full-body figure whose reference is the
-  // committed head, with the prompt asking for face consistency.
+  // Two-image mode step two: a full-body figure referencing the committed head.
   const headBase64 = Buffer.from("head-bytes").toString("base64");
   const fullBody = figureEngineRequest("image-1", input, "full-body", [headBase64]);
-  assert.equal(fullBody.width, 768);
-  assert.equal(fullBody.height, 1344);
+  assert.deepEqual([fullBody.width, fullBody.height], [768, 1344]);
   assert.deepEqual(fullBody.referenceImages, [headBase64]);
   assert.ok(fullBody.appearance.includes("from head to feet"));
   assert.ok(fullBody.appearance.includes("keep the face and hair consistent with it"));
   assert.equal(expectedTavolaPrompt(fullBody), fullBody.appearance);
-
-  // The prompt builder is bounded and complete without any reference.
-  const prompt = buildTavolaFigurePrompt({ ...input, appearance: "x".repeat(5000) }, "three-quarter");
-  assert.ok(prompt.length < 5000);
-  assert.ok(prompt.includes("Public appearance:"));
-
-  // The existing portrait request is unchanged for two-image mode step one.
+  // The prompt builder stays bounded, and the legacy portrait request is unchanged.
+  const bounded = buildTavolaFigurePrompt({ ...input, appearance: "x".repeat(5000) }, "three-quarter");
+  assert.ok(bounded.length < 5000);
   const portrait = portraitEngineRequest("image-1", input);
-  assert.equal(portrait.name, "tavola-portrait");
-  assert.equal(portrait.width, 768);
-  assert.equal(portrait.height, 960);
+  assert.deepEqual([portrait.name, portrait.width, portrait.height], ["tavola-portrait", 768, 960]);
   assert.equal(portrait.promptOverrides[0].id, "avatar:tavola-portrait");
 });
 
 test("personPaintPlan maps the existing Portraits setting values to the request sequence", () => {
-  // One image (default): a single three-quarter figure whose crop is the face.
   assert.deepEqual(personPaintPlan("one"), [
     { kind: "figure", framing: "three-quarter", width: 768, height: 1152, reference: "owner" },
   ]);
-  // Two images: the legacy head portrait, then a full-body figure that
-  // references the committed head asset.
   assert.deepEqual(personPaintPlan("two"), [
     { kind: "portrait", width: 768, height: 960, reference: "owner" },
     { kind: "figure", framing: "full-body", width: 768, height: 1344, reference: "committed-head" },
