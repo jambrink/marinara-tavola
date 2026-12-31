@@ -18,6 +18,7 @@ import {
   automaticRunningCopy,
   planAutomaticArtTargets,
   type AutoRunGateResult,
+  type AutoRunSkipReason,
   type AutoStatusKind,
 } from "./auto-plan.ts";
 import {
@@ -237,22 +238,33 @@ function noticeForStopped(stopped: ArtAutoStopped): { kind: string; message: str
 // --- Run record --------------------------------------------------------------
 
 type RunDisposition = "running" | "ready_review" | "held" | "halted" | "paused";
-type RunOrigin = "automatic" | "retry" | "save-continuation";
+
+// Why a run may not continue right now. Currency violations (head or connection
+// no longer matching the record) are distinct from ordinary gate closures and
+// take distinct policies; an ordinary gate reopening continues automatically.
+type ContinuationBlock =
+  | { kind: "ok" }
+  | { kind: "gate"; reason: AutoRunSkipReason }
+  | { kind: "head_changed" }
+  | { kind: "connection_removed" }
+  | { kind: "connection_changed" };
 
 // The one serialized record. It exists from run start until the outcome is fully
 // classified: running work, a parked review, held bytes, a parked failure, and a
 // gate pause are all dispositions of this single record, so no second run can
 // start alongside any of them.
 interface RunRecord {
-  origin: RunOrigin;
+  /** User-driven recovery (retry or same-byte Save): reserves are manual and a
+   *  successful completion clears a durable stop. */
+  explicitRecovery: boolean;
   /** User-driven retries reserve fresh jobs in manual mode. */
   manual: boolean;
   target: ArtAssignmentTarget;
   plan: PaintPlanStep[];
   atTurnId: string;
-  /** The head Turn this run planned against (in-memory cache scope). */
+  /** The head Turn this run planned against (pre-paid currency + cache scope). */
   headTurnId: string;
-  /** The Image connection id the run reserved under (null when none). */
+  /** The Image connection id the run reserved under (pre-paid currency). */
   connectionId: string | null;
   disposition: RunDisposition;
   stepIndex: number;
@@ -264,6 +276,9 @@ interface RunRecord {
   review: { prompt: string; negativePrompt: string; resolve: (confirmed: boolean) => void } | null;
   failure: RunFailure | null;
   pausedReason: "review_declined" | "gate_closed" | null;
+  /** The block that stopped the runner at its last gate hook (read by the
+   *  gate-closed outcome handler). */
+  stopReason: ContinuationBlock | null;
   startedAt: number;
 }
 
@@ -339,6 +354,9 @@ export class AutomaticPaintController {
 
   // Pushes the current context. A new head Turn resets the in-memory per-target
   // cache so every target is re-evaluated against the chain-scoped server claims.
+  // An ordinary gate reopening continues a yielded run AUTOMATICALLY (no explicit
+  // Resume, no durable stop); a currency violation while paused takes its distinct
+  // policy instead of re-driving the old reserved request.
   updateContext(ctx: AutoPaintContext): void {
     if (this.disposed) return;
     const prev = this.context;
@@ -346,9 +364,9 @@ export class AutomaticPaintController {
     const prevHeadId = prev?.headTurn?.id ?? null;
     const nextHeadId = ctx.headTurn?.id ?? null;
     if (prev !== null && prevHeadId !== nextHeadId) this.onHeadChanged();
+    let record = this.current;
     // A review-decline pause clears when its reason is gone: a new head Turn or
     // the host review preference turning off.
-    const record = this.current;
     if (
       record !== null &&
       record.disposition === "paused" &&
@@ -356,6 +374,22 @@ export class AutomaticPaintController {
       (prevHeadId !== nextHeadId || ctx.reviewBeforeSend === false)
     ) {
       this.clearCurrent(record);
+      record = null;
+    }
+    if (record !== null && record.disposition === "paused" && record.pausedReason === "gate_closed") {
+      const block = this.evaluateContinuation(record);
+      if (block.kind === "ok") {
+        void this.driveRecord(record, {
+          stepIndex: record.stepIndex,
+          headAssetId: record.headAssetId,
+          firstJob: record.job,
+        });
+        return;
+      }
+      if (block.kind !== "gate") {
+        void this.applyContinuationBlock(record, block, record.job);
+        return;
+      }
     }
     this.emit();
     this.requestPump();
@@ -399,18 +433,32 @@ export class AutomaticPaintController {
   }
 
   // User-driven retry: re-drives the failed step of the parked halted record only.
-  // The record's own retained reservation is reused while unexpired; otherwise a
-  // fresh MANUAL reserve is made, which claims never block.
+  // The explicit action re-bases the record onto the current head and connection
+  // (a stale reservation is never re-driven across a currency change), reserves
+  // are always MANUAL (claims never block them and the server skips the stop
+  // check for manual reserves), and a successful completion clears a durable
+  // stop. The record's own retained reservation is reused while unexpired and
+  // still currency-valid.
   async retryFailedStep(): Promise<void> {
     const record = this.current;
-    if (record === null || this.context === null || this.disposed) return;
+    const ctx = this.context;
+    if (record === null || ctx === null || this.disposed) return;
     if (record.disposition !== "halted" || record.failure === null) return;
     const failure = record.failure;
     if (failure.actionLabel === null) return;
+    record.explicitRecovery = true;
+    record.manual = true;
+    if (ctx.headTurn !== null) {
+      record.headTurnId = ctx.headTurn.id;
+      record.atTurnId = ctx.headTurn.id;
+    }
+    record.connectionId = ctx.campaign.imageConnectionId ?? null;
     const reuse =
-      failure.job !== null && this.deps.nowMs() < Date.parse(failure.job.expiresAt) ? failure.job : null;
-    record.manual = reuse === null;
-    record.origin = "retry";
+      failure.job !== null &&
+      failure.job.request.connectionId === record.connectionId &&
+      this.deps.nowMs() < Date.parse(failure.job.expiresAt)
+        ? failure.job
+        : null;
     await this.driveRecord(record, {
       stepIndex: failure.stepIndex,
       headAssetId: failure.headAssetId,
@@ -420,12 +468,16 @@ export class AutomaticPaintController {
 
   // Save action for a held painting: commits the SAME job and bytes with CAS
   // recovery and no new generation. Mutually exclusive with Retry and active
-  // work: the record must be parked held and turns running synchronously.
+  // work: the record must be parked held and turns running synchronously. A
+  // successful Save is an explicit recovery: it clears a durable stop and any
+  // continuation reserves manually.
   async saveHeldPainting(): Promise<void> {
     const record = this.current;
     if (record === null || this.context === null || this.disposed) return;
     if (record.disposition !== "held" || record.job === null || record.retainedImage === null) return;
     record.disposition = "running";
+    record.explicitRecovery = true;
+    record.manual = true;
     this.emit();
     const job = record.job;
     const image = record.retainedImage;
@@ -469,25 +521,19 @@ export class AutomaticPaintController {
     const headAssetId = commitResult.asset.kind === "portrait" ? commitResult.asset.id : record.headAssetId;
     const nextStepIndex = record.stepIndex + 1;
     if (nextStepIndex < record.plan.length) {
-      if (this.currentGate().ok) {
-        // A recovered head continues to the full body as the same run.
-        record.origin = "save-continuation";
+      const block = this.evaluateContinuation(record);
+      if (block.kind === "ok") {
+        // A recovered head continues to the full body as the same run. The
+        // continuation reserves manually, so the server skip-list for manual
+        // reserves applies even while a durable stop is still recorded.
         await this.driveRecord(record, { stepIndex: nextStepIndex, headAssetId, firstJob: null });
         return;
       }
-      // Gates closed at the boundary: park honestly with the full-body action.
+      // Currency violation or closed gate at the boundary: the Save already
+      // settled honestly; apply the distinct policy for the continuation.
       record.stepIndex = nextStepIndex;
       record.headAssetId = headAssetId;
-      this.parkHalted(
-        record,
-        {
-          kind: "two_image_partial",
-          message: AUTO_COPY.twoImagePartial,
-          actionLabel: AUTO_COPY.twoImagePartialAction,
-          detail: null,
-        },
-        null,
-      );
+      await this.applyContinuationBlock(record, block, null);
       return;
     }
     // The held step was the last one: the target completes on the same bytes.
@@ -606,7 +652,7 @@ export class AutomaticPaintController {
     const plan = this.planFor(ctx, target);
     if (plan === null) return;
     const record: RunRecord = {
-      origin: "automatic",
+      explicitRecovery: false,
       manual: false,
       target,
       plan,
@@ -622,6 +668,7 @@ export class AutomaticPaintController {
       review: null,
       failure: null,
       pausedReason: null,
+      stopReason: null,
       startedAt: this.deps.nowMs(),
     };
     this.current = record;
@@ -665,16 +712,40 @@ export class AutomaticPaintController {
     });
   }
 
-  // The pre-reserve and pre-paid gate hooks handed to the shared runner. They read
-  // the LATEST context, so a gate that closed during a deferred preview, a parked
-  // review, or between steps stops the run before any paid request. A user-driven
-  // retry is the designed recovery from a recorded stop, so the stop gate never
-  // blocks it (its success clears the stop explicitly); every other gate applies.
-  private gateAllowsContinuation(record: RunRecord): boolean {
-    if (this.disposed) return false;
+  // Pre-paid currency plus general gates, evaluated against the LATEST context.
+  // Before every paid request and step continuation the run must still match the
+  // exact head Turn and Image connection it reserved under; a head null/change or
+  // connection replacement must never re-drive the old reserved request. Currency
+  // violations are distinct from ordinary gate closures and take distinct
+  // policies (see applyContinuationBlock). A user-driven recovery is the designed
+  // way out of a recorded stop, so the stop gate never blocks it; every other
+  // gate applies.
+  private evaluateContinuation(record: RunRecord): ContinuationBlock {
+    const ctx = this.context;
+    if (this.disposed || ctx === null) return { kind: "gate", reason: "disabled" };
+    if (record.connectionId !== null) {
+      const current = ctx.campaign.imageConnectionId ?? null;
+      if (current === null) return { kind: "connection_removed" };
+      if (current !== record.connectionId) return { kind: "connection_changed" };
+    }
+    if ((ctx.headTurn?.id ?? null) !== record.headTurnId) return { kind: "head_changed" };
     const gate = this.currentGate();
-    if (gate.ok) return true;
-    return record.origin === "retry" && gate.reason === "stopped";
+    if (!gate.ok) {
+      if (record.explicitRecovery && gate.reason === "stopped") return { kind: "ok" };
+      return { kind: "gate", reason: gate.reason };
+    }
+    return { kind: "ok" };
+  }
+
+  // The pre-reserve and pre-paid gate hooks handed to the shared runner. They
+  // read the LATEST context, so a gate that closed during a deferred preview, a
+  // parked review, or between steps stops the run before any paid request. The
+  // block is captured on the record for the gate-closed outcome handler.
+  private continuationAllowed(record: RunRecord): boolean {
+    const block = this.evaluateContinuation(record);
+    if (block.kind === "ok") return true;
+    record.stopReason = block;
+    return false;
   }
 
   // --- Run driving -----------------------------------------------------------
@@ -693,6 +764,7 @@ export class AutomaticPaintController {
     record.retainedImage = null;
     record.review = null;
     record.pausedReason = null;
+    record.stopReason = null;
     this.notice = null;
     this.setRunningStatus(record);
     this.emit();
@@ -734,8 +806,8 @@ export class AutomaticPaintController {
       this.isRecordCurrent(record) && record.job !== null && record.job.jobId === job.jobId;
     return {
       isCurrent: jobIsCurrent,
-      canStartStep: () => this.gateAllowsContinuation(record),
-      canStartPaid: () => this.gateAllowsContinuation(record),
+      canStartStep: () => this.continuationAllowed(record),
+      canStartPaid: () => this.continuationAllowed(record),
       reviewBeforeSend: () => this.context?.reviewBeforeSend === true,
       heartbeat: async (job) => {
         if (this.isRecordCurrent(record)) record.heartbeatFailed = false;
@@ -831,12 +903,6 @@ export class AutomaticPaintController {
   private async handleOutcome(record: RunRecord, result: PaintRunResult): Promise<void> {
     if (result.status === "completed") {
       this.completeRecord(record);
-      if (record.origin === "retry") {
-        // User-driven success clears a recorded stop explicitly: an automatic
-        // commit never clears it server-side, and claims are never touched.
-        await this.clearStoppedExplicitly();
-        if (!this.isRecordCurrent(record)) return;
-      }
       await this.finishCompleted(record);
       return;
     }
@@ -850,7 +916,16 @@ export class AutomaticPaintController {
   // The shared completion tail: refresh, then release the record and continue
   // the queue. A refresh failure after a successful commit never becomes a
   // second paid request; it halts honestly with a reload notice.
+  // The shared completion tail for every successful run, including explicit
+  // recoveries: a successful explicit recovery (retry generation or same-byte
+  // Save, including a head continuation) clears a durable stop explicitly —
+  // an automatic commit never clears it server-side, and claims are never
+  // touched — then refreshes, releases the record, and continues the queue.
   private async finishCompleted(record: RunRecord): Promise<void> {
+    if (record.explicitRecovery) {
+      await this.clearStoppedExplicitly();
+      if (!this.isRecordCurrent(record)) return;
+    }
     try {
       await this.doRefresh();
     } catch {
@@ -885,7 +960,7 @@ export class AutomaticPaintController {
           return;
         }
         if (classified.kind === "connection_lost") {
-          await this.failConnectionLost(record, result, outcome.cause);
+          await this.failConnectionLost(record, outcome.cause);
           return;
         }
         if (classified.kind === "gate_closed") {
@@ -921,7 +996,7 @@ export class AutomaticPaintController {
       case "generation-error": {
         const classified = classifyAutoReserveFailure(outcome.cause);
         if (classified.kind === "connection_lost") {
-          await this.failConnectionLost(record, result, outcome.cause);
+          await this.failConnectionLost(record, outcome.cause);
           return;
         }
         await this.confirmConnectionThenFail(
@@ -972,7 +1047,7 @@ export class AutomaticPaintController {
         // A declined review makes no paid call and parks the record: no spin, no
         // repeated reserve. The target is settled for this head.
         this.noteSettled(record);
-        this.parkPaused(record, "review_declined", null, AUTO_COPY.pausedReview);
+        this.parkPaused(record, "review_declined", null, AUTO_COPY.pausedReview, false);
         return;
       }
       case "step-callback-error": {
@@ -987,23 +1062,18 @@ export class AutomaticPaintController {
         return;
       }
       case "gate-closed": {
-        const gate = this.currentGate();
-        if (!gate.ok && gate.reason === "stopped") {
-          await this.adoptStopped(record);
+        // The runner stopped at a gate hook. The captured block decides the
+        // policy: currency violations take their distinct policies, ordinary
+        // gate closures park for an automatic continuation on reopening.
+        const block = record.stopReason ?? this.evaluateContinuation(record);
+        record.stopReason = null;
+        if (block.kind === "ok") {
+          // Defensive: the gate reopened before handling. Park honestly; the
+          // next context update continues automatically.
+          this.parkPaused(record, "gate_closed", outcome.job, AUTO_COPY.gatePaused, false);
           return;
         }
-        if (!gate.ok && gate.reason === "disabled") {
-          // The player turned automatic painting off mid-run: stop honestly, keep
-          // any committed head, and drop the reservation.
-          this.clearCurrent(record);
-          this.emit();
-          return;
-        }
-        // Any other closed gate (an unrelated dialog, navigation, hidden art, a
-        // missing connection, an incompatible Engine): park with the job and head
-        // preserved for an honest explicit resume. No paid request runs while the
-        // gate is closed.
-        this.parkPaused(record, "gate_closed", outcome.job, AUTO_COPY.gatePaused);
+        await this.applyContinuationBlock(record, block, outcome.job);
         return;
       }
       case "stale": {
@@ -1041,7 +1111,14 @@ export class AutomaticPaintController {
       return {
         kind: partial ? "two_image_partial" : "commit_failed",
         message: display.message,
-        actionLabel: display.retryLabel,
+        // Returned-byte states (transient commit failure, heartbeat hold) use the
+        // binding "Save painting" action, consistently after a failed Save too;
+        // "Paint the full body" is only for failures that need a NEW full-body
+        // request (generation, preview, reservation).
+        actionLabel:
+          partial && (failure === "commit" || failure === "held")
+            ? AUTO_COPY.commitFailedAction
+            : display.retryLabel,
         detail,
       };
     }
@@ -1049,13 +1126,10 @@ export class AutomaticPaintController {
     return { kind, message, actionLabel, detail };
   }
 
-  private isPartialFullBody(record: RunRecord, result: StepFailedResult): boolean {
-    const step = record.plan[result.stepIndex];
+  private isPartialFullBody(record: RunRecord, stepIndex: number, headAssetId: string | null): boolean {
+    const step = record.plan[stepIndex];
     return (
-      step !== undefined &&
-      step.kind === "figure" &&
-      step.framing === "full-body" &&
-      result.summary.headAssetId !== null
+      step !== undefined && step.kind === "figure" && step.framing === "full-body" && headAssetId !== null
     );
   }
 
@@ -1098,6 +1172,64 @@ export class AutomaticPaintController {
     this.requestPump();
   }
 
+  // The policy for a blocked continuation. Currency violations never re-drive
+  // the old reserved request: a removed connection takes the durable
+  // connection_lost stopped policy, a replaced connection halts with its own
+  // copy and no reusable job, and a head null/change drops the run honestly so
+  // the pump re-plans at the current head against the chain-scoped claims.
+  // Ordinary gate closures park for an automatic continuation on reopening.
+  private async applyContinuationBlock(
+    record: RunRecord,
+    block: Exclude<ContinuationBlock, { kind: "ok" }>,
+    job: ArtJobStart | null,
+  ): Promise<void> {
+    if (!this.isRecordCurrent(record)) return;
+    if (block.kind === "connection_removed") {
+      await this.failConnectionLost(record, null);
+      return;
+    }
+    if (block.kind === "connection_changed") {
+      const partial = this.isPartialFullBody(record, record.stepIndex, record.headAssetId);
+      this.parkHalted(
+        record,
+        {
+          kind: partial ? "two_image_partial" : "halted",
+          message: partial
+            ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY} The Image connection changed during automatic painting. No further image was requested.`
+            : AUTO_COPY.haltedConnectionChanged,
+          actionLabel: partial ? AUTO_COPY.twoImagePartialAction : AUTO_COPY.retryAction,
+          detail: null,
+        },
+        null,
+      );
+      return;
+    }
+    if (block.kind === "head_changed") {
+      this.notice = { kind: "head_changed", message: AUTO_COPY.headChanged };
+      this.clearCurrent(record);
+      this.emit();
+      this.requestPump();
+      return;
+    }
+    if (block.reason === "stopped") {
+      await this.adoptStopped(record);
+      return;
+    }
+    if (block.reason === "disabled") {
+      // The player turned automatic painting off mid-run: stop honestly, keep
+      // any committed head, and drop the reservation.
+      this.clearCurrent(record);
+      this.emit();
+      return;
+    }
+    // Any other closed gate (an unrelated dialog, navigation, hidden art, an
+    // incompatible Engine): park for an automatic continuation on reopening. A
+    // manual-dialog yield stops the pre-paid heartbeat so the one-reservation
+    // server frees up at the reservation's normal TTL (bounded); the job
+    // reference is kept for a continuation within that TTL.
+    this.parkPaused(record, "gate_closed", job, AUTO_COPY.gatePaused, block.reason === "dialog_open");
+  }
+
   // Parks a halted record with a durable stop: the shared display policy on the
   // target, the stop recorded through the art-auto CAS (enabled state and claims
   // preserved), and the record parked for the explicit retry. No automatic retry.
@@ -1115,14 +1247,10 @@ export class AutomaticPaintController {
     this.emit();
   }
 
-  private async failConnectionLost(
-    record: RunRecord,
-    result: StepFailedResult,
-    cause: unknown,
-  ): Promise<void> {
+  private async failConnectionLost(record: RunRecord, cause: unknown): Promise<void> {
     // Partial policy: after a committed head the copy never claims existing art
     // is unchanged.
-    const message = this.isPartialFullBody(record, result)
+    const message = this.isPartialFullBody(record, record.stepIndex, record.headAssetId)
       ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY} The Image connection is unavailable. Choose another in Campaign settings.`
       : AUTO_COPY.connectionGone;
     await this.failWithStop(
@@ -1154,7 +1282,7 @@ export class AutomaticPaintController {
     }
     if (!this.isRecordCurrent(record)) return;
     if (record.connectionId !== null && currentConnection === null) {
-      await this.failConnectionLost(record, result, cause);
+      await this.failConnectionLost(record, cause);
       return;
     }
     if (
@@ -1162,7 +1290,9 @@ export class AutomaticPaintController {
       currentConnection !== undefined &&
       currentConnection !== record.connectionId
     ) {
-      const partial = this.isPartialFullBody(record, result);
+      // Distinct policy: the retained job belongs to the old connection and is
+      // never re-driven; the explicit retry re-bases and reserves fresh.
+      const partial = this.isPartialFullBody(record, record.stepIndex, record.headAssetId);
       this.parkHalted(
         record,
         {
@@ -1173,7 +1303,7 @@ export class AutomaticPaintController {
           actionLabel: partial ? AUTO_COPY.twoImagePartialAction : AUTO_COPY.retryAction,
           detail: paintCauseMessage(cause),
         },
-        record.job,
+        null,
       );
       return;
     }
@@ -1226,21 +1356,22 @@ export class AutomaticPaintController {
     this.emit();
   }
 
-  // Parks a paused record. A preserved job keeps its heartbeat running so the
-  // reservation stays alive for the explicit resume; a declined review drops its
-  // reservation (no paid call will follow it).
+  // Parks a paused record. A declined review drops its reservation (no paid call
+  // will follow it) and keeps the explicit Resume action. An ordinary gate closure
+  // parks for an AUTOMATIC continuation on reopening (no Resume needed): a
+  // manual-dialog yield stops the pre-paid heartbeat so the one-reservation
+  // server frees up at the reservation's normal TTL — bounded, never forever —
+  // while the job reference is kept for a continuation within that TTL; other
+  // gates keep the heartbeat so the continuation succeeds whenever they reopen.
   private parkPaused(
     record: RunRecord,
     reason: "review_declined" | "gate_closed",
     job: ArtJobStart | null,
     message: string,
+    yieldReservation: boolean,
   ): void {
-    if (job === null) {
-      this.stopHeartbeat();
-      record.job = null;
-    } else {
-      record.job = job;
-    }
+    if (job === null || reason === "review_declined" || yieldReservation) this.stopHeartbeat();
+    record.job = reason === "review_declined" ? null : job;
     record.disposition = "paused";
     record.pausedReason = reason;
     record.review = null;
@@ -1250,7 +1381,7 @@ export class AutomaticPaintController {
     this.setTargetStatus(record, {
       kind: "paused",
       message,
-      actionLabel: AUTO_COPY.resumeAction,
+      actionLabel: reason === "review_declined" ? AUTO_COPY.resumeAction : null,
       detail: null,
     });
     this.emit();

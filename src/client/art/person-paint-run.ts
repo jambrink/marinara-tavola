@@ -239,7 +239,7 @@ export function personPaintErrorDisplay(input: {
       return {
         message: boundedMessage(
           fullBody
-            ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY}${suffix}`
+            ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY} The returned full-body image did not match Tavola's prompt and was discarded. The saved head is kept.`
             : (cause ?? "The returned image did not match Tavola's prompt and was discarded."),
         ),
         retryLabel: null,

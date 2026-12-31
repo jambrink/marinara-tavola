@@ -168,7 +168,9 @@ export const AUTO_COPY = Object.freeze({
     "Automatic painting stopped, but its state could not be refreshed. Reload the campaign.",
   stopUnrecorded:
     "Automatic painting stopped, but the stop could not be saved. Reload the campaign to refresh its state.",
-  gatePaused: "Automatic painting paused because a run gate closed. Resume to continue.",
+  gatePaused:
+    "Automatic painting paused because a run gate closed. It continues automatically when the gate reopens.",
+  headChanged: "Automatic painting moved on to the current turn.",
   pausedReview: "Automatic painting paused after a declined prompt review. Resume to continue.",
   paused: "Automatic painting paused.",
   retryAction: "Paint again",
