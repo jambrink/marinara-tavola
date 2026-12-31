@@ -18,7 +18,8 @@
     "build": "node scripts/build.mjs",
     "catalog": "node scripts/build.mjs --catalog-only",
     "release:prepare": "npm audit --audit-level=moderate && node scripts/release-prepare.mjs",
-    "test:platform": "node scripts/platform/run-platform.mjs"
+    "test:platform": "node scripts/platform/run-platform.mjs --tier full",
+    "test:platform:fast": "node scripts/platform/run-platform.mjs --tier fast"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

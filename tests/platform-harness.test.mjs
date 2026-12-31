@@ -18,7 +18,12 @@ import {
 } from "../scripts/platform/harness/evidence.mjs";
 import { createBrowserRegistry, createPageTails } from "../scripts/platform/harness/failure.mjs";
 import { boundedJoin, createProgress, createStepWatchdog } from "../scripts/platform/harness/progress.mjs";
-import { parseRequestedStepIds, resolveStepSelection } from "../scripts/platform/harness/steps.mjs";
+import {
+  parsePlatformTier,
+  parseRequestedStepIds,
+  resolveStepSelection,
+  resolveTierSteps,
+} from "../scripts/platform/harness/steps.mjs";
 import { restoreTavolaSettings, snapshotTavolaSettings } from "../scripts/platform/flows/shared.mjs";
 import { summaryMarkdown } from "../scripts/platform/harness/summary.mjs";
 
@@ -76,6 +81,9 @@ test("loadRequiredAssertions loads all checked-in manifests", async () => {
     "finite_story",
     "reader_return",
     "responsive",
+    "fast_smoke",
+    "fast_layout",
+    "fast_reader",
   ];
   for (const flow of flows) {
     const manifest = await loadRequiredAssertions(flow);
@@ -802,6 +810,94 @@ test("resolveStepSelection fails clearly on unknown ids", () => {
   assert.throws(
     () => resolveStepSelection(["nope", "alsonope"], SELECTION_STEPS),
     /Unknown platform steps: nope, alsonope/u,
+  );
+});
+
+// --- Tier selection ---
+
+const TIER_STEPS = [
+  { id: "catalog", requires: [], fastBase: true },
+  { id: "install", requires: ["catalog"], fastBase: true },
+  { id: "setup", requires: ["catalog", "install"] },
+  { id: "story", requires: ["catalog", "install"] },
+  { id: "fast_smoke", requires: ["catalog", "install"], fastBase: true, fastOnly: true },
+  { id: "fast_layout", requires: ["catalog", "install"], fastBase: true, fastOnly: true },
+  { id: "cp6_look", requires: ["catalog", "install"] },
+];
+
+test("parsePlatformTier defaults to full and accepts both tiers case-insensitively", () => {
+  assert.equal(parsePlatformTier(undefined), "full");
+  assert.equal(parsePlatformTier(""), "full");
+  assert.equal(parsePlatformTier("  "), "full");
+  assert.equal(parsePlatformTier("full"), "full");
+  assert.equal(parsePlatformTier("fast"), "fast");
+  assert.equal(parsePlatformTier(" FAST "), "fast");
+  assert.throws(() => parsePlatformTier("turbo"), /Unknown platform tier/u);
+});
+
+test("resolveTierSteps full tier without a selection runs every non-fastOnly step", () => {
+  const resolved = resolveTierSteps({ tier: "full", requestedIds: [], steps: TIER_STEPS });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "setup", "story", "cp6_look"],
+  );
+});
+
+test("resolveTierSteps full tier with a selection keeps the filtering meaning", () => {
+  const resolved = resolveTierSteps({ tier: "full", requestedIds: ["story"], steps: TIER_STEPS });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "story"],
+  );
+});
+
+test("resolveTierSteps full tier can select a fastOnly step explicitly", () => {
+  const resolved = resolveTierSteps({ tier: "full", requestedIds: ["fast_smoke"], steps: TIER_STEPS });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "fast_smoke"],
+  );
+});
+
+test("resolveTierSteps fast tier without a selection runs the base fast scope", () => {
+  const resolved = resolveTierSteps({ tier: "fast", requestedIds: [], steps: TIER_STEPS });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "fast_smoke", "fast_layout"],
+  );
+});
+
+test("resolveTierSteps fast tier adds optional modules to the base scope", () => {
+  const resolved = resolveTierSteps({ tier: "fast", requestedIds: ["cp6_look"], steps: TIER_STEPS });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "fast_smoke", "fast_layout", "cp6_look"],
+  );
+});
+
+test("resolveTierSteps fast tier deduplicates a base step named in the selection", () => {
+  const resolved = resolveTierSteps({
+    tier: "fast",
+    requestedIds: ["fast_smoke", "install"],
+    steps: TIER_STEPS,
+  });
+  assert.deepEqual(
+    resolved.map((step) => step.id),
+    ["catalog", "install", "fast_smoke", "fast_layout"],
+  );
+});
+
+test("resolveTierSteps fast tier fails clearly on unknown ids", () => {
+  assert.throws(
+    () => resolveTierSteps({ tier: "fast", requestedIds: ["nope"], steps: TIER_STEPS }),
+    /Unknown platform steps: nope/u,
+  );
+});
+
+test("resolveTierSteps rejects an unknown tier", () => {
+  assert.throws(
+    () => resolveTierSteps({ tier: "turbo", requestedIds: [], steps: TIER_STEPS }),
+    /Unknown platform tier/u,
   );
 });
 

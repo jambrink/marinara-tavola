@@ -16,6 +16,9 @@ import { runCp6IntegrationsStep } from "./flows/cp6-integrations.mjs";
 import { runCp7Step } from "./flows/cp7-art.mjs";
 import { runCp8Step } from "./flows/cp8-art-generation.mjs";
 import { runBeta9Step } from "./flows/due-knows.mjs";
+import { runFastLayoutStep } from "./flows/fast-layout.mjs";
+import { runFastReaderStep } from "./flows/fast-reader.mjs";
+import { runFastSmokeStep } from "./flows/fast-smoke.mjs";
 import { runHistoryStep } from "./flows/history.mjs";
 import { runCatalogStep, runInstallStep } from "./flows/install.mjs";
 import { runLookFollowStep } from "./flows/look-follow.mjs";
@@ -45,7 +48,7 @@ import {
   createStepWatchdog,
   DEFAULT_STEP_TIMEOUT_MS,
 } from "./harness/progress.mjs";
-import { parseRequestedStepIds, resolveStepSelection } from "./harness/steps.mjs";
+import { parsePlatformTier, parseRequestedStepIds, resolveTierSteps } from "./harness/steps.mjs";
 import { summaryMarkdown } from "./harness/summary.mjs";
 import { scanForSecrets } from "./secrets-scan.mjs";
 import { runWithCtx } from "./harness/ctx.mjs";
@@ -81,13 +84,25 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 // preparation once, then the selected flows, with no unrelated steps.
 const INSTALLED_PREREQUISITES = ["catalog", "install"];
 
+// Step flags drive tier resolution (harness/steps.mjs resolveTierSteps):
+// - fastBase: the step belongs to the base fast scope that `test:platform:fast`
+//   always runs (real catalog/install plus the three compact smokes).
+// - fastOnly: the step never runs in a default full run; the fast tier or an
+//   explicit TAVOLA_PLATFORM_STEPS selection names it.
 const FLOW_STEPS = [
-  { id: "catalog", title: "Catalog serves the built Tavola entry", run: runCatalogStep, requires: [] },
+  {
+    id: "catalog",
+    title: "Catalog serves the built Tavola entry",
+    run: runCatalogStep,
+    requires: [],
+    fastBase: true,
+  },
   {
     id: "install",
     title: "Install, uninstall, and reinstall Tavola through the Engine API",
     run: runInstallStep,
     requires: ["catalog"],
+    fastBase: true,
   },
   {
     id: "setup",
@@ -202,12 +217,51 @@ const FLOW_STEPS = [
     run: runCp8Step,
     requires: INSTALLED_PREREQUISITES,
   },
+  // Fast-tier compact smokes. They run in the fast tier base scope and stay
+  // out of the default full run; the full tier already covers their behavior
+  // with the deeper flows above. An explicit TAVOLA_PLATFORM_STEPS selection
+  // can name them in either tier.
+  {
+    id: "fast_smoke",
+    title:
+      "Fast smoke: Setup draft with explicit connection, opening, Say and Do, one pending Roll, one correction, History view, backup round trip",
+    run: runFastSmokeStep,
+    requires: INSTALLED_PREREQUISITES,
+    fastBase: true,
+    fastOnly: true,
+  },
+  {
+    id: "fast_layout",
+    title:
+      "Fast layout smoke: seeded Play at desktop, 390x700, and 200% text with overflow, drawer focus/inert, phone bar, and staged reveal",
+    run: runFastLayoutStep,
+    requires: INSTALLED_PREREQUISITES,
+    fastBase: true,
+    fastOnly: true,
+  },
+  {
+    id: "fast_reader",
+    title:
+      "Fast reader smoke: unread Welcome back no-spoiler, one Find jump, one draft reload, one real storage-event sync",
+    run: runFastReaderStep,
+    requires: INSTALLED_PREREQUISITES,
+    fastBase: true,
+    fastOnly: true,
+  },
 ];
 
-function selectedFlowSteps() {
+// Reads the tier from the --tier flag or TAVOLA_PLATFORM_TIER. The flag wins.
+// Empty means the full tier, so the historical `npm run test:platform`
+// behavior is unchanged when no tier is given.
+function resolveTier() {
+  const flagIndex = process.argv.indexOf("--tier");
+  const flagValue = flagIndex >= 0 ? process.argv[flagIndex + 1] : undefined;
+  return parsePlatformTier(flagValue ?? process.env.TAVOLA_PLATFORM_TIER);
+}
+
+function selectedFlowSteps(tier) {
   const requested = parseRequestedStepIds(process.env.TAVOLA_PLATFORM_STEPS);
-  if (requested.length === 0) return FLOW_STEPS;
-  return resolveStepSelection(requested, FLOW_STEPS);
+  return resolveTierSteps({ tier, requestedIds: requested, steps: FLOW_STEPS });
 }
 
 function stepTimeoutMs(stepId) {
@@ -256,6 +310,7 @@ function sanitizeText(text, replacements) {
 
 async function main() {
   const startedAt = new Date().toISOString();
+  const tier = resolveTier();
   const engineDir = process.env.TAVOLA_ENGINE_DIR ? path.resolve(process.env.TAVOLA_ENGINE_DIR) : null;
   const workDir = path.resolve(
     process.env.TAVOLA_PLATFORM_WORK_DIR || path.join(os.tmpdir(), `tavola-platform-${Date.now()}`),
@@ -289,6 +344,7 @@ async function main() {
     generatedAt: startedAt,
     status: "failed",
     runState: "running",
+    tier,
     engine: { commit: null, version: null, capabilityApi: null },
     tavola: {
       id: PACKAGE_ID,
@@ -691,7 +747,7 @@ async function main() {
       envProxy: "NODE_USE_ENV_PROXY=1 with HTTPS_PROXY to the local CONNECT proxy",
     };
 
-    for (const step of selectedFlowSteps()) {
+    for (const step of selectedFlowSteps(tier)) {
       ctx.flowResults[step.id] = await runStep(step.id, step.title, step.run);
     }
     currentStep = null;
@@ -836,6 +892,7 @@ async function main() {
       const artifactManifest = await buildArtifactManifest(evidenceDir, {
         generatedAt: new Date().toISOString(),
         status: results.status,
+        tier: results.tier,
       });
       await writeArtifactManifest(evidenceDir, artifactManifest);
     } catch (error) {
@@ -861,7 +918,7 @@ async function main() {
   }
   if (results.status !== "passed") process.exitCode = 1;
   console.log(
-    `Platform proof ${results.status}. Steps passed: ${results.steps.filter((step) => step.status === "passed").length}/${results.steps.length}. Evidence: ${path.relative(process.cwd(), evidenceDir) || "."}`,
+    `Platform proof (${results.tier} tier) ${results.status}. Steps passed: ${results.steps.filter((step) => step.status === "passed").length}/${results.steps.length}. Evidence: ${path.relative(process.cwd(), evidenceDir) || "."}`,
   );
 }
 

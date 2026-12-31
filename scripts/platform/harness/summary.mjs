@@ -67,6 +67,7 @@ export function summaryMarkdown(results) {
   const lines = ["# Tavola platform proof", "", `Status: ${results.status}.`, ""];
 
   lines.push("## Environment", "");
+  lines.push(`- Tier: ${results.tier ?? "full"}`);
   lines.push(`- Engine commit: ${results.engine?.commit ?? "unknown"}`);
   lines.push(`- Engine version: ${results.engine?.version ?? "unknown"}`);
   lines.push(`- Capability API: ${capabilityText(results.engine?.capabilityApi)}`);

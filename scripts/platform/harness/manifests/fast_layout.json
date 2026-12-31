@@ -1,0 +1,11 @@
+{
+  "flow": "fast_layout",
+  "required": [
+    "fast_layout.fixture_import",
+    "fast_layout.desktop_shell",
+    "fast_layout.staged_reveal",
+    "fast_layout.phone_layout",
+    "fast_layout.text_zoom"
+  ],
+  "allowNotApplicable": []
+}

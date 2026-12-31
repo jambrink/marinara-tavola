@@ -82,13 +82,14 @@ export async function writeJsonAtomic(filePath, value) {
 
 // Builds the artifact manifest from the files actually present in the evidence
 // directory. The manifest excludes itself (its own hash would be unstable).
-export async function buildArtifactManifest(evidenceDir, { generatedAt, status }) {
+export async function buildArtifactManifest(evidenceDir, { generatedAt, status, tier }) {
   const files = await discoverEvidenceFiles(evidenceDir);
   const entries = files.filter((entry) => entry.path !== ARTIFACT_MANIFEST_NAME);
   return {
     schemaVersion: 1,
     generatedAt,
     status,
+    ...(tier ? { tier } : {}),
     fileCount: entries.length,
     totalBytes: entries.reduce((sum, entry) => sum + (entry.size ?? 0), 0),
     files: entries,

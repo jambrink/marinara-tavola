@@ -1,0 +1,13 @@
+{
+  "flow": "fast_smoke",
+  "required": [
+    "fast_smoke.setup_draft",
+    "fast_smoke.opening",
+    "fast_smoke.say_do",
+    "fast_smoke.pending_roll",
+    "fast_smoke.correction",
+    "fast_smoke.history_view",
+    "fast_smoke.backup_round_trip"
+  ],
+  "allowNotApplicable": []
+}

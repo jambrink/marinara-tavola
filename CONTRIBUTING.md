@@ -22,6 +22,7 @@ npm test
 npm run build
 npm run test:host
 npm run test:platform
+npm run test:platform:fast
 npm run release:prepare -- --tag v0.4.1
 ```
 
@@ -30,7 +31,8 @@ npm run release:prepare -- --tag v0.4.1
 - `npm run build` creates `dist/package`, `dist/tavola-<version>.zip`, and `dist/catalog.json`.
 - `npm run catalog` writes `dist/catalog.json` again from the existing build output.
 - `npm run test:host` runs the server routes against a fake host facade. It covers revision checks, validation, request replay, head conflicts, named lines and bookmarks, redaction, backup import, and cleanup faults.
-- `npm run test:platform` runs the stock-Engine browser proof. See "Stock-Engine platform proof" below.
+- `npm run test:platform` runs the full stock-Engine browser proof. See "Stock-Engine platform proof" below.
+- `npm run test:platform:fast` runs the fast tier of the same proof for routine checkpoints. See "Proof tiers" below.
 - `npm run release:prepare` writes the GitHub Release ZIP, catalog file, and checksums to `release`. See "Release preparation" below.
 
 ## Codebase reference
@@ -310,6 +312,31 @@ The custom catalog replaces the official catalog while the variable is set. To r
 
 `npm run test:platform` starts a real stock Engine checkout, installs this package from a custom HTTPS catalog, and checks persistence through the Engine APIs and the real Home UI.
 
+### Proof tiers
+
+The proof runs in two tiers. The `--tier` flag selects the tier. The `TAVOLA_PLATFORM_TIER` environment variable also selects it. The flag wins. No flag means the full tier.
+
+- Full tier (`npm run test:platform`): every registered step except the fast-only smokes. Use it before a release. Also use it when a change touches install, host APIs, or layout across flows.
+- Fast tier (`npm run test:platform:fast`): the real catalog, install, and Engine startup, the three compact smokes, and the secret scan. Use it for routine checkpoints. The target wall time is 3 to 4 minutes. This includes build, catalog, install, startup, and the scan.
+
+The fast smokes are fast-only steps. The full tier does not run them by default. The deeper flows already cover their behavior. An explicit `TAVOLA_PLATFORM_STEPS` selection can name them in either tier.
+
+- `fast_smoke`: one campaign created through Setup with an explicit connection. It runs a scripted opening, one Say act, and one Do act. It resolves one pending check through the UI Roll. It adds one no-model correction, one History view, and one real backup round trip. No artificial phase delays occur.
+- `fast_layout`: a seeded fixture campaign at desktop, 390x700, and 200% host text. It checks whole-root overflow and keyboard drawer focus. It also checks the phone bar under real wheel input. One staged reveal runs with zero model calls on the reveal.
+- `fast_reader`: a seeded fixture campaign in a clean browser context. It checks an unread Welcome back with no spoilers. It also checks one Find jump with target visibility and focus, one draft reload, and one real storage-event sync.
+
+Step selection differs per tier. In the full tier, `TAVOLA_PLATFORM_STEPS` selects exactly the named steps plus their prerequisites. In the fast tier, `TAVOLA_PLATFORM_STEPS` adds optional modules to the base fast scope. A routine checkpoint that touches one area still proves the compact core. For example, when a change touches hints:
+
+```powershell
+$env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
+$env:TAVOLA_PLATFORM_STEPS = "cp6_hints"
+npm run test:platform:fast
+```
+
+This runs `catalog`, `install`, `fast_smoke`, `fast_layout`, `fast_reader`, `cp6_hints`, and `secrets_scan`. Prerequisite resolution deduplicates the shared `catalog` and `install` preparation. Unknown ids fail clearly. Optional fault and arc matrices stay full-tier scope.
+
+The runner records the tier in `platform-results.json`, `platform-summary.md`, and `platform-artifacts.json`.
+
 ### Prepare the Engine checkout
 
 Use a separate checkout of Marinara Engine at the baseline commit. Do not change its files. Run these commands from the Engine directory:
@@ -335,9 +362,16 @@ $env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
 npm run test:platform
 ```
 
+For a routine checkpoint, run the fast tier instead:
+
+```powershell
+$env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
+npm run test:platform:fast
+```
+
 The script creates a fresh work directory under the OS temporary directory, builds Tavola into fresh directories under that work directory, starts the isolated Engine with a fresh `DATA_DIR`, and stops all processes when the run ends. It does not change the working tree `dist` directory. It fails when any step fails, when the Engine checkout status changes, when the cleanup checks fail, or when the secret scan finds a per-run credential or scripted provider key in the platform evidence directory or in repository files.
 
-The proof has 21 steps:
+The full tier proof has 21 steps:
 
 1. `catalog`: the local HTTPS catalog lists Tavola with the built artifact URL, hash, and byte length.
 2. `install`: Tavola installs through the Engine install API, becomes active and ready, serves its bundles and routes, and keeps its documents across uninstall and reinstall.
@@ -389,26 +423,27 @@ The proof has 21 steps:
 20. `cp8_art`: runs `scripts/platform/flows/cp8-art-generation.mjs` against the deterministic `engine-image.ts` fake on its own art foundation built by `setupCp8ArtFoundation` (its own campaign created through the real Setup UI, local image model row, linked character card with avatar and sprite, and a no-model correction that introduces a hidden NPC at a new head Turn). This proof checks Tavola's own prompt review, generation after a stock preview mismatch, and discard after a response prompt mismatch. It also checks confirmed Close, Escape, and Art Off discard, fresh targets, correction-head person reservations, heartbeat failure after restart, linked and original portraits, measured grades, exact-place manual reuse, no automatic paid retry, and neutral canvas-failure colors. It writes `cp8-art-generation.json` and focused screenshots. The art proof also checks large floated speaker faces at phone size and 200% host text size.
 21. `secrets_scan`: the final scan checks the platform evidence directory and repository files for the per-run credentials and the scripted provider key.
 
-The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the Engine commit, version, Capability API, Tavola version, artifact hashes and sizes, step results and timings, cleanup results, and the secrets scan result. It does not contain credentials, prompt text, or model prose.
+The script writes `platform-results.json`, `platform-summary.md`, and PNG screenshots to the evidence directory. The results file contains the tier, the Engine commit, version, Capability API, Tavola version, artifact hashes and sizes, step results and timings, cleanup results, and the secrets scan result. It does not contain credentials, prompt text, or model prose.
 
 ### Evidence location
 
 The evidence directory defaults to `<work>/evidence` in the platform work directory. Set `TAVOLA_PLATFORM_EVIDENCE_DIR` to write the results and screenshots to another directory.
 
-The flow modules are `scripts/platform/flows/install.mjs`, `setup.mjs`, `story.mjs`, `history.mjs`, `backup.mjs`, `due-knows.mjs`, `story-end.mjs`, `reader-return.mjs`, `cp3-bands.mjs`, `roll-bands-fixture.mjs`, `responsive.mjs`, `responsive-helpers.mjs`, `phone-bar.mjs`, `look-follow.mjs`, `touch-focus.mjs`, `cp4-story-lines.mjs`, `cp6-harness.mjs`, `cp6-look.mjs`, `cp6-motion.mjs`, `cp6-hints.mjs`, `cp6-integrations.mjs`, `cp7-art.mjs`, `cp8-art-generation.mjs`, `fixture-kit.mjs`, `fixtures.mjs`, and `shared.mjs`. The runner is `scripts/platform/run-platform.mjs`. `scripts/platform/support.mjs` holds the certificate, catalog, proxy, Engine process, and API helpers. `scripts/platform/browser-proof.mjs` holds the Playwright helpers. `scripts/platform/scripted-provider.mjs` is the deterministic loopback OpenAI-compatible provider.
+The flow modules are `scripts/platform/flows/install.mjs`, `setup.mjs`, `story.mjs`, `history.mjs`, `backup.mjs`, `due-knows.mjs`, `story-end.mjs`, `reader-return.mjs`, `cp3-bands.mjs`, `roll-bands-fixture.mjs`, `responsive.mjs`, `responsive-helpers.mjs`, `phone-bar.mjs`, `look-follow.mjs`, `touch-focus.mjs`, `cp4-story-lines.mjs`, `cp6-harness.mjs`, `cp6-look.mjs`, `cp6-motion.mjs`, `cp6-hints.mjs`, `cp6-integrations.mjs`, `cp7-art.mjs`, `cp8-art-generation.mjs`, `fast-smoke.mjs`, `fast-layout.mjs`, `fast-reader.mjs`, `fixture-kit.mjs`, `fixtures.mjs`, and `shared.mjs`. The runner is `scripts/platform/run-platform.mjs`. `scripts/platform/support.mjs` holds the certificate, catalog, proxy, Engine process, and API helpers. `scripts/platform/browser-proof.mjs` holds the Playwright helpers. `scripts/platform/scripted-provider.mjs` is the deterministic loopback OpenAI-compatible provider.
 
 The runner gives the isolated Engine a port from the registered range, so no local outbound socket takes it during the Engine start. It waits for the health route and fails fast with the Engine log tail when the Engine exits first.
 
 ### Environment overrides
 
-| Variable                          | Required | Default                                     | Effect                                                                                                                                               |
-| --------------------------------- | -------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TAVOLA_ENGINE_DIR`               | yes      | none                                        | Path to the built Engine checkout at the pinned commit.                                                                                              |
-| `TAVOLA_PLATFORM_WORK_DIR`        | no       | `<temp>/tavola-platform-<timestamp>`        | Fresh work directory for the Engine data directory, certificates, and logs.                                                                          |
-| `TAVOLA_PLATFORM_EVIDENCE_DIR`    | no       | `<work>/evidence`                           | Directory for `platform-results.json`, `platform-summary.md`, and screenshots.                                                                       |
-| `TAVOLA_PLATFORM_BROWSER_CHANNEL` | no       | tries Chrome then Edge                      | Installed browser channel or path to a browser executable.                                                                                           |
-| `TAVOLA_PLATFORM_STEPS`           | no       | all steps                                   | Comma-separated step ids. Prerequisites resolve automatically: any installed-browser flow runs `catalog` and `install` once first. Unknown ids fail. |
-| `OPENSSL_PATH`                    | no       | Git for Windows path or `openssl` on `PATH` | OpenSSL binary for the test certificate authority.                                                                                                   |
+| Variable                          | Required | Default                                     | Effect                                                                                                                                                                                     |
+| --------------------------------- | -------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TAVOLA_ENGINE_DIR`               | yes      | none                                        | Path to the built Engine checkout at the pinned commit.                                                                                                                                    |
+| `TAVOLA_PLATFORM_TIER`            | no       | `full`                                      | Proof tier: `full` or `fast`. The `--tier` flag overrides this variable.                                                                                                                   |
+| `TAVOLA_PLATFORM_WORK_DIR`        | no       | `<temp>/tavola-platform-<timestamp>`        | Fresh work directory for the Engine data directory, certificates, and logs.                                                                                                                |
+| `TAVOLA_PLATFORM_EVIDENCE_DIR`    | no       | `<work>/evidence`                           | Directory for `platform-results.json`, `platform-summary.md`, and screenshots.                                                                                                             |
+| `TAVOLA_PLATFORM_BROWSER_CHANNEL` | no       | tries Chrome then Edge                      | Installed browser channel or path to a browser executable.                                                                                                                                 |
+| `TAVOLA_PLATFORM_STEPS`           | no       | tier default                                | Comma-separated step ids. Full tier: exactly these steps plus prerequisites. Fast tier: these modules added to the base fast scope. Prerequisites resolve automatically. Unknown ids fail. |
+| `OPENSSL_PATH`                    | no       | Git for Windows path or `openssl` on `PATH` | OpenSSL binary for the test certificate authority.                                                                                                                                         |
 
 ### Optional Stable Horde soak
 

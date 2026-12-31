@@ -1,0 +1,11 @@
+{
+  "flow": "fast_reader",
+  "required": [
+    "fast_reader.fixture_import",
+    "fast_reader.welcome_back",
+    "fast_reader.draft_reload",
+    "fast_reader.storage_sync",
+    "fast_reader.find_jump"
+  ],
+  "allowNotApplicable": []
+}
