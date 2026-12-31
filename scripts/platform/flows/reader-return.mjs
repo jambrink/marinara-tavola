@@ -1870,6 +1870,184 @@ export async function runReaderReturnStep(ctx) {
           .locator(`article[data-turn-id="${controlTurnId}"]`)
           .waitFor({ state: "attached", timeout: 15_000 });
 
+        // 7. Sustained real upward gesture during a followed wait cancels the
+        // follow (real-input safety regression). The waiting status/timer can
+        // change the scroller size on consecutive frames; layout-only size
+        // changes must never cancel, but explicit fresh real input takes
+        // precedence over size-change suppression, so a sustained upward wheel
+        // still cancels within a few input frames and the reader is never
+        // pulled back through subsequent frames, the elapsed-timer update, or
+        // the arrival. Size signatures are recorded before and after the
+        // gesture as supplementary evidence.
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          const g = await followEligibilityGeometry();
+          if (g && g.distFromBottom <= 1) break;
+          await wheelStory(600, 1);
+        }
+        await browserProof.waitForScrollSettled(page);
+        const gestureEligibility = await followEligibilityGeometry();
+        assert.ok(
+          gestureEligibility && gestureEligibility.distFromBottom <= 1,
+          `reader at the story end for the gesture-cancel send: ${JSON.stringify(gestureEligibility)}`,
+        );
+        custom.prose = "The lamp steadies; the archive holds its breath.";
+        custom.records = makeCustomRecords({
+          recap: "You held the lamp steady while the archive waited.",
+          location: "Archive Reading Desk",
+          present: ["player"],
+        });
+        custom.enabled = true;
+        provider.holdNarratorCalls();
+        const callsBeforeGestureSend = provider.totalCalls();
+        await element
+          .locator('[data-testid="composer-text"]')
+          .fill("Hold the lamp steady and wait for the archive to answer.");
+        const gestureSendPromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            /\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        void gestureSendPromise.catch(() => undefined);
+        await element.locator('[data-testid="composer-send"]').click();
+        const gestureSendResp = await gestureSendPromise;
+        assert.equal(gestureSendResp.status(), 202);
+        const gestureTurnId = (await gestureSendResp.json()).turnId;
+        assert.ok(gestureTurnId);
+        await waitForCondition(
+          () =>
+            provider
+              .callsSince(callsBeforeGestureSend)
+              .some((call) => call.callKind === "narrator" && call.outcome === "pending"),
+          15_000,
+          "Narrator reply held for the gesture-cancel send",
+        );
+        await waitForCondition(
+          async () => waitingBlockAboveFade(await sampleWaitingGeometry()),
+          10_000,
+          "gesture-cancel waiting status scrolls fully above the dock fade",
+        ).catch((error) => {
+          throw new Error(`${error.message}; last geometry: ${JSON.stringify(lastWaitingGeometry)}`, {
+            cause: error,
+          });
+        });
+        const gestureSettledGeometry = await sampleWaitingGeometry();
+        assert.ok(
+          waitingBlockAboveFade(gestureSettledGeometry),
+          `gesture-cancel waiting status visible, positively sized, and fully above the fade: ${JSON.stringify(gestureSettledGeometry)}`,
+        );
+        assert.equal(
+          gestureSettledGeometry.activeTestId,
+          "story-scroll",
+          "the gesture-cancel followed send moves focus to the story",
+        );
+
+        // Sustained real upward wheel while the Narrator is held and the
+        // waiting elapsed timer runs. Record the full geometry (scrollTop,
+        // distFromBottom, clientHeight, scrollHeight) before and after.
+        const elapsedBefore = await element.locator('[data-testid="act-elapsed"]').textContent();
+        const preGestureGeometry = await sampleWaitingGeometry();
+        for (let i = 0; i < 6; i += 1) {
+          await wheelStory(-150, 1);
+        }
+        const postGestureGeometry = await sampleWaitingGeometry();
+        assert.ok(
+          preGestureGeometry && postGestureGeometry,
+          "geometry sampled around the sustained upward wheel",
+        );
+        assert.ok(
+          postGestureGeometry.scrollTop < preGestureGeometry.scrollTop - 40,
+          `the sustained real upward wheel moved the reader up: ${JSON.stringify({ before: preGestureGeometry, after: postGestureGeometry })}`,
+        );
+
+        // No pull-back within the next animation frames: sample the position
+        // across five frames right after the input (condition sampling, no
+        // fixed sleeps).
+        const frameSamples = await element.evaluate(
+          (host) =>
+            new Promise((resolve) => {
+              const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
+              if (!sc) {
+                resolve(null);
+                return;
+              }
+              const samples = [];
+              let count = 0;
+              const tick = () => {
+                samples.push(Math.round(sc.scrollTop));
+                count += 1;
+                if (count >= 5) resolve(samples);
+                else requestAnimationFrame(tick);
+              };
+              requestAnimationFrame(tick);
+            }),
+        );
+        assert.ok(
+          frameSamples && frameSamples.every((top) => top <= postGestureGeometry.scrollTop + 8),
+          `no pull-back across five animation frames after the upward wheel: ${JSON.stringify({ post: postGestureGeometry.scrollTop, frameSamples })}`,
+        );
+
+        // The wait continues: condition-wait for a real elapsed-timer update,
+        // then assert the reader still rests at the player's upward position
+        // (a still-active follow would pull back through the timer update).
+        await waitForCondition(
+          async () => (await element.locator('[data-testid="act-elapsed"]').textContent()) !== elapsedBefore,
+          15_000,
+          "the waiting elapsed timer updates while the reader rests at the upward position",
+        );
+        const elapsedAfterTimer = await element.locator('[data-testid="act-elapsed"]').textContent();
+        const afterTimerGeometry = await sampleWaitingGeometry();
+        assert.ok(
+          afterTimerGeometry.scrollTop <= postGestureGeometry.scrollTop + 8,
+          `no pull-back through the elapsed-timer update; size signatures before/after/timer: ${JSON.stringify({ before: { scrollTop: preGestureGeometry.scrollTop, distFromBottom: preGestureGeometry.distFromBottom, clientHeight: preGestureGeometry.clientHeight, scrollHeight: preGestureGeometry.scrollHeight }, after: { scrollTop: postGestureGeometry.scrollTop, distFromBottom: postGestureGeometry.distFromBottom, clientHeight: postGestureGeometry.clientHeight, scrollHeight: postGestureGeometry.scrollHeight }, afterTimer: { scrollTop: afterTimerGeometry.scrollTop, distFromBottom: afterTimerGeometry.distFromBottom, clientHeight: afterTimerGeometry.clientHeight, scrollHeight: afterTimerGeometry.scrollHeight } })}`,
+        );
+
+        // The decisive cancellation proof: release the Narrator and assert the
+        // arrival does not move the reader. A swallowed gesture would leave
+        // the follow active and the ordinary-send arrival would frame the new
+        // Turn, pulling the reader down to it.
+        provider.releaseNarratorCalls();
+        await waitForCampaignDetail(
+          ctx,
+          campaignId,
+          (detail) =>
+            detail.progress?.headTurnId === gestureTurnId && detail.progress?.inflightJobId === null,
+          "gesture-cancel Turn committed",
+          45_000,
+        );
+        custom.enabled = false;
+        await element
+          .locator(`article[data-turn-id="${gestureTurnId}"]`)
+          .waitFor({ state: "attached", timeout: 15_000 });
+        const afterArrivalGeometry = await sampleWaitingGeometry();
+        assert.ok(
+          afterArrivalGeometry.scrollTop <= postGestureGeometry.scrollTop + 8,
+          `the cancelled follow arrival does not pull the reader back to the new Turn: ${JSON.stringify({ post: postGestureGeometry.scrollTop, afterArrival: afterArrivalGeometry.scrollTop, distFromBottom: afterArrivalGeometry.distFromBottom })}`,
+        );
+        // Persist the full sustained-upward evidence (pre/post scrollTop,
+        // distFromBottom, size signatures, per-frame samples, timer update,
+        // arrival) so the run record carries the geometry, not only the
+        // required-assertion outcome.
+        writeFileSync(
+          path.join(ctx.evidenceDir, "cp5-send-follow-gesture-cancel-geometry.json"),
+          JSON.stringify(
+            {
+              eligibility: gestureEligibility,
+              settled: gestureSettledGeometry,
+              elapsedBefore,
+              elapsedAfterTimer,
+              preGesture: preGestureGeometry,
+              postGesture: postGestureGeometry,
+              frameSamples,
+              afterTimer: afterTimerGeometry,
+              afterArrival: afterArrivalGeometry,
+            },
+            null,
+            2,
+          ),
+        );
+        ctx.assertions?.record("reader_return.gesture_cancel", "pass");
+
         // Zero unexpected model calls across the whole section.
         const sectionCalls = provider.callsSince(callsBeforeSection);
         assert.deepEqual(
@@ -1879,8 +2057,8 @@ export async function runReaderReturnStep(ctx) {
         );
         assert.equal(
           sectionCalls.filter((call) => call.callKind === "narrator").length,
-          3,
-          "exactly the three held Narrator calls ran in the section",
+          4,
+          "exactly the four held Narrator calls ran in the section",
         );
         ctx.assertions?.record("reader_return.find_jump", "pass");
       },
