@@ -199,9 +199,8 @@ test("parseArtReserveMode defaults absent to manual and refuses unknown modes", 
   assert.equal(parseArtReserveMode(undefined), "manual");
   assert.equal(parseArtReserveMode("manual"), "manual");
   assert.equal(parseArtReserveMode("automatic"), "automatic");
-  for (const bad of [null, "auto", "Manual", 42, true, {}, []]) {
-    assert.equal(parseArtReserveMode(bad), null, String(bad));
-  }
+  const invalid = [null, "auto", "Manual", 42, true, {}, []];
+  for (const input of invalid) assert.equal(parseArtReserveMode(input), null, String(input));
 });
 
 test("the capacity stop copy is exact and stopped messages map every reason", () => {
@@ -209,17 +208,14 @@ test("the capacity stop copy is exact and stopped messages map every reason", ()
     ART_AUTO_CAPACITY_STOPPED_COPY,
     "Automatic painting has stopped: this campaign has reached its painting limit. You can still paint by hand from each Paint control.",
   );
-  const at = "2026-12-31T00:00:00.000Z";
-  assert.deepEqual(capacityReachedStopped(at), { reason: "capacity_reached", at });
-  assert.equal(artAutoStoppedMessage({ reason: "capacity_reached", at }), ART_AUTO_CAPACITY_STOPPED_COPY);
-  assert.equal(
-    artAutoStoppedMessage({ reason: "generation_failed", at }),
-    "Automatic painting stopped after a failed painting.",
-  );
-  assert.equal(
-    artAutoStoppedMessage({ reason: "connection_lost", at }),
-    "Automatic painting stopped because the Image connection is unavailable.",
-  );
+  assert.deepEqual(capacityReachedStopped(AT), { reason: "capacity_reached", at: AT });
+  const messages = [
+    ["capacity_reached", ART_AUTO_CAPACITY_STOPPED_COPY],
+    ["generation_failed", "Automatic painting stopped after a failed painting."],
+    ["connection_lost", "Automatic painting stopped because the Image connection is unavailable."],
+  ];
+  for (const [reason, message] of messages)
+    assert.equal(artAutoStoppedMessage({ reason, at: AT }), message, reason);
 });
 
 test("findMatchingArtAutoClaim scopes places campaign-wide and people to the viewed chain", () => {
@@ -228,37 +224,20 @@ test("findMatchingArtAutoClaim scopes places campaign-wide and people to the vie
   const chain = new Set([ancestor, viewed]);
   const person = (id, atTurnId) => ({ target: { kind: "person", id }, atTurnId });
   const place = (placeKey, atTurnId) => ({ target: { kind: "place", placeKey }, atTurnId });
-  const match = (claims, target) => findMatchingArtAutoClaim(claims, target, chain);
-  assert.deepEqual(
-    match([person("npc:1", ancestor)], { kind: "person", id: "npc:1" }),
-    person("npc:1", ancestor),
-    "ancestor blocks descendants",
-  );
-  assert.deepEqual(
-    match([person("npc:1", viewed)], { kind: "person", id: "npc:1" }),
-    person("npc:1", viewed),
-  );
-  assert.equal(
-    match([person("npc:1", descendant)], { kind: "person", id: "npc:1" }),
-    null,
-    "descendant claims do not block",
-  );
-  assert.equal(
-    match([person("npc:1", sibling)], { kind: "person", id: "npc:1" }),
-    null,
-    "sibling lines do not block",
-  );
-  assert.equal(match([person("npc:2", ancestor)], { kind: "person", id: "npc:1" }), null);
-  assert.deepEqual(
-    match([place("river dock", sibling)], { kind: "place", placeKey: "river dock" }),
-    place("river dock", sibling),
-    "places count campaign-wide",
-  );
-  assert.equal(match([place("river dock", sibling)], { kind: "place", placeKey: "lantern annex" }), null);
-  assert.equal(
-    match([person("npc:1", ancestor)], { kind: "place", placeKey: "river dock" }),
-    null,
-    "kinds never cross",
-  );
-  assert.equal(match([place("river dock", ancestor)], { kind: "person", id: "npc:1" }), null);
+  const npc1 = { kind: "person", id: "npc:1" };
+  const dock = { kind: "place", placeKey: "river dock" };
+  const cases = [
+    [[person("npc:1", ancestor)], npc1, person("npc:1", ancestor)],
+    [[person("npc:1", viewed)], npc1, person("npc:1", viewed)],
+    [[person("npc:1", descendant)], npc1, null],
+    [[person("npc:1", sibling)], npc1, null],
+    [[person("npc:2", ancestor)], npc1, null],
+    [[place("river dock", sibling)], dock, place("river dock", sibling)],
+    [[place("river dock", sibling)], { kind: "place", placeKey: "lantern annex" }, null],
+    [[person("npc:1", ancestor)], dock, null],
+    [[place("river dock", ancestor)], npc1, null],
+  ];
+  for (const [claims, target, expected] of cases) {
+    assert.deepEqual(findMatchingArtAutoClaim(claims, target, chain), expected, JSON.stringify(target));
+  }
 });
