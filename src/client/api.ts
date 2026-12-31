@@ -12,6 +12,7 @@ import type {
   OwnerRef,
 } from "../core/art.ts";
 import type { TavolaImageRequest } from "../core/art-generation.ts";
+import type { ArtAutoClaim, ArtAutoStopped, TavolaArtAuto } from "../core/art-auto.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type { TavolaSettings } from "../core/settings.ts";
@@ -1208,6 +1209,167 @@ export async function getCampaignArtPool(
       typeof entry.current === "boolean"
     );
   }) as ArtPoolAsset[];
+}
+
+// --- Automatic painting (item 2, checkpoint C1) ---------------------------
+// The per-campaign art-auto document, read and written through dedicated
+// routes so painting state never touches the Campaign revision. Claims are
+// server-owned: the client never sends them and the PUT preserves them.
+
+export interface ArtAutoView {
+  artAuto: TavolaArtAuto;
+  revision: number;
+}
+
+export interface ArtAutoPutInput {
+  expectedRevision: number;
+  paintAutomatically: boolean;
+  stopped: ArtAutoStopped | null;
+}
+
+function parseArtAutoClaim(raw: unknown): ArtAutoClaim | null {
+  if (!isArtRecord(raw) || !isArtRecord(raw.target) || typeof raw.atTurnId !== "string") return null;
+  const target = raw.target;
+  if (target.kind === "person" && typeof target.id === "string") {
+    return { target: { kind: "person", id: target.id }, atTurnId: raw.atTurnId };
+  }
+  if (target.kind === "place" && typeof target.placeKey === "string") {
+    return { target: { kind: "place", placeKey: target.placeKey }, atTurnId: raw.atTurnId };
+  }
+  return null;
+}
+
+function parseArtAutoStopped(raw: unknown): ArtAutoStopped | null | undefined {
+  if (raw === null) return null;
+  if (!isArtRecord(raw)) return undefined;
+  if (
+    (raw.reason !== "generation_failed" &&
+      raw.reason !== "connection_lost" &&
+      raw.reason !== "capacity_reached") ||
+    typeof raw.at !== "string"
+  ) {
+    return undefined;
+  }
+  return { reason: raw.reason, at: raw.at };
+}
+
+export function parseArtAutoView(payload: unknown): ArtAutoView | null {
+  if (!isArtRecord(payload) || !isArtRecord(payload.artAuto)) return null;
+  if (typeof payload.revision !== "number" || !Number.isInteger(payload.revision)) return null;
+  const doc = payload.artAuto;
+  if (typeof doc.paintAutomatically !== "boolean" || !Array.isArray(doc.claims)) return null;
+  const claims: ArtAutoClaim[] = [];
+  for (const raw of doc.claims) {
+    const claim = parseArtAutoClaim(raw);
+    if (claim === null) return null;
+    claims.push(claim);
+  }
+  const stopped = parseArtAutoStopped(doc.stopped);
+  if (stopped === undefined) return null;
+  return {
+    artAuto: { paintAutomatically: doc.paintAutomatically, claims, stopped },
+    revision: payload.revision,
+  };
+}
+
+// GET /campaigns/:id/art-auto. Reads the per-campaign automatic-painting
+// document; makes no model calls and starts no automatic work.
+export async function getArtAuto(campaignId: string, signal?: AbortSignal): Promise<ArtAutoView> {
+  const payload = await requestJson<unknown>({
+    method: "GET",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art-auto`,
+    signal,
+  });
+  const parsed = parseArtAutoView(payload);
+  if (parsed === null) {
+    throw new TavolaApiError(clientError("The automatic painting response was not valid."));
+  }
+  return parsed;
+}
+
+// PUT /campaigns/:id/art-auto. Replaces the editable fields (the enabled
+// switch and the stopped record) under expectedRevision CAS. Claims are
+// preserved server-side and never sent by the client. Resume sends
+// stopped: null.
+export async function putArtAuto(campaignId: string, input: ArtAutoPutInput): Promise<ArtAutoView> {
+  const payload = await requestJson<unknown>({
+    method: "PUT",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art-auto`,
+    body: input,
+  });
+  const parsed = parseArtAutoView(payload);
+  if (parsed === null) {
+    throw new TavolaApiError(clientError("The automatic painting response was not valid."));
+  }
+  return parsed;
+}
+
+// The automatic reserve union. A 201 carries the existing ArtJobStart fields
+// plus mode:"automatic" and the durable claim. A 200 already_claimed carries
+// only the matching claim: no reservation and no paid call was made.
+export type AutomaticArtReserveResult =
+  | { outcome: "reserved"; job: ArtJobStart; claim: ArtAutoClaim }
+  | { outcome: "already_claimed"; claim: ArtAutoClaim };
+
+function parseAutomaticClaimField(raw: unknown): ArtAutoClaim | null {
+  return parseArtAutoClaim(raw);
+}
+
+// POST /campaigns/:id/art/jobs with mode:"automatic". The automatic reserve
+// records a durable claim under the campaign queue before returning the Engine
+// request. Already-claimed targets answer 200 with the claim and no job.
+// Manual callers keep using reserveArtJob unchanged.
+export async function reserveAutomaticArtJob(
+  campaignId: string,
+  target: ArtAssignmentTarget,
+  atTurnId: string,
+  options?: { framing?: ArtFraming | null; referenceAssetId?: string | null; signal?: AbortSignal },
+): Promise<AutomaticArtReserveResult> {
+  const body: Record<string, unknown> = { target, atTurnId, mode: "automatic" };
+  if (options?.framing) body.framing = options.framing;
+  if (options?.referenceAssetId) body.referenceAssetId = options.referenceAssetId;
+  const payload = await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs`,
+    body,
+    signal: options?.signal,
+  });
+  if (!isArtRecord(payload)) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  // 200 already_claimed: the target was claimed before, no job exists.
+  if (payload.outcome === "already_claimed") {
+    const claim = parseAutomaticClaimField(payload.claim);
+    if (claim === null) {
+      throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+    }
+    return { outcome: "already_claimed", claim };
+  }
+  // 201 reserved: the existing ArtJobStart shape plus mode and claim.
+  if (!isArtRecord(payload.request)) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  if (
+    typeof payload.jobId !== "string" ||
+    typeof payload.assetId !== "string" ||
+    typeof payload.expectedRevision !== "number" ||
+    !Number.isInteger(payload.expectedRevision) ||
+    typeof payload.expectedPrompt !== "string" ||
+    typeof payload.heartbeatAfterMs !== "number" ||
+    typeof payload.expiresAt !== "string" ||
+    payload.mode !== "automatic"
+  ) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  const claim = parseAutomaticClaimField(payload.claim);
+  if (claim === null) {
+    throw new TavolaApiError(clientError("The painting reservation response was not valid."));
+  }
+  return {
+    outcome: "reserved",
+    job: payload as unknown as ArtJobStart,
+    claim,
+  };
 }
 
 export function parseArtOwnersView(payload: unknown): ArtOwnersView | null {
