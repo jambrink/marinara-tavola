@@ -1487,22 +1487,35 @@ export async function runReaderReturnStep(ctx) {
         await page.keyboard.press("Escape");
         await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
-        // 1. Followed send at the story end with the Narrator held. Real wheel
-        // input scrolls to the absolute story end (distFromBottom 0), matching
-        // what a player does when they scroll to the end before sending.
-        // Synthetic scrollTop writes do not prove the real-user follow path.
-        // The follow-eligibility condition (distFromBottom at or under the
-        // 90px read-at-bottom threshold) is asserted from actual DOM geometry
-        // before the send.
+        // 1. Followed send at a recorded NONZERO near-bottom position with the
+        // Narrator held. Real wheel input stops inside the product's supported
+        // follow-eligible range (distFromBottom <= 90) but not at the last
+        // pixel: a player wheels close to the end, then sends. Synthetic
+        // scrollTop writes do not prove the real-user follow path. Settle
+        // waits between wheels keep every measurement a settled position, and
+        // the pre-send geometry is asserted from actual DOM measurements.
         for (let attempt = 0; attempt < 30; attempt += 1) {
           const g = await followEligibilityGeometry();
-          if (g && g.distFromBottom <= 1) break;
+          if (g && g.distFromBottom <= 400) break;
           await wheelStory(600, 1);
         }
-        const eligibility = await followEligibilityGeometry();
+        await browserProof.waitForScrollSettled(page);
+        let eligibility = null;
+        for (let attempt = 0; attempt < 80; attempt += 1) {
+          eligibility = await followEligibilityGeometry();
+          if (!eligibility) break;
+          const d = eligibility.distFromBottom;
+          if (d >= 40 && d <= 85) break;
+          if (d > 85) {
+            await wheelStory(Math.min(40, d - 85), 1);
+          } else {
+            await wheelStory(-Math.min(10, 40 - d), 1);
+          }
+          await browserProof.waitForScrollSettled(page);
+        }
         assert.ok(
-          eligibility && eligibility.distFromBottom <= 90,
-          `reader at the story end for the followed send: ${JSON.stringify(eligibility)}`,
+          eligibility && eligibility.distFromBottom >= 40 && eligibility.distFromBottom <= 85,
+          `reader at a recorded nonzero near-bottom position for the followed send: ${JSON.stringify(eligibility)}`,
         );
         await browserProof.waitForScrollSettled(page);
         custom.prose = "The lamp gutters low. Above the reading desk, a floorboard creaks.";
@@ -1777,6 +1790,86 @@ export async function runReaderReturnStep(ctx) {
           `an unfollowed send arrival does not move the reader (${scrollTopBeforeUnfollowed} -> ${scrollTopAfterUnfollowed})`,
         );
 
+        // 6. Absolute-bottom control: the same followed-send waiting proof from
+        // the absolute story end (distFromBottom <= 1), guarding the original
+        // coverage while the nonzero case above guards the near-bottom range.
+        // The post-loop assertion states the loop's actual exit condition.
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          const g = await followEligibilityGeometry();
+          if (g && g.distFromBottom <= 1) break;
+          await wheelStory(600, 1);
+        }
+        await browserProof.waitForScrollSettled(page);
+        const controlEligibility = await followEligibilityGeometry();
+        assert.ok(
+          controlEligibility && controlEligibility.distFromBottom <= 1,
+          `reader at the absolute story end for the control send: ${JSON.stringify(controlEligibility)}`,
+        );
+        custom.prose = "The archive settles; one last floorboard answers the lamp.";
+        custom.records = makeCustomRecords({
+          recap: "You listened to the last floorboard answer the lamp.",
+          location: "Archive Reading Desk",
+          present: ["player"],
+        });
+        custom.enabled = true;
+        provider.holdNarratorCalls();
+        const callsBeforeControlSend = provider.totalCalls();
+        await element
+          .locator('[data-testid="composer-text"]')
+          .fill("Listen to the last floorboard answer the lamp.");
+        const controlSendPromise = page.waitForResponse(
+          (candidate) =>
+            candidate.request().method() === "POST" &&
+            /\/api\/tavola\/campaigns\/[^/]+\/turns$/u.test(new URL(candidate.url()).pathname),
+          { timeout: 30_000 },
+        );
+        void controlSendPromise.catch(() => undefined);
+        await element.locator('[data-testid="composer-send"]').click();
+        const controlSendResp = await controlSendPromise;
+        assert.equal(controlSendResp.status(), 202);
+        const controlTurnId = (await controlSendResp.json()).turnId;
+        assert.ok(controlTurnId);
+        await waitForCondition(
+          () =>
+            provider
+              .callsSince(callsBeforeControlSend)
+              .some((call) => call.callKind === "narrator" && call.outcome === "pending"),
+          15_000,
+          "Narrator reply held for the absolute-bottom control send",
+        );
+        await waitForCondition(
+          async () => waitingBlockAboveFade(await sampleWaitingGeometry()),
+          10_000,
+          "absolute-bottom control waiting status scrolls fully above the dock fade",
+        ).catch((error) => {
+          throw new Error(`${error.message}; last geometry: ${JSON.stringify(lastWaitingGeometry)}`, {
+            cause: error,
+          });
+        });
+        const controlSettledGeometry = await sampleWaitingGeometry();
+        assert.ok(
+          waitingBlockAboveFade(controlSettledGeometry),
+          `absolute-bottom control waiting status visible, positively sized, and fully above the fade: ${JSON.stringify(controlSettledGeometry)}`,
+        );
+        assert.equal(
+          controlSettledGeometry.activeTestId,
+          "story-scroll",
+          "the absolute-bottom control followed send moves focus to the story",
+        );
+        provider.releaseNarratorCalls();
+        await waitForCampaignDetail(
+          ctx,
+          campaignId,
+          (detail) =>
+            detail.progress?.headTurnId === controlTurnId && detail.progress?.inflightJobId === null,
+          "absolute-bottom control Turn committed",
+          45_000,
+        );
+        custom.enabled = false;
+        await element
+          .locator(`article[data-turn-id="${controlTurnId}"]`)
+          .waitFor({ state: "attached", timeout: 15_000 });
+
         // Zero unexpected model calls across the whole section.
         const sectionCalls = provider.callsSince(callsBeforeSection);
         assert.deepEqual(
@@ -1786,8 +1879,8 @@ export async function runReaderReturnStep(ctx) {
         );
         assert.equal(
           sectionCalls.filter((call) => call.callKind === "narrator").length,
-          2,
-          "exactly the two held Narrator calls ran in the section",
+          3,
+          "exactly the three held Narrator calls ran in the section",
         );
         ctx.assertions?.record("reader_return.find_jump", "pass");
       },
