@@ -67,6 +67,7 @@ import {
   pressureCorrectionBaseValues,
   storyFocusLocator,
   storyFocusLocatorIsScoped,
+  storyFocusResolution,
   publicCheckActionText,
   publicCheckRows,
   serializeGmNotesFlag,
@@ -1516,6 +1517,35 @@ test("story focus locator scopes a repeated control to its own Turn article", ()
   const none = storyFocusLocator("turn-42", null);
   assert.equal(storyFocusLocatorIsScoped(none), false);
   assert.deepEqual(storyFocusLocator(null, null), { turnId: null, testId: null });
+});
+
+test("story focus resolution never falls back to a whole-scroller query for a scoped locator", () => {
+  // A scoped locator (Turn id + control key) resolves ONLY inside its own
+  // article. When the article or the original control is gone, the scroller
+  // itself takes focus — never another Turn's repeated control found by a
+  // whole-scroller query. This is the decision the attachScrollerRef callback
+  // in play-reader.tsx executes.
+  const scoped = storyFocusResolution(storyFocusLocator("turn-42", "turn-notes-link"));
+  assert.deepEqual(scoped, { kind: "article", turnId: "turn-42", testId: "turn-notes-link" });
+
+  // Two Turns both render turn-notes-link. The resolution names exactly one
+  // Turn article, so the restore cannot land on the other Turn's button even
+  // when the original control unmounted (the article query simply finds
+  // nothing and the scroller takes focus).
+  const turnA = storyFocusResolution(storyFocusLocator("turn-a", "turn-notes-link"));
+  const turnB = storyFocusResolution(storyFocusLocator("turn-b", "turn-notes-link"));
+  assert.equal(turnA.kind, "article");
+  assert.equal(turnB.kind, "article");
+  assert.notDeepEqual(turnA, turnB);
+
+  // An unscoped locator (captured outside any Turn article, for example the
+  // composer) is the only case allowed a whole-scroller query.
+  const unscoped = storyFocusResolution(storyFocusLocator(null, "composer-send"));
+  assert.deepEqual(unscoped, { kind: "scroller-query", testId: "composer-send" });
+
+  // No captured control at all: the scroller itself takes focus.
+  assert.deepEqual(storyFocusResolution(storyFocusLocator(null, null)), { kind: "scroller" });
+  assert.deepEqual(storyFocusResolution(storyFocusLocator("turn-42", null)), { kind: "scroller" });
 });
 
 test("History GM display formats timing, decision, records, and model metrics without extra fields", () => {

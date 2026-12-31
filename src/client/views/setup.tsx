@@ -278,6 +278,11 @@ export function SetupView({
   const activeCampaignIdRef = useRef<string | null>(activeCampaignId);
   activeCampaignIdRef.current = activeCampaignId;
   const pitchHistoryRequestRef = useRef(0);
+  // Set when the player manually changes the Image connection while a
+  // genuinely new draft awaits its first successful Tavola settings read.
+  // The defaults Retry then preserves the manual choice (including an
+  // explicit clear) instead of overwriting it with the default.
+  const imageManuallyTouchedRef = useRef(false);
 
   const loadPitchHistory = async (campaignId: string) => {
     const token = pitchHistoryRequestRef.current + 1;
@@ -399,7 +404,7 @@ export function SetupView({
           awaitingDefaultsRef.current = false;
           setDraft((previous) => campaignDraftFillUntouchedFromDefaults(previous, response.settings));
           setArtDraft((previous) =>
-            previous.imageConnectionId === null
+            !imageManuallyTouchedRef.current
               ? { ...previous, imageConnectionId: response.settings.imageConnectionId }
               : previous,
           );
@@ -2634,6 +2639,9 @@ export function SetupView({
                   onChange={(next) => {
                     if (next.imageConnectionId !== artDraft.imageConnectionId) {
                       setImageFromDefaults(false);
+                      if (awaitingDefaultsRef.current) {
+                        imageManuallyTouchedRef.current = true;
+                      }
                     }
                     setArtDraft(next);
                     setErrorBox(null);

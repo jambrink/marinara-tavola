@@ -523,6 +523,71 @@ test("defaults fill on Retry preserves manual edits made during the outage", () 
   assert.equal(filledFields.fields.title, "My campaign");
 });
 
+test("defaults Retry preserves explicit manual nulls and built-in values during the outage", () => {
+  const defaults = settings({
+    narratorConnectionId: "conn-default-n",
+    planConnectionId: "conn-default-p",
+    recordsConnectionId: "conn-default-r",
+    speakerConnectionId: "conn-default-s",
+    imageConnectionId: "conn-default-i",
+    storeRawModelOutput: false,
+  });
+
+  // Explicit Speaker Off (null) during the outage: the default must NOT
+  // overwrite it on Retry. The old value===empty check could not distinguish
+  // this from an untouched row.
+  let speakerOff = emptyCampaignDraft();
+  speakerOff = setDraftRoleValue(speakerOff, "speaker", null);
+  const filledSpeakerOff = campaignDraftFillUntouchedFromDefaults(speakerOff, defaults);
+  assert.equal(filledSpeakerOff.speakerConnectionId, null);
+  assert.equal(filledSpeakerOff.defaultSources.speaker, false);
+  // Untouched rows still fill.
+  assert.equal(filledSpeakerOff.narratorConnectionId, "conn-default-n");
+  assert.equal(filledSpeakerOff.planConnectionId, "conn-default-p");
+
+  // Explicit Same as Narrator (null) for Planning and Records.
+  let sameAsNarrator = emptyCampaignDraft();
+  sameAsNarrator = setDraftRoleValue(sameAsNarrator, "planning", null);
+  sameAsNarrator = setDraftRoleValue(sameAsNarrator, "records", null);
+  const filledSame = campaignDraftFillUntouchedFromDefaults(sameAsNarrator, defaults);
+  assert.equal(filledSame.planConnectionId, null);
+  assert.equal(filledSame.recordsConnectionId, null);
+  assert.equal(filledSame.defaultSources.planning, false);
+  assert.equal(filledSame.defaultSources.records, false);
+  assert.equal(filledSame.narratorConnectionId, "conn-default-n");
+  assert.equal(filledSame.speakerConnectionId, "conn-default-s");
+
+  // Debug restored to its built-in value (true) during the outage: the
+  // default (false) must NOT overwrite the manual touch.
+  let debugBuiltin = emptyCampaignDraft();
+  debugBuiltin = setDraftDebugValue(debugBuiltin, false);
+  debugBuiltin = setDraftDebugValue(debugBuiltin, true);
+  const filledDebug = campaignDraftFillUntouchedFromDefaults(debugBuiltin, defaults);
+  assert.equal(filledDebug.storeRawModelOutput, true);
+  assert.equal(filledDebug.defaultSources.debug, false);
+
+  // Contrast: a genuinely untouched draft still fills every row.
+  const untouched = campaignDraftFillUntouchedFromDefaults(emptyCampaignDraft(), defaults);
+  assert.equal(untouched.speakerConnectionId, "conn-default-s");
+  assert.equal(untouched.planConnectionId, "conn-default-p");
+  assert.equal(untouched.recordsConnectionId, "conn-default-r");
+  assert.equal(untouched.storeRawModelOutput, false);
+  assert.deepEqual(untouched.defaultSources, {
+    narrator: true,
+    planning: true,
+    records: true,
+    speaker: true,
+    debug: true,
+  });
+
+  // manualTouches is never serialized; a stored draft round-trip drops it.
+  const serialized = serializeCampaignDraft(speakerOff);
+  const parsed = parseStoredCampaignDraft(serialized);
+  assert.ok(parsed);
+  assert.equal(parsed.manualTouches, undefined);
+  assert.equal(parsed.speakerConnectionId, null);
+});
+
 test("explicit Speaker Off in a stored draft is distinct from a legacy draft with no speaker key", () => {
   // A current draft always serializes the speaker key, so an explicit null
   // (Speaker Off) round-trips as null with legacySpeakerKeyAbsent false.

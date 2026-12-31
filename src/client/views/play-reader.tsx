@@ -87,6 +87,7 @@ import {
   signTimerHome,
   stepTurnJump,
   storyFocusLocator,
+  storyFocusResolution,
   unreadArrivalSignEligible,
   waitingBlockAboveDockFade,
   SEND_REVEAL_MAX_RESCROLLS,
@@ -1075,20 +1076,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (node === null || !captured) return;
     subviewReturnRef.current = null;
     node.scrollTop = captured.scrollTop;
-    const { turnId, testId } = captured.focusLocator;
+    const resolution = storyFocusResolution(captured.focusLocator);
     let focusTarget: HTMLElement | null = null;
-    if (testId !== null) {
-      if (turnId !== null) {
-        // Scope the query to the exact Turn article so a repeated control on
-        // another Turn never receives focus.
-        const article = node.querySelector<HTMLElement>(`article[data-turn-id="${CSS.escape(turnId)}"]`);
-        focusTarget = article?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(testId)}"]`) ?? null;
-      }
-      if (focusTarget === null) {
-        // Fall back to the scroller-wide query when the article or control is
-        // gone (the Turn was regenerated or the control unmounted).
-        focusTarget = node.querySelector<HTMLElement>(`[data-testid="${CSS.escape(testId)}"]`);
-      }
+    if (resolution.kind === "article") {
+      // Scoped locator: resolve ONLY inside the captured Turn article. When
+      // the article or the original control is gone, the scroller itself
+      // takes focus — a whole-scroller query could focus another Turn's
+      // repeated control (for example turn-notes-link on an earlier Turn).
+      const article = node.querySelector<HTMLElement>(
+        `article[data-turn-id="${CSS.escape(resolution.turnId)}"]`,
+      );
+      focusTarget =
+        article?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(resolution.testId)}"]`) ?? null;
+    } else if (resolution.kind === "scroller-query") {
+      // Unscoped locator captured outside any Turn article (for example the
+      // composer): a whole-scroller query is safe because the control is not
+      // repeated across Turns.
+      focusTarget = node.querySelector<HTMLElement>(`[data-testid="${CSS.escape(resolution.testId)}"]`);
     }
     (focusTarget ?? node).focus({ preventScroll: true });
   }, []);

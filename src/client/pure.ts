@@ -110,6 +110,13 @@ export interface CampaignDraftState {
   // draft inherits the campaign's Speaker value on load; a current draft that
   // stores an explicit null (Speaker Off) never inherits. Never serialized.
   readonly legacySpeakerKeyAbsent?: boolean;
+  // Roles the player manually edited while a genuinely new draft awaited its
+  // first successful Tavola settings read. Set by setDraftRoleValue and
+  // setDraftDebugValue; read by campaignDraftFillUntouchedFromDefaults so an
+  // explicit null (Speaker Off, Same as Narrator) or a restored built-in
+  // Debug value is preserved on Retry instead of being overwritten by the
+  // default. Never serialized; irrelevant after the first successful fill.
+  readonly manualTouches?: Readonly<Record<string, true>>;
 }
 
 export interface DraftDefaultSources {
@@ -454,34 +461,36 @@ export function campaignDraftFromDefaults(
 
 // Fill Tavola defaults into every row the player has not manually edited,
 // preserving manual choices made while the settings read was down. A row
-// counts as untouched when it still holds its empty-draft value (no
-// connection picked, Debug at its built-in). Untouched rows receive the
-// default and gain the "From Tavola settings" flag; manually edited rows
-// keep their value and flag. Existing drafts and saved campaigns never call
-// this; only a genuinely new draft awaiting its first successful read does.
+// counts as untouched when the player never picked it during the outage —
+// tracked in manualTouches, not by comparing values, so an explicit null
+// (Speaker Off, Same as Narrator) or a restored built-in Debug value is
+// preserved. Untouched rows receive the default and gain the "From Tavola
+// settings" flag; manually edited rows keep their value and flag. Existing
+// drafts and saved campaigns never call this; only a genuinely new draft
+// awaiting its first successful read does.
 export function campaignDraftFillUntouchedFromDefaults(
   draft: CampaignDraftState,
   settings: TavolaSettings,
 ): CampaignDraftState {
-  const empty = emptyCampaignDraft();
+  const touched = draft.manualTouches ?? {};
   const next: CampaignDraftState = { ...draft, defaultSources: { ...draft.defaultSources } };
-  if (draft.narratorConnectionId === empty.narratorConnectionId) {
+  if (touched.narrator !== true) {
     next.narratorConnectionId = tavaRoleDefault(settings, "narrator");
     next.defaultSources.narrator = true;
   }
-  if (draft.planConnectionId === empty.planConnectionId) {
+  if (touched.planning !== true) {
     next.planConnectionId = tavaRoleDefault(settings, "planning");
     next.defaultSources.planning = true;
   }
-  if (draft.recordsConnectionId === empty.recordsConnectionId) {
+  if (touched.records !== true) {
     next.recordsConnectionId = tavaRoleDefault(settings, "records");
     next.defaultSources.records = true;
   }
-  if (draft.speakerConnectionId === empty.speakerConnectionId) {
+  if (touched.speaker !== true) {
     next.speakerConnectionId = tavaRoleDefault(settings, "speaker");
     next.defaultSources.speaker = true;
   }
-  if (draft.storeRawModelOutput === empty.storeRawModelOutput) {
+  if (touched.debug !== true) {
     next.storeRawModelOutput = settings.storeRawModelOutput === true;
     next.defaultSources.debug = true;
   }
@@ -489,7 +498,9 @@ export function campaignDraftFillUntouchedFromDefaults(
 }
 
 // A manual pick replaces the draft value and clears the default-source flag
-// for that role, so the row stops saying "From Tavola settings".
+// for that role, so the row stops saying "From Tavola settings". The pick is
+// also recorded in manualTouches so a defaults Retry never overwrites an
+// explicit null (Speaker Off, Same as Narrator) with the default.
 export function setDraftRoleValue(
   draft: CampaignDraftState,
   role: "narrator" | "planning" | "records" | "speaker",
@@ -501,6 +512,7 @@ export function setDraftRoleValue(
   else if (role === "records") next.recordsConnectionId = normalizeCampaignConnectionId(value);
   else next.speakerConnectionId = normalizeCampaignConnectionId(value);
   next.defaultSources[role] = false;
+  next.manualTouches = { ...draft.manualTouches, [role]: true };
   return next;
 }
 
@@ -509,6 +521,7 @@ export function setDraftDebugValue(draft: CampaignDraftState, value: boolean): C
     ...draft,
     storeRawModelOutput: value,
     defaultSources: { ...draft.defaultSources, debug: false },
+    manualTouches: { ...draft.manualTouches, debug: true },
   };
 }
 
@@ -4106,7 +4119,6 @@ export function waitingDisplay(
 }
 
 // The host Connection picker returns only an ID. The model name is shown when
-// The host Connection picker returns only an ID. The model name is shown when
 // the connections route has it; the ID is the fallback only when the completed
 // response has no available model name. A loading lookup shows a neutral
 // label; a failed lookup says so and offers revalidation rather than latching
@@ -4148,6 +4160,26 @@ export function storyFocusLocator(turnId: string | null, testId: string | null):
 // Turn never receives focus.
 export function storyFocusLocatorIsScoped(locator: StoryFocusLocator): boolean {
   return locator.turnId !== null && locator.testId !== null;
+}
+
+// The resolution strategy for a captured story focus locator. A scoped
+// locator (Turn id + control key) resolves ONLY inside its own Turn article;
+// when the article or the original control is gone, the scroller itself takes
+// focus — never another Turn's repeated control found by a whole-scroller
+// query. A whole-scroller query is allowed only for a locator that was
+// originally captured outside any Turn article (turnId null, for example the
+// composer).
+export type StoryFocusResolution =
+  | { kind: "article"; turnId: string; testId: string }
+  | { kind: "scroller-query"; testId: string }
+  | { kind: "scroller" };
+
+export function storyFocusResolution(locator: StoryFocusLocator): StoryFocusResolution {
+  if (locator.testId === null) return { kind: "scroller" };
+  if (storyFocusLocatorIsScoped(locator)) {
+    return { kind: "article", turnId: locator.turnId as string, testId: locator.testId };
+  }
+  return { kind: "scroller-query", testId: locator.testId };
 }
 
 export function connectionModelLabel(lookup: ConnectionLookup, connectionId: string | null): string | null {
