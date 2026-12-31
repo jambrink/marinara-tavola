@@ -383,10 +383,15 @@ export function SpeakerProseView({
                     q={faceQ}
                     interactive
                     personName={line.names.length === 1 ? line.names[0]!.label : null}
+                    faceFraming={faceResolution.faceFraming}
                     onOpen={(trigger, shown) => onOpenFace(faceResolution, faceQ, shown, trigger)}
                   />
                 ) : (
-                  <SpeakerFace urls={faceResolution.urls} q={faceQ} />
+                  <SpeakerFace
+                    urls={faceResolution.urls}
+                    q={faceQ}
+                    faceFraming={faceResolution.faceFraming}
+                  />
                 )
               ) : null}
               {paragraphBody}

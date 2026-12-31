@@ -17,6 +17,9 @@ export interface ArtLightboxView {
   startUrl?: string | null;
   // Candidate URLs the opening trigger had already seen fail.
   failedUrls?: readonly string[];
+  // Precomputed starting failed set (figure-first person lightboxes). When
+  // present it is used verbatim instead of deriving one from startUrl.
+  initialFailedUrls?: readonly string[];
   alt: string;
   figure: boolean;
 }
@@ -45,7 +48,9 @@ export function ArtLightbox({
   const candidates = view ? normalizeImageCandidates(view.imageUrls ?? null, view.imageUrl) : [];
   const signature = view ? `${view.key}\n${view.startUrl ?? ""}\n${candidates.join("\n")}` : "";
   const initialFailed = view
-    ? lightboxStartingFailedUrls(candidates, view.startUrl ?? view.imageUrl, view.failedUrls)
+    ? view.initialFailedUrls !== undefined
+      ? [...view.initialFailedUrls]
+      : lightboxStartingFailedUrls(candidates, view.startUrl ?? view.imageUrl, view.failedUrls)
     : [];
   const [failedState, setFailedState] = useState<{ key: string; failed: string[] }>({
     key: signature,

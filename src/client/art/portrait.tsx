@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { faceCrop, faceCropAppliesTo, type FaceCropGeometry } from "./face-crop.ts";
 import {
   focusLostAfterTriggerUnmount,
   nextAvailableImageUrl,
@@ -60,6 +61,76 @@ function restoreFallbackFocusIfLost(target: HTMLElement | null): void {
   });
 }
 
+// Inline style that renders a computed face crop inside a fixed, overflow-hidden
+// box: the scaled image is absolutely positioned so its top head band fills the
+// box. Undefined keeps the stylesheet's plain cover fit.
+function faceCropStyle(geometry: FaceCropGeometry | null): CSSProperties | undefined {
+  if (!geometry) return undefined;
+  return {
+    inset: "auto",
+    position: "absolute",
+    left: `${geometry.leftPx}px`,
+    top: `${geometry.topPx}px`,
+    width: `${geometry.widthPx}px`,
+    height: `${geometry.heightPx}px`,
+    maxWidth: "none",
+  };
+}
+
+// Tracks the loaded image's real natural size and measures the face box, so the
+// crop reacts honestly to candidate changes, real image dimensions, and box
+// resizes. Returns the geometry for the active URL, or null for the cover fit.
+function useFaceCropGeometry(
+  activeUrl: string | null,
+  cropApplies: boolean,
+  getBox: () => HTMLElement | null,
+): {
+  geometry: FaceCropGeometry | null;
+  noteNaturalSize: (url: string, width: number, height: number) => void;
+} {
+  const naturalRef = useRef<{ url: string; width: number; height: number } | null>(null);
+  const [state, setState] = useState<{ url: string; geometry: FaceCropGeometry | null } | null>(null);
+
+  const measure = useCallback(
+    (url: string) => {
+      const natural = naturalRef.current;
+      const box = getBox();
+      if (!cropApplies || natural === null || natural.url !== url || box === null) {
+        setState({ url, geometry: null });
+        return;
+      }
+      setState({
+        url,
+        geometry: faceCrop(natural.width, natural.height, {
+          width: box.clientWidth,
+          height: box.clientHeight,
+        }),
+      });
+    },
+    [cropApplies, getBox],
+  );
+
+  useEffect(() => {
+    if (!cropApplies || activeUrl === null) return;
+    const box = getBox();
+    if (box === null || typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => measure(activeUrl));
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [cropApplies, activeUrl, measure, getBox]);
+
+  const noteNaturalSize = useCallback(
+    (url: string, width: number, height: number) => {
+      naturalRef.current = { url, width, height };
+      measure(url);
+    },
+    [measure],
+  );
+
+  const geometry = cropApplies && state !== null && state.url === activeUrl ? state.geometry : null;
+  return { geometry, noteNaturalSize };
+}
+
 // Person/speaker portrait. Renders an <img> for the first untried candidate
 // URL and advances on <img> error until no candidate remains. When there is no
 // URL, every URL failed, or Art Off unmounts it, it renders nothing at all: no
@@ -76,6 +147,7 @@ export function SpeakerPortrait({
   ariaLabel,
   tabIndex,
   focusFallbackRef,
+  faceFraming = null,
 }: {
   url?: string | null;
   urls?: readonly string[] | null;
@@ -85,6 +157,7 @@ export function SpeakerPortrait({
   ariaLabel?: string;
   tabIndex?: number;
   focusFallbackRef?: RefObject<HTMLElement | null> | undefined;
+  faceFraming?: "portrait" | "three-quarter" | null;
 }) {
   const candidates = normalizeImageCandidates(urls, url);
   const signature = candidates.join("\n");
@@ -101,19 +174,24 @@ export function SpeakerPortrait({
     loadedState.key === signature &&
     loadedState.url === activeUrl;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const boxRef = useRef<HTMLSpanElement | null>(null);
   const wasFocusedRef = useRef(false);
+  const cropApplies = faceCropAppliesTo(faceFraming, candidates, activeUrl);
+  const getBox = useCallback(() => boxRef.current, []);
+  const { geometry: cropGeometry, noteNaturalSize } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
 
   useEffect(() => {
     if (activeUrl === null) return;
-    const img = buttonRef.current?.querySelector("img");
+    const img = buttonRef.current?.querySelector("img") ?? boxRef.current?.querySelector("img") ?? null;
     if (img && img.complete && img.naturalWidth > 0) {
+      noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight);
       setLoadedState((previous) =>
         previous !== null && previous.key === signature && previous.url === activeUrl
           ? previous
           : { key: signature, url: activeUrl },
       );
     }
-  }, [activeUrl, signature]);
+  }, [activeUrl, signature, noteNaturalSize]);
 
   useEffect(() => {
     if (activeUrl === null && wasFocusedRef.current) {
@@ -149,9 +227,11 @@ export function SpeakerPortrait({
       alt={alt}
       loading="lazy"
       data-art-image="portrait"
+      style={faceCropStyle(cropGeometry)}
       onLoad={(event) => {
         const node = event.currentTarget;
         if (node.complete && node.naturalWidth > 0) {
+          noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
           setLoadedState({ key: signature, url: activeUrl });
         } else {
           handleImgError();
@@ -176,12 +256,18 @@ export function SpeakerPortrait({
         }}
         onClick={(event) => onOpen(event.currentTarget, { url: activeUrl, failed: [...failed] })}
       >
-        <span className="avatar">{image}</span>
+        <span className="avatar" ref={boxRef}>
+          {image}
+        </span>
         <OpenBadge />
       </button>
     );
   }
-  return <span className={`avatar ${className}`.trim()}>{image}</span>;
+  return (
+    <span className={`avatar ${className}`.trim()} ref={boxRef}>
+      {image}
+    </span>
+  );
 }
 
 // Face beside an attributed speaker name line. In read-only mode (History,
@@ -198,12 +284,14 @@ export function SpeakerFace({
   interactive = false,
   personName = null,
   onOpen,
+  faceFraming = null,
 }: {
   urls?: readonly string[] | null;
   q?: number;
   interactive?: boolean;
   personName?: string | null;
   onOpen?: ((trigger: HTMLButtonElement, shown: SpeakerPortraitShown) => void) | undefined;
+  faceFraming?: "portrait" | "three-quarter" | null;
 }) {
   const candidates = normalizeImageCandidates(urls, null);
   const signature = candidates.join("\n");
@@ -214,7 +302,11 @@ export function SpeakerFace({
   const failed = failedState.key === signature ? failedState.failed : [];
   const activeUrl = nextAvailableImageUrl(candidates, failed);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const boxRef = useRef<HTMLElement | null>(null);
   const wasFocusedRef = useRef(false);
+  const cropApplies = faceCropAppliesTo(faceFraming, candidates, activeUrl);
+  const getBox = useCallback(() => boxRef.current, []);
+  const { geometry: cropGeometry, noteNaturalSize } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
 
   useEffect(() => {
     if (activeUrl === null && wasFocusedRef.current) {
@@ -242,6 +334,15 @@ export function SpeakerFace({
       tabIndex={-1}
       loading="lazy"
       data-art-image="speaker-face"
+      style={faceCropStyle(cropGeometry)}
+      onLoad={(event) => {
+        const node = event.currentTarget;
+        if (node.complete && node.naturalWidth > 0) {
+          noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
+        } else {
+          handleImgError();
+        }
+      }}
       onError={handleImgError}
     />
   );
@@ -259,7 +360,10 @@ export function SpeakerFace({
         aria-haspopup="dialog"
         tabIndex={-1}
         data-q={q}
-        ref={buttonRef}
+        ref={(node) => {
+          buttonRef.current = node;
+          boxRef.current = node;
+        }}
         onFocus={() => {
           wasFocusedRef.current = true;
         }}
@@ -271,7 +375,15 @@ export function SpeakerFace({
   }
 
   return (
-    <span className="voice-face" aria-hidden="true" tabIndex={-1} data-q={q}>
+    <span
+      className="voice-face"
+      aria-hidden="true"
+      tabIndex={-1}
+      data-q={q}
+      ref={(node) => {
+        boxRef.current = node;
+      }}
+    >
       {image}
     </span>
   );

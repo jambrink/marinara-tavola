@@ -43,6 +43,7 @@ import { isEngineImageUrl, serveArtAssetFile } from "../src/server/art.ts";
 import { parseCampaignArtView, parseArtOwnersView } from "../src/client/api.ts";
 import {
   artFetchTurnIds,
+  figureLightboxStartingFailedUrls,
   focusLostAfterTriggerUnmount,
   lightboxStartingFailedUrls,
   nextAvailableImageUrl,
@@ -50,6 +51,7 @@ import {
   portraitTriggerTabIndex,
   recordFailedImageUrl,
 } from "../src/client/art/image-candidates.ts";
+import { FACE_CROP_HEAD_SHARE, faceCrop, faceCropAppliesTo } from "../src/client/art/face-crop.ts";
 import {
   speakerFacePersonId,
   speakerFaceQForParagraph,
@@ -788,8 +790,15 @@ test("speakerFacePersonId and speakerFaceResolutionsByQuote resolve known same-T
     1: {
       personId: "npc:1",
       urls: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"],
+      faceFraming: null,
+      figureUrls: ["/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"],
     },
-    2: { personId: "player", urls: ["/api/avatars/file/player.png"] },
+    2: {
+      personId: "player",
+      urls: ["/api/avatars/file/player.png"],
+      faceFraming: null,
+      figureUrls: ["/api/avatars/file/player.png"],
+    },
   });
   assert.deepEqual(
     speakerFaceResolutionsByQuote(quotes, people, portraits, false),
@@ -805,7 +814,7 @@ test("speakerFacePersonId and speakerFaceResolutionsByQuote resolve known same-T
       { "npc:1": { urls: ["https://evil.invalid/x.png", "//cdn.invalid/x.png", "/ok.png"] } },
       true,
     ),
-    { 1: { personId: "npc:1", urls: ["/ok.png"] } },
+    { 1: { personId: "npc:1", urls: ["/ok.png"], faceFraming: null, figureUrls: ["/ok.png"] } },
   );
 });
 
@@ -935,7 +944,10 @@ test("honest copy, lightbox fallback wiring, non-tabbable portrait focus, and r2
   assert.ok(portraitSource.includes("portraitTriggerTabIndex(isLoaded, tabIndex)"));
   assert.ok(portraitSource.includes("focusFallbackRef"));
   assert.ok(portraitSource.includes('data-image-loaded={isLoaded ? "true" : "false"}'));
-  assert.ok(portraitSource.includes('<span className="voice-face" aria-hidden="true" tabIndex={-1}'));
+  assert.ok(
+    /<span\s+className="voice-face"\s+aria-hidden="true"\s+tabIndex=\{-1\}/u.test(portraitSource),
+    "decorative prose face stays aria-hidden and out of tab order",
+  );
   assert.ok(portraitSource.includes('className="art-open-badge" aria-hidden="true"'));
 
   const sceneSource = readFileSync(new URL("../src/client/art/scene-art.tsx", import.meta.url), "utf8");
@@ -1681,4 +1693,145 @@ test("figure assets require a valid framing, only figures carry one, and person 
   assert.equal(isFaceAsset(asset({ id: FIG_FB, kind: "figure", framing: "full-body" })), false);
   assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "figure", framing: "three-quarter" })), true);
   assert.equal(isFaceAsset(asset({ id: ASSET_1, kind: "portrait" })), true);
+});
+
+test("faceCrop scales the top head band to fill the box from real natural sizes", () => {
+  // Portrait natural size (the requested three-quarter ratio): the top 38%
+  // band fills the box height and the width overflows, centred.
+  const portrait = faceCrop(768, 1152, { width: 48, height: 60 });
+  assert.ok(portrait);
+  const bandScale = 60 / (FACE_CROP_HEAD_SHARE * 1152);
+  assert.ok(Math.abs(portrait.heightPx - 1152 * bandScale) < 1e-9);
+  assert.ok(Math.abs(portrait.widthPx - 768 * bandScale) < 1e-9);
+  assert.ok(portrait.widthPx >= 48, "scaled width covers the box width");
+  assert.ok(Math.abs(portrait.leftPx - (48 - portrait.widthPx) / 2) < 1e-9, "centred horizontally");
+  assert.equal(portrait.topPx, 0, "top-aligned");
+  // The visible natural band is exactly the top head share.
+  assert.ok(Math.abs(60 / bandScale - FACE_CROP_HEAD_SHARE * 1152) < 1e-6);
+
+  // Landscape natural size: the head band still fills the box height.
+  const landscape = faceCrop(1600, 900, { width: 60, height: 60 });
+  assert.ok(landscape);
+  assert.ok(landscape.widthPx > 60, "scaled width overflows the box");
+  assert.ok(Math.abs(landscape.heightPx / 900 - 60 / (FACE_CROP_HEAD_SHARE * 900)) < 1e-9);
+  assert.equal(landscape.topPx, 0);
+  assert.ok(Math.abs(landscape.leftPx - (60 - landscape.widthPx) / 2) < 1e-9);
+
+  // Tall narrow natural size: the width constraint wins so the band still
+  // covers the box width, top-aligned and centred.
+  const narrow = faceCrop(200, 2000, { width: 100, height: 60 });
+  assert.ok(narrow);
+  assert.ok(Math.abs(narrow.widthPx - 100) < 1e-9);
+  assert.ok(narrow.heightPx > 60);
+  assert.equal(narrow.topPx, 0);
+  assert.ok(Math.abs(narrow.leftPx) < 1e-9);
+
+  // Square natural size and a wide box: the band fills the height.
+  const square = faceCrop(1000, 1000, { width: 112, height: 140 });
+  assert.ok(square);
+  assert.ok(square.heightPx >= 140);
+  assert.ok(square.widthPx >= 112);
+  assert.equal(square.topPx, 0);
+
+  // A painter that returns another aspect ratio still gets a head crop: the
+  // crop derives from the real size, never the requested 768x1152.
+  const odd = faceCrop(1024, 768, { width: 48, height: 60 });
+  assert.ok(odd);
+  assert.ok(Math.abs(60 / (odd.heightPx / 768) - FACE_CROP_HEAD_SHARE * 768) < 1e-6);
+
+  // Degenerate inputs refuse the crop so the cover fit applies instead.
+  assert.equal(faceCrop(0, 1152, { width: 48, height: 60 }), null);
+  assert.equal(faceCrop(768, 0, { width: 48, height: 60 }), null);
+  assert.equal(faceCrop(768, 1152, { width: 0, height: 60 }), null);
+  assert.equal(faceCrop(768, 1152, { width: 48, height: 0 }), null);
+  assert.equal(faceCrop(Number.NaN, 1152, { width: 48, height: 60 }), null);
+});
+
+test("faceCropAppliesTo crops only the leading three-quarter candidate, never fallbacks", () => {
+  const candidates = ["/art/figure.png", "/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"];
+  assert.equal(faceCropAppliesTo("three-quarter", candidates, "/art/figure.png"), true);
+  // Error walking to a linked expression sprite or avatar stops the crop.
+  assert.equal(faceCropAppliesTo("three-quarter", candidates, "/api/sprites/c1/neutral.png"), false);
+  assert.equal(faceCropAppliesTo("three-quarter", candidates, "/api/avatars/file/c1.png"), false);
+  // Legacy portraits, sprite/avatar faces, and full-body figures never crop.
+  assert.equal(faceCropAppliesTo("portrait", candidates, "/art/figure.png"), false);
+  assert.equal(faceCropAppliesTo(null, candidates, "/art/figure.png"), false);
+  assert.equal(faceCropAppliesTo(undefined, candidates, "/art/figure.png"), false);
+  assert.equal(faceCropAppliesTo("three-quarter", [], null), false);
+  assert.equal(faceCropAppliesTo("three-quarter", candidates, null), false);
+});
+
+test("figureLightboxStartingFailedUrls leads with the whole figure and skips only genuinely failed faces", () => {
+  const face = ["/art/head.png", "/api/sprites/c1/neutral.png", "/api/avatars/file/c1.png"];
+  const withFigure = ["/art/full.png", "/api/sprites/c1/full.png", ...face];
+
+  // Trigger showed the head face: the new leading figure and full-body sprite
+  // are NOT marked failed merely because the startUrl occurs later.
+  const started = figureLightboxStartingFailedUrls({
+    candidates: withFigure,
+    faceCandidates: face,
+    startUrl: "/art/head.png",
+    failedUrls: [],
+  });
+  assert.deepEqual(started, []);
+  assert.equal(nextAvailableImageUrl(withFigure, started), "/art/full.png", "newest figure shows first");
+
+  // Genuinely failed face URLs stay failed; the figure still leads.
+  const walked = figureLightboxStartingFailedUrls({
+    candidates: withFigure,
+    faceCandidates: face,
+    startUrl: "/api/sprites/c1/neutral.png",
+    failedUrls: ["/art/head.png"],
+  });
+  assert.deepEqual(walked, ["/art/head.png"]);
+  assert.equal(nextAvailableImageUrl(withFigure, walked), "/art/full.png");
+
+  // If the figure itself fails in the lightbox, walking reaches the full-body
+  // sprite, then the face sources.
+  const figureFailed = recordFailedImageUrl(walked, "/art/full.png", withFigure.length);
+  assert.equal(nextAvailableImageUrl(withFigure, figureFailed), "/api/sprites/c1/full.png");
+  const spriteFailed = recordFailedImageUrl(figureFailed, "/api/sprites/c1/full.png", withFigure.length);
+  assert.equal(nextAvailableImageUrl(withFigure, spriteFailed), "/api/sprites/c1/neutral.png");
+
+  // Face candidates the trigger walked past keep the legacy skip behavior.
+  const legacyWalk = figureLightboxStartingFailedUrls({
+    candidates: withFigure,
+    faceCandidates: face,
+    startUrl: "/api/avatars/file/c1.png",
+    failedUrls: ["/art/head.png", "/api/sprites/c1/neutral.png"],
+  });
+  assert.deepEqual(legacyWalk, ["/art/head.png", "/api/sprites/c1/neutral.png"]);
+
+  // No leading figure: identical to lightboxStartingFailedUrls.
+  const noFigure = figureLightboxStartingFailedUrls({
+    candidates: face,
+    faceCandidates: face,
+    startUrl: "/api/sprites/c1/neutral.png",
+    failedUrls: ["/art/head.png"],
+  });
+  assert.deepEqual(
+    noFigure,
+    lightboxStartingFailedUrls(face, "/api/sprites/c1/neutral.png", ["/art/head.png"]),
+  );
+  assert.deepEqual(
+    figureLightboxStartingFailedUrls({
+      candidates: face,
+      faceCandidates: face,
+      startUrl: null,
+      failedUrls: null,
+    }),
+    [],
+  );
+
+  // One-image mode: the three-quarter figure IS the leading face candidate.
+  // A genuine failure of that URL on the trigger stays failed in the lightbox.
+  const shared = ["/art/three-quarter.png", "/api/avatars/file/c1.png"];
+  const sharedFailed = figureLightboxStartingFailedUrls({
+    candidates: shared,
+    faceCandidates: shared,
+    startUrl: "/api/avatars/file/c1.png",
+    failedUrls: ["/art/three-quarter.png"],
+  });
+  assert.deepEqual(sharedFailed, ["/art/three-quarter.png"]);
+  assert.equal(nextAvailableImageUrl(shared, sharedFailed), "/api/avatars/file/c1.png");
 });

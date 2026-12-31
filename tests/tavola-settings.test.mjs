@@ -32,9 +32,12 @@ import {
   tavaSettingsEditSaveStart,
   tavaSettingsEditSaveSuccess,
   tavaSettingsEditSetDebug,
+  tavaSettingsEditSetPortraits,
   tavaSettingsEditSetRole,
   tavaSettingsSaveBody,
 } from "../src/client/pure.ts";
+import { artRequestCostCopy } from "../src/core/art-generation.ts";
+import { ART_REQUEST_COST_COPY, ART_REQUEST_COST_COPY_TWO } from "../src/core/art.ts";
 
 function settings(overrides = {}) {
   return {
@@ -615,4 +618,63 @@ test("explicit Speaker Off in a stored draft is distinct from a legacy draft wit
   const parsedLegacy = parseStoredCampaignDraft(JSON.stringify(legacyRaw));
   assert.ok(parsedLegacy);
   assert.equal(parsedLegacy.legacySpeakerKeyAbsent, true);
+});
+
+test("the Portraits setting edits, saves, conflicts, and discards without touching other fields", () => {
+  const read = settings({ portraits: "one", paintAutomatically: true });
+  let state = tavaSettingsEditBegin(read, 3);
+  assert.equal(tavaSettingsDirty(state), false);
+
+  // Editing Portraits marks the state dirty and leaves paintAutomatically and
+  // every connection row untouched.
+  state = tavaSettingsEditSetPortraits(state, "two");
+  assert.equal(tavaSettingsDirty(state), true);
+  assert.equal(state.edit.portraits, "two");
+  assert.equal(state.edit.paintAutomatically, true);
+  assert.equal(state.edit.narratorConnectionId, read.narratorConnectionId);
+
+  // The save body carries the whole edit under the read revision.
+  const body = tavaSettingsSaveBody(state);
+  assert.equal(body.expectedRevision, 3);
+  assert.equal(body.portraits, "two");
+  assert.equal(body.paintAutomatically, true);
+
+  // A conflict keeps the portraits edit; Save stays blocked until reload.
+  const saving = tavaSettingsEditSaveStart(state);
+  const conflicted = tavaSettingsEditSaveConflict(saving, 7);
+  assert.equal(conflicted.status, "conflict");
+  assert.equal(conflicted.edit.portraits, "two");
+  assert.equal(tavaSettingsDirty(conflicted), true);
+
+  // Discard restores the read value.
+  const discarded = tavaSettingsEditDiscard(conflicted);
+  assert.equal(discarded.edit.portraits, "one");
+  assert.equal(tavaSettingsDirty(discarded), false);
+
+  // Success adopts the saved value; editing again after save re-dirties.
+  const saved = tavaSettingsEditSaveSuccess(saving, { ...read, portraits: "two" }, 4);
+  assert.equal(saved.status, "saved");
+  assert.equal(saved.edit.portraits, "two");
+  assert.equal(tavaSettingsDirty(saved), false);
+  const editedAgain = tavaSettingsEditSetPortraits(saved, "one");
+  assert.equal(editedAgain.status, "idle");
+  assert.equal(tavaSettingsDirty(editedAgain), true);
+
+  // A failed save keeps the portraits edit too.
+  const failed = tavaSettingsEditSaveFailure(tavaSettingsEditSaveStart(editedAgain), "network down");
+  assert.equal(failed.edit.portraits, "one");
+  assert.equal(tavaSettingsDirty(failed), true);
+});
+
+test("portrait cost copy matches the merged design disclosures exactly", () => {
+  assert.equal(
+    ART_REQUEST_COST_COPY,
+    "one requested image; the configured fallback connection may be tried once",
+  );
+  assert.equal(
+    ART_REQUEST_COST_COPY_TWO,
+    "two requested images; the configured fallback connection may be tried once for each",
+  );
+  assert.equal(artRequestCostCopy("one"), ART_REQUEST_COST_COPY);
+  assert.equal(artRequestCostCopy("two"), ART_REQUEST_COST_COPY_TWO);
 });

@@ -31,7 +31,7 @@ import {
   type ActActionKind,
 } from "../core/limits.ts";
 import { PRESSURE_STATUS_TRANSITIONS, QUEST_STATUS_TRANSITIONS } from "../core/transitions.ts";
-import type { TavolaSettings } from "../core/settings.ts";
+import type { TavolaPortraitMode, TavolaSettings } from "../core/settings.ts";
 import {
   TIME_PARTS,
   carryingItems,
@@ -665,6 +665,18 @@ export function tavaSettingsEditSetDebug(
   return {
     ...state,
     edit: { ...state.edit, storeRawModelOutput: value },
+    status: state.status === "saved" ? "idle" : state.status,
+    message: state.status === "saved" ? null : state.message,
+  };
+}
+
+export function tavaSettingsEditSetPortraits(
+  state: TavolaSettingsEditState,
+  value: TavolaPortraitMode,
+): TavolaSettingsEditState {
+  return {
+    ...state,
+    edit: { ...state.edit, portraits: value },
     status: state.status === "saved" ? "idle" : state.status,
     message: state.status === "saved" ? null : state.message,
   };

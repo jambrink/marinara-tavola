@@ -35,6 +35,8 @@ export interface PortraitLightboxRequest {
   location: string;
   alt: string;
   urls: string[];
+  /** Figure-first lightbox candidates (newest whole figure, then face sources). */
+  figureUrls?: string[];
   startUrl?: string | null;
   failedUrls?: readonly string[];
   figure: boolean;
@@ -185,7 +187,8 @@ export function HereNowDrawerBody({
   const dueLine = readerDueLine(turn);
   const ref = turnChapterRef(turn);
   const unknownNote = playerName.trim() ? `Name not known to ${playerName}` : "Name not known";
-  const playerUrls = artEnabled ? (portraits["player"]?.urls ?? []) : [];
+  const playerPortrait = artEnabled ? portraits["player"] : undefined;
+  const playerUrls = playerPortrait?.urls ?? [];
 
   return (
     <div className="here-now-panel" data-turn-id={turn.id} data-testid="here-now-panel">
@@ -210,6 +213,7 @@ export function HereNowDrawerBody({
             urls={playerUrls}
             alt=""
             ariaLabel="View your portrait"
+            faceFraming={playerPortrait?.faceFraming ?? null}
             onOpen={
               onOpenPortrait
                 ? (trigger, shown) =>
@@ -220,6 +224,7 @@ export function HereNowDrawerBody({
                         location: turn.scene.location,
                         alt: "Your portrait",
                         urls: playerUrls,
+                        figureUrls: playerPortrait?.figureUrls ?? playerUrls,
                         startUrl: shown.url,
                         failedUrls: shown.failed,
                         figure: true,
@@ -253,7 +258,7 @@ export function HereNowDrawerBody({
             turn={turn}
             person={person}
             unknownNote={unknownNote}
-            personUrls={artEnabled && person.known ? (portraits[person.id]?.urls ?? []) : []}
+            portrait={artEnabled && person.known ? portraits[person.id] : undefined}
             onOpenPerson={onOpenPerson}
             onOpenPortrait={onOpenPortrait}
             onPaintPerson={onPaintPerson}
@@ -371,7 +376,7 @@ function HereNowPersonBlock({
   turn,
   person,
   unknownNote,
-  personUrls,
+  portrait,
   onOpenPerson,
   onOpenPortrait,
   onPaintPerson,
@@ -380,13 +385,14 @@ function HereNowPersonBlock({
   turn: ReaderTurnView;
   person: PersonRow;
   unknownNote: string;
-  personUrls: string[];
+  portrait: ArtPortraitView | undefined;
   onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const personUrls = portrait?.urls ?? [];
   return (
     <div className="person-block" data-person-id={person.id}>
       <div className="person-big">
@@ -395,6 +401,7 @@ function HereNowPersonBlock({
             urls={personUrls}
             alt=""
             ariaLabel={`View portrait of ${person.label}`}
+            faceFraming={portrait?.faceFraming ?? null}
             focusFallbackRef={headingRef}
             onOpen={
               onOpenPortrait
@@ -406,6 +413,7 @@ function HereNowPersonBlock({
                         location: turn.scene.location,
                         alt: `Portrait of ${person.label}`,
                         urls: personUrls,
+                        figureUrls: portrait?.figureUrls ?? personUrls,
                         startUrl: shown.url,
                         failedUrls: shown.failed,
                         figure: true,
@@ -491,7 +499,8 @@ export function PersonDrawerBody({
   const unknownNote = playerName.trim() ? `Name not known to ${playerName}` : "Name not known";
   const othersHere = turn.hereNow.people.filter((entry) => entry.id !== personId);
   const notes = person?.notes ?? [];
-  const personUrls = artEnabled && known ? (portraits[personId]?.urls ?? []) : [];
+  const personPortrait = artEnabled && known ? portraits[personId] : undefined;
+  const personUrls = personPortrait?.urls ?? [];
   const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   return (
@@ -513,6 +522,7 @@ export function PersonDrawerBody({
             urls={personUrls}
             alt=""
             ariaLabel={`View portrait of ${label}`}
+            faceFraming={personPortrait?.faceFraming ?? null}
             focusFallbackRef={headingRef}
             onOpen={
               onOpenPortrait
@@ -524,6 +534,7 @@ export function PersonDrawerBody({
                         location: turn.scene.location,
                         alt: `Portrait of ${label}`,
                         urls: personUrls,
+                        figureUrls: personPortrait?.figureUrls ?? personUrls,
                         startUrl: shown.url,
                         failedUrls: shown.failed,
                         figure: true,

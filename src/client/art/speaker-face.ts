@@ -19,11 +19,15 @@ export interface SpeakerFacePerson {
 
 export interface SpeakerFacePortraitSource {
   urls: readonly string[];
+  faceFraming?: "portrait" | "three-quarter" | null;
+  figureUrls?: readonly string[];
 }
 
 export interface SpeakerFaceResolution {
   personId: string;
   urls: readonly string[];
+  faceFraming: "portrait" | "three-quarter" | null;
+  figureUrls: readonly string[];
 }
 
 // Maps a displayed speaker label to a person id: "You" to "player", a unique
@@ -63,9 +67,21 @@ export function speakerFaceResolutionsByQuote(
   for (const quote of quotes) {
     const personId = speakerFacePersonId(quote.label, people);
     if (!personId) continue;
-    const urls = normalizeImageCandidates(portraits[personId]?.urls ?? null, null);
+    const source = portraits[personId];
+    const urls = normalizeImageCandidates(source?.urls ?? null, null);
     if (urls.length === 0) continue;
-    if (!Object.prototype.hasOwnProperty.call(out, quote.q)) out[quote.q] = { personId, urls };
+    if (!Object.prototype.hasOwnProperty.call(out, quote.q)) {
+      const figureUrls = normalizeImageCandidates(source?.figureUrls ?? null, null);
+      out[quote.q] = {
+        personId,
+        urls,
+        faceFraming:
+          source?.faceFraming === "portrait" || source?.faceFraming === "three-quarter"
+            ? source.faceFraming
+            : null,
+        figureUrls: figureUrls.length > 0 ? figureUrls : urls,
+      };
+    }
   }
   return out;
 }

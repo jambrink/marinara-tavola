@@ -26,6 +26,7 @@ import {
   tavaSettingsEditSaveStart,
   tavaSettingsEditSaveSuccess,
   tavaSettingsEditSetDebug,
+  tavaSettingsEditSetPortraits,
   tavaSettingsEditSetRole,
   tavaSettingsSaveBody,
   type ConnectionLookup,
@@ -33,6 +34,7 @@ import {
   type TavolaSettingsEditState,
   type TavolaSettingsRole,
 } from "../pure.ts";
+import { artRequestCostCopy } from "../../core/art-generation.ts";
 import { ErrorBox, useConnectionModel } from "./shared.tsx";
 
 const ROLE_LABEL: Readonly<Record<TavolaSettingsRole, string>> = Object.freeze({
@@ -168,9 +170,9 @@ function RoleRow({
 }
 
 // The Tavola-wide settings screen. It edits the singleton through GET and PUT
-// /api/tavola/settings with one connection row per role plus Debug. The
-// painting and portrait fields stay out of the screen and keep their read
-// values on every save. A failed or conflicting save keeps every edit.
+// /api/tavola/settings with one connection row per role plus Debug and the
+// Portraits choice. The painting field stays out of the screen and keeps its
+// read value on every save. A failed or conflicting save keeps every edit.
 export function TavolaSettingsView({
   capabilityProps,
   onAnnounce,
@@ -415,6 +417,53 @@ export function TavolaSettingsView({
                 {STORE_RAW_MODEL_OUTPUT_HELP}
               </p>
             </div>
+          </div>
+
+          <div className="tavola-card" data-testid={`${testIdPrefix}-portraits-row`}>
+            <h4>Portraits</h4>
+            <p className="tavola-muted" data-testid={`${testIdPrefix}-portraits-help`}>
+              How many images a new person painting requests. Applies to new paintings only; campaigns never
+              copy this setting, and place paintings stay one image.
+            </p>
+            <div className="tavola-field">
+              <label htmlFor={`${testIdPrefix}-portraits-one`}>
+                <input
+                  id={`${testIdPrefix}-portraits-one`}
+                  type="radio"
+                  name={`${testIdPrefix}-portraits`}
+                  data-testid={`${testIdPrefix}-portraits-one`}
+                  checked={editState.edit.portraits === "one"}
+                  onChange={() => {
+                    setEditState((previous) =>
+                      previous ? tavaSettingsEditSetPortraits(previous, "one") : previous,
+                    );
+                  }}
+                  disabled={busy || conflict}
+                />{" "}
+                One image (default)
+              </label>
+            </div>
+            <div className="tavola-field">
+              <label htmlFor={`${testIdPrefix}-portraits-two`}>
+                <input
+                  id={`${testIdPrefix}-portraits-two`}
+                  type="radio"
+                  name={`${testIdPrefix}-portraits`}
+                  data-testid={`${testIdPrefix}-portraits-two`}
+                  checked={editState.edit.portraits === "two"}
+                  onChange={() => {
+                    setEditState((previous) =>
+                      previous ? tavaSettingsEditSetPortraits(previous, "two") : previous,
+                    );
+                  }}
+                  disabled={busy || conflict}
+                />{" "}
+                Two images (a head portrait, then a full body that references it)
+              </label>
+            </div>
+            <p className="tavola-muted" data-testid={`${testIdPrefix}-portraits-cost`}>
+              Cost per person painting: {artRequestCostCopy(editState.edit.portraits)}.
+            </p>
           </div>
 
           <div className="tavola-actions">

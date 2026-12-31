@@ -65,6 +65,11 @@ export const ART_IMAGE_MAX_BYTES = 24 * 1024 * 1024;
 export const ART_REQUEST_COST_COPY =
   "one requested image; the configured fallback connection may be tried once";
 
+// Cost disclosure for the two-image Portraits setting: a head portrait and a
+// full-body figure, each its own requested image.
+export const ART_REQUEST_COST_COPY_TWO =
+  "two requested images; the configured fallback connection may be tried once for each";
+
 export interface ArtAsset {
   id: string;
   kind: ArtAssetKind;

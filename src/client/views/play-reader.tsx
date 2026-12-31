@@ -157,6 +157,7 @@ import {
   type HintViewModel,
 } from "../hints.ts";
 import { ArtLightbox, type ArtLightboxView } from "../art/art-lightbox.tsx";
+import { figureLightboxStartingFailedUrls } from "../art/image-candidates.ts";
 import { SlimCheckBar, PendingCheckPanel, StagedInstantCheckCard } from "../checks/pending-check.tsx";
 import { RollResultBand, RollStamp } from "../checks/roll-result.tsx";
 import { ModalSurface } from "../ui/modal-surface.tsx";
@@ -3690,14 +3691,26 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const openArtLightbox = (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => {
     if (!lookPrefs.art || entry.urls.length === 0) return;
     lightboxTriggerRef.current = trigger;
+    // Person and prose lightboxes walk the figure-first candidates: the newest
+    // whole figure, then a linked full-body sprite, then the face sources. The
+    // trigger walked only the face suffix, so leading figure candidates are
+    // never treated as failed just because the face startUrl sits later.
+    const candidates = entry.figureUrls && entry.figureUrls.length > 0 ? entry.figureUrls : entry.urls;
+    const initialFailedUrls = figureLightboxStartingFailedUrls({
+      candidates,
+      faceCandidates: entry.urls,
+      startUrl: entry.startUrl ?? null,
+      failedUrls: entry.failedUrls ?? null,
+    });
     setLightboxView({
       key: entry.key,
       title: entry.title,
       location: entry.location,
-      imageUrl: entry.startUrl ?? entry.urls[0]!,
-      imageUrls: entry.urls,
-      startUrl: entry.startUrl ?? entry.urls[0] ?? null,
-      failedUrls: entry.failedUrls ?? [],
+      imageUrl: candidates[0]!,
+      imageUrls: candidates,
+      startUrl: null,
+      failedUrls: [],
+      initialFailedUrls,
       alt: entry.alt,
       figure: entry.figure,
     });
@@ -4257,12 +4270,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         </span>
         {positions.map((pos, index) => {
           const herePerson = turn.hereNow.people.find((person) => person.id === pos.npcId);
-          const portraitUrls =
-            artEnabled && herePerson?.known
-              ? (artByTurn[turn.id]?.portraits?.[pos.npcId]?.urls ?? null)
-              : null;
+          const portraitView =
+            artEnabled && herePerson?.known ? artByTurn[turn.id]?.portraits?.[pos.npcId] : undefined;
+          const portraitUrls = portraitView?.urls ?? null;
           const portrait =
-            portraitUrls && portraitUrls.length > 0 ? <SpeakerPortrait urls={portraitUrls} alt="" /> : null;
+            portraitUrls && portraitUrls.length > 0 ? (
+              <SpeakerPortrait urls={portraitUrls} alt="" faceFraming={portraitView?.faceFraming ?? null} />
+            ) : null;
           return herePerson ? (
             <button
               type="button"
@@ -4553,6 +4567,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                               location: turn.scene.location,
                               alt: `${name}'s portrait`,
                               urls: [...resolution.urls],
+                              figureUrls: [...resolution.figureUrls],
                               startUrl: shown.url,
                               failedUrls: shown.failed,
                               figure: true,
@@ -4651,6 +4666,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                               <SpeakerPortrait
                                 urls={artByTurn[turn.id]?.portraits?.[person.id]?.urls ?? null}
                                 alt=""
+                                faceFraming={artByTurn[turn.id]?.portraits?.[person.id]?.faceFraming ?? null}
                               />
                             ) : null}
                             <span className="who-name">{person.label}</span>

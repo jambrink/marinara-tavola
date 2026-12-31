@@ -4,6 +4,7 @@ import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/c
 import type { CampaignTraits } from "../core/traits.ts";
 import type {
   ArtAssignmentTarget,
+  ArtFraming,
   ArtOwnersView,
   ArtPlaceView,
   ArtPortraitView,
@@ -1081,7 +1082,8 @@ export interface ArtJobStart {
 export interface ArtCommitResult {
   asset: {
     id: string;
-    kind: "portrait" | "place";
+    kind: "portrait" | "place" | "figure";
+    framing?: ArtFraming | null;
     mime: "image/png" | "image/jpeg" | "image/webp";
     width: number;
     height: number;
@@ -1106,13 +1108,16 @@ export async function reserveArtJob(
   campaignId: string,
   target: ArtAssignmentTarget,
   atTurnId: string,
-  signal?: AbortSignal,
+  options?: { framing?: ArtFraming | null; referenceAssetId?: string | null; signal?: AbortSignal },
 ): Promise<ArtJobStart> {
+  const body: Record<string, unknown> = { target, atTurnId };
+  if (options?.framing) body.framing = options.framing;
+  if (options?.referenceAssetId) body.referenceAssetId = options.referenceAssetId;
   const payload = await requestJson<unknown>({
     method: "POST",
     path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs`,
-    body: { target, atTurnId },
-    signal,
+    body,
+    signal: options?.signal,
   });
   if (!isArtRecord(payload) || !isArtRecord(payload.request)) {
     throw new TavolaApiError(clientError("The painting reservation response was not valid."));

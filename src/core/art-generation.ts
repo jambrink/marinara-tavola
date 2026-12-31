@@ -1,5 +1,5 @@
 import { truncateCodePoints } from "./canonical.ts";
-import type { ArtFraming } from "./art.ts";
+import { ART_REQUEST_COST_COPY, ART_REQUEST_COST_COPY_TWO, type ArtFraming } from "./art.ts";
 import type { TavolaPortraitMode } from "./settings.ts";
 
 // Tavola-owned image request and prompt construction. No Engine prompt text is
@@ -266,4 +266,10 @@ export function personPaintPlan(mode: TavolaPortraitMode): PersonPaintStep[] {
 
 export function expectedTavolaPrompt(request: TavolaImageRequest): string {
   return request.promptOverrides?.[0]?.prompt ?? request.appearance;
+}
+
+// Exact cost disclosure for a person painting under the Tavola Portraits
+// setting: one requested image in one-image mode, two in two-image mode.
+export function artRequestCostCopy(mode: TavolaPortraitMode): string {
+  return mode === "two" ? ART_REQUEST_COST_COPY_TWO : ART_REQUEST_COST_COPY;
 }

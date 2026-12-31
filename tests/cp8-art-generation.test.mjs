@@ -28,6 +28,11 @@ import {
   verifyGeneratedImagePrompt,
 } from "../src/client/art/paint-flow.ts";
 import {
+  personPaintFullBodyFailureCopy,
+  reserveOptionsForStep,
+  runPersonPainting,
+} from "../src/client/art/person-paint-run.ts";
+import {
   engineVersionSupportsImageOverrides,
   generateEngineImage,
   hasGenerationFallbackHeader,
@@ -866,7 +871,10 @@ test("r20 large floated known-speaker faces replace inline circles and Paint has
 
   const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
   assert.ok(dialog.includes("decideAfterTavolaPreview"));
-  assert.equal((dialog.match(/engineImageGateway\.generate\(/gu) ?? []).length, 1);
+  // Every generation call goes through the stubbable gateway seam (the place
+  // path and the person-painting deps); none calls the Engine route directly.
+  assert.equal((dialog.match(/engineImageGateway\.generate\(/gu) ?? []).length, 2);
+  assert.equal(dialog.includes("generateEngineImage("), false);
   assert.ok(dialog.includes("settleGeneratedPainting<ArtCommitResult>"));
   assert.ok(dialog.includes("backgroundHeartbeatFailed: () => backgroundHeartbeatFailureRef.current"));
   assert.ok(dialog.includes("commitReservedPaintingWithRecovery(reserved, image,"));
@@ -926,4 +934,268 @@ test("personPaintPlan maps the existing Portraits setting values to the request 
     { kind: "portrait", width: 768, height: 960, reference: "owner" },
     { kind: "figure", framing: "full-body", width: 768, height: 1344, reference: "committed-head" },
   ]);
+});
+
+// Fake paint-flow seam harness for the person-painting orchestration. Every
+// call is recorded; generation tracks in-flight count; failures are scripted
+// per call index.
+function paintHarness(script = {}) {
+  const calls = {
+    reserve: [],
+    preview: [],
+    heartbeat: [],
+    generate: [],
+    commit: [],
+    review: [],
+    committed: [],
+    phases: [],
+  };
+  let jobCounter = 0;
+  let active = 0;
+  let maxActive = 0;
+  return {
+    calls,
+    maxActive: () => maxActive,
+    deps: {
+      isCurrent: () => true,
+      reviewBeforeSend: () => script.reviewBeforeSend === true,
+      heartbeat: async (job) => {
+        calls.heartbeat.push(job.jobId);
+        if (script.heartbeatFailsAt === calls.heartbeat.length) throw new Error("heartbeat failed");
+      },
+      preview: async (job) => {
+        calls.preview.push(job.jobId);
+        return { prompt: "stock preview" };
+      },
+      generate: async (job) => {
+        calls.generate.push(job.jobId);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        try {
+          if (script.generateFailsAt === calls.generate.length) throw new Error("generation failed");
+          return { image: "data:image/png;base64," + job.jobId };
+        } finally {
+          active -= 1;
+        }
+      },
+      commit: async (job, image) => {
+        calls.commit.push({ jobId: job.jobId, image });
+        if (script.commitConflictsOnce && calls.commit.length === 1) {
+          throw { mapped: { kind: "conflict", currentRevision: 9 } };
+        }
+        return {
+          asset: {
+            id: job.assetId,
+            kind: job.jobId.includes("head") ? "portrait" : "figure",
+            url: "/art/" + job.assetId,
+          },
+          revision: calls.commit.length,
+        };
+      },
+      backgroundHeartbeatFailed: () => false,
+      confirmReview: async (job, prompt) => {
+        calls.review.push({ jobId: job.jobId, prompt });
+        return script.declineReview !== true;
+      },
+      onPhase: (phase, stepIndex) => calls.phases.push(stepIndex + ":" + phase),
+      onJob: () => {},
+      onRetain: () => {},
+      onStepCommitted: async (stepIndex, result) => {
+        calls.committed.push({ stepIndex, assetId: result.asset.id });
+      },
+    },
+    reserve: async (options) => {
+      calls.reserve.push(options);
+      jobCounter += 1;
+      const kind =
+        options.framing === "full-body" ? "full" : options.framing === "three-quarter" ? "tq" : "head";
+      const jobId = "job-" + kind + "-" + jobCounter;
+      return {
+        jobId,
+        assetId: "asset-" + jobCounter,
+        expectedRevision: 1,
+        request: {
+          connectionId: "image-1",
+          name: "tavola-figure",
+          appearance: "p",
+          purpose: "avatar",
+          promptOverrides: [{ id: "avatar:tavola-figure", prompt: "prompt-" + jobId }],
+        },
+        expectedPrompt: "prompt-" + jobId,
+        heartbeatAfterMs: 30_000,
+        expiresAt: new Date(0).toISOString(),
+      };
+    },
+  };
+}
+
+test("two-image orchestration reserves head then full body with the committed head reference, one in flight", async () => {
+  const h = paintHarness();
+  const result = await runPersonPainting({ mode: "two", reserve: h.reserve, deps: h.deps });
+  assert.equal(result.status, "completed");
+  // Exact sequence: legacy head reserve (no framing), then full-body reserve
+  // naming the committed head asset id.
+  assert.deepEqual(h.calls.reserve, [
+    { framing: null, referenceAssetId: null },
+    { framing: "full-body", referenceAssetId: "asset-1" },
+  ]);
+  assert.deepEqual(h.calls.generate, ["job-head-1", "job-full-2"]);
+  assert.deepEqual(h.calls.committed, [
+    { stepIndex: 0, assetId: "asset-1" },
+    { stepIndex: 1, assetId: "asset-2" },
+  ]);
+  assert.equal(h.maxActive(), 1, "only one generation in flight across the sequence");
+  // Heartbeat immediately before every paid request.
+  assert.deepEqual(h.calls.heartbeat, ["job-head-1", "job-full-2"]);
+  assert.equal(result.summary.headAssetId, "asset-1");
+});
+
+test("one-image orchestration reserves a single three-quarter figure", async () => {
+  const h = paintHarness();
+  const result = await runPersonPainting({ mode: "one", reserve: h.reserve, deps: h.deps });
+  assert.equal(result.status, "completed");
+  assert.deepEqual(h.calls.reserve, [{ framing: "three-quarter", referenceAssetId: null }]);
+  assert.deepEqual(h.calls.generate, ["job-tq-1"]);
+  assert.equal(h.calls.committed.length, 1);
+  // Reserve options per step: a legacy head carries no framing; a full-body
+  // step always names the committed head asset.
+  assert.deepEqual(
+    reserveOptionsForStep({ kind: "portrait", width: 768, height: 960, reference: "owner" }, null),
+    {
+      framing: null,
+      referenceAssetId: null,
+    },
+  );
+  assert.deepEqual(
+    reserveOptionsForStep(
+      { kind: "figure", framing: "full-body", width: 768, height: 1344, reference: "committed-head" },
+      "asset-9",
+    ),
+    { framing: "full-body", referenceAssetId: "asset-9" },
+  );
+});
+
+test("review gating holds generation until confirmation, for each step", async () => {
+  const h = paintHarness({ reviewBeforeSend: true });
+  let releaseFirst;
+  const gate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const origConfirm = h.deps.confirmReview;
+  let reviewCount = 0;
+  h.deps.confirmReview = async (job, prompt, negativePrompt) => {
+    reviewCount += 1;
+    if (reviewCount === 1) await gate;
+    return origConfirm(job, prompt, negativePrompt);
+  };
+  const pending = runPersonPainting({ mode: "two", reserve: h.reserve, deps: h.deps });
+  // Let the run reach the first review gate and wait there.
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(h.calls.generate, [], "no generation before the required confirmation");
+  assert.equal(h.calls.review.length, 0, "the gate itself has not confirmed yet");
+  releaseFirst();
+  const result = await pending;
+  assert.equal(result.status, "completed");
+  assert.equal(h.calls.review.length, 2, "each paid step gates on its own confirmation");
+  assert.deepEqual(h.calls.generate, ["job-head-1", "job-full-2"]);
+
+  // A declined review stops the run with no paid call.
+  const declined = paintHarness({ reviewBeforeSend: true, declineReview: true });
+  const stopped = await runPersonPainting({ mode: "one", reserve: declined.reserve, deps: declined.deps });
+  assert.equal(stopped.status, "step-failed");
+  assert.equal(stopped.outcome.status, "review-declined");
+  assert.deepEqual(declined.calls.generate, []);
+});
+
+test("full-body generation failure keeps the committed head with no automatic retry", async () => {
+  const h = paintHarness({ generateFailsAt: 2 });
+  const result = await runPersonPainting({ mode: "two", reserve: h.reserve, deps: h.deps });
+  assert.equal(result.status, "step-failed");
+  assert.equal(result.stepIndex, 1);
+  assert.equal(result.outcome.status, "generation-error");
+  // The head committed and is kept; exactly one generate call per step, no retry.
+  assert.deepEqual(h.calls.committed, [{ stepIndex: 0, assetId: "asset-1" }]);
+  assert.equal(result.summary.headAssetId, "asset-1");
+  assert.deepEqual(h.calls.generate, ["job-head-1", "job-full-2"]);
+  assert.equal(h.calls.reserve.length, 2, "no automatic re-reserve after the failure");
+
+  // The partial-failure copy names the kept head and the full-body-only retry.
+  const copy = personPaintFullBodyFailureCopy({ isFullBodyStep: true, headCommitted: true });
+  assert.ok(copy);
+  assert.ok(copy.message.includes("Your portrait was saved"));
+  assert.equal(copy.retryLabel, "Paint the full body");
+  assert.equal(personPaintFullBodyFailureCopy({ isFullBodyStep: true, headCommitted: false }), null);
+  assert.equal(personPaintFullBodyFailureCopy({ isFullBodyStep: false, headCommitted: true }), null);
+
+  // Manual retry of the full body only: the failed job is re-driven, no head
+  // reserve, no head repaint.
+  const retry = paintHarness();
+  const failedJob = {
+    jobId: "job-full-2",
+    assetId: "asset-2",
+    expectedRevision: 1,
+    request: {
+      connectionId: "image-1",
+      name: "tavola-figure",
+      appearance: "p",
+      purpose: "avatar",
+      promptOverrides: [{ id: "avatar:tavola-figure", prompt: "prompt-full" }],
+    },
+    expectedPrompt: "prompt-full",
+    heartbeatAfterMs: 30_000,
+    expiresAt: new Date(0).toISOString(),
+  };
+  const retried = await runPersonPainting({
+    mode: "two",
+    startStepIndex: 1,
+    headAssetId: "asset-1",
+    firstJob: failedJob,
+    reserve: retry.reserve,
+    deps: retry.deps,
+  });
+  assert.equal(retried.status, "completed");
+  assert.deepEqual(retry.calls.reserve, [], "the retry reuses the existing full-body reservation");
+  assert.deepEqual(retry.calls.generate, ["job-full-2"], "only the full body is generated again");
+  assert.deepEqual(retry.calls.committed, [{ stepIndex: 1, assetId: "asset-2" }]);
+});
+
+test("head generation failure saves nothing and a commit conflict recovers the same bytes", async () => {
+  // Head generation failure: no commit, no full-body reserve.
+  const h = paintHarness({ generateFailsAt: 1 });
+  const failed = await runPersonPainting({ mode: "two", reserve: h.reserve, deps: h.deps });
+  assert.equal(failed.status, "step-failed");
+  assert.equal(failed.stepIndex, 0);
+  assert.deepEqual(h.calls.committed, []);
+  assert.equal(h.calls.reserve.length, 1, "the full body is never reserved after a head failure");
+  assert.equal(failed.summary.headAssetId, null);
+
+  // Commit same-bytes recovery: a CAS conflict refreshes and re-commits the
+  // same job and bytes, then the sequence continues to the full body.
+  const recovering = paintHarness({ commitConflictsOnce: true });
+  const baseCommit = recovering.deps.commit;
+  let refreshes = 0;
+  recovering.deps.commit = (job, image) =>
+    commitReservedPaintingWithRecovery(job, image, {
+      isCurrent: () => true,
+      commit: (revision) => baseCommit(job, image, revision),
+      refresh: async () => {
+        refreshes += 1;
+        return 9;
+      },
+    });
+  const result = await runPersonPainting({ mode: "two", reserve: recovering.reserve, deps: recovering.deps });
+  assert.equal(result.status, "completed");
+  assert.equal(refreshes, 1, "one refresh for the conflicted head commit");
+  assert.deepEqual(
+    recovering.calls.commit.map((entry) => entry.image),
+    [
+      "data:image/png;base64,job-head-1",
+      "data:image/png;base64,job-head-1",
+      "data:image/png;base64,job-full-2",
+    ],
+    "the same bytes are re-committed, never a new image request",
+  );
+  assert.equal(recovering.calls.generate.length, 2, "no extra generation for the recovery");
 });

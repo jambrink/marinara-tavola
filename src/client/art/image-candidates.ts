@@ -70,6 +70,36 @@ export function lightboxStartingFailedUrls(
   return out;
 }
 
+// Starting failed set for a person/prose lightbox whose candidates are the
+// figure-first list (newest whole figure, then a linked full-body sprite, then
+// the face sources). The opening trigger walked only the face suffix, so a
+// leading figure or full-body sprite is never marked failed merely because the
+// trigger's current face startUrl occurs later in the list; only genuinely
+// failed face URLs and face candidates the trigger already walked past count.
+// With no leading figure the result equals lightboxStartingFailedUrls.
+export function figureLightboxStartingFailedUrls(input: {
+  candidates: readonly string[];
+  faceCandidates: readonly string[];
+  startUrl?: string | null;
+  failedUrls?: readonly string[] | null;
+}): string[] {
+  const { candidates, faceCandidates, startUrl = null, failedUrls = null } = input;
+  const out: string[] = [];
+  const mark = (url: string | null | undefined): void => {
+    if (typeof url !== "string" || url === startUrl) return;
+    if (!candidates.includes(url) || out.includes(url)) return;
+    out.push(url);
+  };
+  for (const url of failedUrls ?? []) mark(url);
+  if (startUrl !== null) {
+    const startIndex = faceCandidates.indexOf(startUrl);
+    if (startIndex > 0) {
+      for (let index = 0; index < startIndex; index += 1) mark(faceCandidates[index]);
+    }
+  }
+  return out;
+}
+
 // A portrait trigger stays out of sequential Tab order until its current image
 // has actually loaded, so slow images never offer an empty tabbable button.
 export function portraitTriggerTabIndex(loaded: boolean, preferred?: number): number {

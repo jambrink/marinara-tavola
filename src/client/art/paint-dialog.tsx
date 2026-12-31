@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ART_REQUEST_COST_COPY, type ArtAssignmentTarget } from "../../core/art.ts";
+import { ART_REQUEST_COST_COPY, type ArtAssignmentTarget, type ArtFraming } from "../../core/art.ts";
+import { artRequestCostCopy, personPaintPlan } from "../../core/art-generation.ts";
+import type { TavolaPortraitMode } from "../../core/settings.ts";
 import type { ArtJobStart } from "../api.ts";
 import {
   assignCampaignArt,
   commitArtJob,
   getCampaignArtPool,
+  getTavolaSettings,
   heartbeatArtJob,
   reserveArtJob,
   toMappedError,
@@ -14,6 +17,12 @@ import {
 import { readHostUiStore } from "../props.ts";
 import { ModalSurface } from "../ui/modal-surface.tsx";
 import { engineImageGateway } from "./engine-image.ts";
+import {
+  personPaintFullBodyFailureCopy,
+  runPersonPainting,
+  type PersonPaintDeps,
+  type PersonPaintRunResult,
+} from "./person-paint-run.ts";
 import {
   backgroundHeartbeatFailureMessage,
   commitFailureCanRetry,
@@ -88,9 +97,17 @@ export function PaintDialog({
   const [failureStep, setFailureStep] = useState<FailureStep>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fullBodyRetryCopy, setFullBodyRetryCopy] = useState<{ message: string; retryLabel: string } | null>(
+    null,
+  );
   const [pool, setPool] = useState<ArtPoolAsset[]>([]);
   const [poolLoading, setPoolLoading] = useState(target.kind === "place");
   const [poolError, setPoolError] = useState<string | null>(null);
+  // The Tavola-wide Portraits setting, loaded for person targets only. Places
+  // always paint one image. Until the read settles, person painting waits.
+  const [portraitMode, setPortraitMode] = useState<TavolaPortraitMode | null>(
+    target.kind === "person" ? null : "one",
+  );
   const [reviewBeforeSend, setReviewBeforeSend] = useState(() => {
     const store = readHostUiStore();
     return store ? store.readReviewImagePromptsBeforeSend() : false;
@@ -102,8 +119,13 @@ export function PaintDialog({
   const usedFallbackRef = useRef(false);
   const jobRef = useRef<ArtJobStart | null>(null);
   const backgroundHeartbeatFailureRef = useRef<string | null>(null);
+  const portraitModeRef = useRef<TavolaPortraitMode | null>(portraitMode);
+  const stepIndexRef = useRef(0);
+  const headAssetIdRef = useRef<string | null>(null);
+  const reviewGateRef = useRef<((confirmed: boolean) => void) | null>(null);
   const reviewRef = useRef(reviewBeforeSend);
   reviewRef.current = reviewBeforeSend;
+  portraitModeRef.current = portraitMode;
 
   const updatePhase = (next: PaintPhase) => {
     phaseRef.current = next;
@@ -121,6 +143,10 @@ export function PaintDialog({
     backgroundHeartbeatFailureRef.current = null;
     rememberJob(null);
     clearPendingImage();
+    // Release a pending review gate so an invalidated run stops instead of
+    // hanging on a confirmation that can no longer be honored.
+    reviewGateRef.current?.(false);
+    reviewGateRef.current = null;
   };
 
   const requestClose = () => {
@@ -142,8 +168,29 @@ export function PaintDialog({
       activeRef.current = false;
       busyRef.current = false;
       jobRef.current = null;
+      // Release a pending review gate so the orchestration never hangs on a
+      // closed dialog; the stale guards then stop the run.
+      reviewGateRef.current?.(false);
+      reviewGateRef.current = null;
     };
   }, []);
+
+  // Person painting follows the Tavola-wide Portraits setting. A read failure
+  // falls back to the built-in default (one image) so the dialog stays usable.
+  useEffect(() => {
+    if (target.kind !== "person") return;
+    let cancelled = false;
+    getTavolaSettings()
+      .then((response) => {
+        if (!cancelled && activeRef.current) setPortraitMode(response.settings.portraits);
+      })
+      .catch(() => {
+        if (!cancelled && activeRef.current) setPortraitMode("one");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [campaignId, target.kind]);
 
   useEffect(() => {
     const store = readHostUiStore();
@@ -221,6 +268,135 @@ export function PaintDialog({
       // another preview or image request and never repaints to solve a conflict.
       refresh: onRefresh,
     });
+
+  // Dependencies for the person-painting orchestration. Every callback works
+  // through refs, so a run keeps honest identity and heartbeat state across
+  // React renders. Place painting keeps the inline path below, unchanged.
+  const makePersonDeps = (): PersonPaintDeps => ({
+    // A run stays current only while the dialog lives and still holds the job
+    // being driven, so an invalidated reservation stops the sequence at the
+    // next checkpoint instead of reaching a paid call.
+    isCurrent: () => activeRef.current && jobRef.current !== null,
+    reviewBeforeSend: () => reviewRef.current,
+    heartbeat: async (job) => {
+      backgroundHeartbeatFailureRef.current = null;
+      await heartbeatArtJob(campaignId, job.jobId);
+    },
+    preview: (job) => engineImageGateway.preview(job.request),
+    generate: (job) => engineImageGateway.generate(job.request),
+    commit: (job, image) => commitWithRecovery(job, image),
+    backgroundHeartbeatFailed: (job) => backgroundHeartbeatFailureRef.current === job.jobId,
+    confirmReview: (_job, prompt, negativePrompt) => {
+      setReviewPrompt(prompt);
+      setReviewNegativePrompt(negativePrompt);
+      return new Promise<boolean>((resolve) => {
+        reviewGateRef.current = resolve;
+      });
+    },
+    onPhase: (phase, nextStepIndex) => {
+      stepIndexRef.current = nextStepIndex;
+      updatePhase(phase);
+    },
+    onJob: (job) => {
+      backgroundHeartbeatFailureRef.current = null;
+      rememberJob(job);
+    },
+    onRetain: (image, usedFallback) => {
+      usedFallbackRef.current = usedFallback;
+      pendingImageRef.current = image;
+      setPendingImage(image);
+    },
+    onStepCommitted: async (committedStepIndex, result, usedFallback) => {
+      const plan = personPaintPlan(portraitModeRef.current ?? "one");
+      setFailureStep(null);
+      setError(null);
+      backgroundHeartbeatFailureRef.current = null;
+      if (committedStepIndex < plan.length - 1) {
+        // Inter-step boundary: the head is committed and stays saved. Stop the
+        // old job's heartbeat, refresh campaign and art state, and keep the
+        // dialog open for the full body.
+        if (result.asset.kind === "portrait") headAssetIdRef.current = result.asset.id;
+        rememberJob(null);
+        clearPendingImage();
+        await onRefresh();
+        return;
+      }
+      await onCommitted(result, { usedFallback });
+    },
+  });
+
+  const reservePersonJob = (options: { framing: ArtFraming | null; referenceAssetId: string | null }) =>
+    reserveArtJob(campaignId, assignmentFor(target), target.turnId, options);
+
+  // Maps an orchestration result onto the dialog's existing error and retry
+  // state. A full-body generation failure after a committed head keeps the
+  // head, shows the partial-failure copy, and offers a full-body-only retry.
+  const handlePersonRunResult = (result: PersonPaintRunResult) => {
+    if (result.status === "completed" || result.status === "stale") return;
+    const { stepIndex: failedStepIndex, outcome, summary } = result;
+    stepIndexRef.current = failedStepIndex;
+    headAssetIdRef.current = summary.headAssetId;
+    const plan = personPaintPlan(portraitModeRef.current ?? "one");
+    const step = plan[failedStepIndex];
+    const isFullBodyStep = step !== undefined && step.kind === "figure" && step.framing === "full-body";
+    switch (outcome.status) {
+      case "generation-error": {
+        const copy = personPaintFullBodyFailureCopy({
+          isFullBodyStep,
+          headCommitted: summary.headAssetId !== null,
+        });
+        setFullBodyRetryCopy(copy);
+        fail(
+          "generation",
+          outcome.cause,
+          copy?.message ??
+            "The image request failed. Existing art is unchanged and no automatic retry was made.",
+        );
+        break;
+      }
+      case "preview-error":
+        setFullBodyRetryCopy(null);
+        fail(
+          "preview",
+          outcome.cause,
+          "The Image connection could not complete its free preview. No image was requested and existing art is unchanged.",
+        );
+        break;
+      case "reservation-error":
+        setFullBodyRetryCopy(null);
+        // A failed pre-generation heartbeat kills the reservation, matching the
+        // inline path; a failed reserve never created one.
+        if (outcome.job) invalidateReservation();
+        fail(
+          "reservation",
+          outcome.cause,
+          "A painting could not be reserved. Existing art is unchanged and no image was requested.",
+        );
+        break;
+      case "commit-error":
+        setFullBodyRetryCopy(null);
+        fail(
+          commitFailureCanRetry(outcome.cause) ? "commit" : "commit_invalid",
+          outcome.cause,
+          "The returned image could not be committed. Existing art is unchanged.",
+        );
+        break;
+      case "held":
+        setFullBodyRetryCopy(null);
+        setFailureStep("commit");
+        setError(backgroundHeartbeatFailureMessage("error", true));
+        updatePhase("error");
+        break;
+      case "discarded":
+        setFullBodyRetryCopy(null);
+        invalidateReservation();
+        fail("compatibility", new Error(outcome.message), outcome.message);
+        break;
+      case "review-declined":
+      case "stale":
+        break;
+    }
+  };
 
   const generateAndCommit = async (reserved: ArtJobStart) => {
     if (!activeRef.current || jobRef.current?.jobId !== reserved.jobId) return;
@@ -339,9 +515,25 @@ export function PaintDialog({
     updatePhase("reserving");
     setFailureStep(null);
     setError(null);
+    setFullBodyRetryCopy(null);
     backgroundHeartbeatFailureRef.current = null;
     clearPendingImage();
     try {
+      if (target.kind === "person") {
+        // Person painting follows the Tavola Portraits setting: one three-quarter
+        // figure, or a head portrait then a full body that references it. A
+        // retry after a step failure resumes at that step only.
+        const result = await runPersonPainting({
+          mode: portraitModeRef.current ?? "one",
+          startStepIndex: stepIndexRef.current,
+          headAssetId: headAssetIdRef.current,
+          reserve: reservePersonJob,
+          deps: makePersonDeps(),
+        });
+        if (!activeRef.current) return;
+        handlePersonRunResult(result);
+        return;
+      }
       const reserved = await reserveArtJob(campaignId, assignmentFor(target), target.turnId);
       if (!activeRef.current) return;
       rememberJob(reserved);
@@ -358,6 +550,13 @@ export function PaintDialog({
   };
 
   const confirmReviewedRequest = async () => {
+    if (target.kind === "person") {
+      // The orchestration waits at the review gate; confirmation releases it.
+      const gate = reviewGateRef.current;
+      reviewGateRef.current = null;
+      gate?.(true);
+      return;
+    }
     if (!job || busyRef.current) return;
     busyRef.current = true;
     try {
@@ -368,6 +567,35 @@ export function PaintDialog({
   };
 
   const retryPreview = async () => {
+    if (target.kind === "person") {
+      // Manual retry of the failed step only, on its existing reservation. A
+      // full-body retry never repaints the committed head.
+      const existingJob = jobRef.current;
+      if (!existingJob || busyRef.current) {
+        if (!existingJob) await reserveAndPreview();
+        return;
+      }
+      busyRef.current = true;
+      updatePhase("preview");
+      setFailureStep(null);
+      setError(null);
+      setFullBodyRetryCopy(null);
+      try {
+        const result = await runPersonPainting({
+          mode: portraitModeRef.current ?? "one",
+          startStepIndex: stepIndexRef.current,
+          headAssetId: headAssetIdRef.current,
+          firstJob: existingJob,
+          reserve: reservePersonJob,
+          deps: makePersonDeps(),
+        });
+        if (!activeRef.current) return;
+        handlePersonRunResult(result);
+      } finally {
+        busyRef.current = false;
+      }
+      return;
+    }
     if (!job || busyRef.current) {
       if (!job) await reserveAndPreview();
       return;
@@ -393,6 +621,32 @@ export function PaintDialog({
       setFailureStep(null);
       setError(null);
       backgroundHeartbeatFailureRef.current = null;
+      if (target.kind === "person") {
+        const plan = personPaintPlan(portraitModeRef.current ?? "one");
+        const committedStep = stepIndexRef.current;
+        if (committedStep < plan.length - 1) {
+          // Same-bytes recovery committed the head; the full body remains, so
+          // the dialog stays open, refreshes, and continues the plan.
+          const step = plan[committedStep];
+          if (step !== undefined && step.kind === "portrait") {
+            headAssetIdRef.current = result.asset.id;
+          }
+          rememberJob(null);
+          clearPendingImage();
+          await onRefresh();
+          if (!activeRef.current) return;
+          const continued = await runPersonPainting({
+            mode: portraitModeRef.current ?? "one",
+            startStepIndex: committedStep + 1,
+            headAssetId: headAssetIdRef.current,
+            reserve: reservePersonJob,
+            deps: makePersonDeps(),
+          });
+          if (!activeRef.current) return;
+          handlePersonRunResult(continued);
+          return;
+        }
+      }
       await onCommitted(result, { usedFallback: usedFallbackRef.current });
     } catch (cause: unknown) {
       fail(
@@ -507,8 +761,9 @@ export function PaintDialog({
           {!confirmDiscard ? (
             <>
               <p className="paint-cost">
-                Cost per painting: {ART_REQUEST_COST_COPY}. Leaving or reloading cannot cancel a request
-                already sent.
+                Cost per painting:{" "}
+                {target.kind === "person" ? artRequestCostCopy(portraitMode ?? "one") : ART_REQUEST_COST_COPY}
+                . Leaving or reloading cannot cancel a request already sent.
               </p>
               {target.kind === "place" ? (
                 <p className="paint-explanation">
@@ -522,6 +777,12 @@ export function PaintDialog({
                     the reference count shows before the request. Otherwise it shows while the request runs.
                     Likeness is not guaranteed.
                   </p>
+                  {portraitMode === "two" ? (
+                    <p className="paint-explanation" data-testid="paint-two-image-note">
+                      Two images are requested: a head portrait first, then a full body that references the
+                      saved head.
+                    </p>
+                  ) : null}
                   {job ? (
                     <p className="paint-explanation" data-testid="paint-reference-count">
                       {referenceCount > 0
@@ -632,7 +893,9 @@ export function PaintDialog({
                     type="button"
                     className="btn primary"
                     data-testid="paint-start"
-                    disabled={busy || !imageConnectionId}
+                    disabled={
+                      busy || !imageConnectionId || (target.kind === "person" && portraitMode === null)
+                    }
                     onClick={() => void reserveAndPreview()}
                   >
                     Paint a new image
@@ -640,7 +903,7 @@ export function PaintDialog({
                 ) : null}
                 {phase === "error" && (failureStep === "preview" || failureStep === "generation") ? (
                   <button type="button" data-testid="paint-retry-preview" onClick={() => void retryPreview()}>
-                    Preview and request again
+                    {fullBodyRetryCopy?.retryLabel ?? "Preview and request again"}
                   </button>
                 ) : null}
                 {phase === "error" && failureStep === "commit" && pendingImage !== null ? (
