@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-
-import { ART_REQUEST_COST_COPY, campaignArtFilePath, placeKeyForLocation } from "../../../src/core/art.ts";
+import {
+  ART_REQUEST_COST_COPY,
+  artAssetRouteUrl,
+  campaignArtFilePath,
+  placeKeyForLocation,
+} from "../../../src/core/art.ts";
 import { validateCampaignDocument } from "../../../src/core/campaign.ts";
+import { faceCrop } from "../../../src/client/art/face-crop.ts";
 import { makeTestPng, makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
 import { ownerOptionValue } from "../../../src/client/art/owner-draft.ts";
 import * as browserProof from "../browser-proof.mjs";
@@ -20,18 +25,15 @@ import {
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
-
 const CAMPAIGN_TITLE = "The CP7 Lantern Art Proof";
 const MARKER_LANTERN_LINE_A = "[tavola-scripted:cp7-lantern-line-a]";
 const MARKER_LANTERN_LINE_B = "[tavola-scripted:cp7-lantern-line-b]";
 const PLACE_LOCATION_A = "The Lantern Hall";
 const PLACE_LOCATION_B = "  the   lantern hall  ";
 const PLACE_KEY = "the lantern hall";
-
 function escapeRe(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
-
 async function createCardWithAvatar(ctx, { name, library = "character", rgb }) {
   const created = await ctx.api("/api/characters", {
     method: "POST",
@@ -63,13 +65,11 @@ async function createCardWithAvatar(ctx, { name, library = "character", rgb }) {
   );
   return { id, name, avatarPath: cardAvatar };
 }
-
 async function writeCharacterSprite(ctx, ownerId, fileName = "neutral.png") {
   const dir = path.join(ctx.workDir, "data", "sprites", ownerId);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, fileName), Buffer.from(makeTestPng(100, 130, [52, 168, 112])));
 }
-
 async function readStoredRowsRaw(dir) {
   const names = await readdir(dir).catch(() => []);
   const all = [];
@@ -85,7 +85,6 @@ async function readStoredRowsRaw(dir) {
   }
   return all;
 }
-
 export async function findCampaignShard(ctx, campaignId) {
   const names = await readdir(ctx.storedDocumentsDir).catch(() => []);
   for (const name of names) {
@@ -106,7 +105,6 @@ export async function findCampaignShard(ctx, campaignId) {
   }
   return null;
 }
-
 export async function updateCampaignShardOnDisk(ctx, campaignId, mutate) {
   const shard = await findCampaignShard(ctx, campaignId);
   assert.ok(shard, `campaign shard found for ${campaignId}`);
@@ -125,7 +123,6 @@ export async function updateCampaignShardOnDisk(ctx, campaignId, mutate) {
   await writeFile(tmp, JSON.stringify(shard.rows), "utf8");
   await rename(tmp, shard.full);
 }
-
 export async function stopEngineForOfflineWork(ctx) {
   if (ctx.engineProcess) {
     const stopped = await stopEngine(ctx.engineProcess, ctx.engineBase).catch(() => ({ stopped: false }));
@@ -145,7 +142,6 @@ export async function stopEngineForOfflineWork(ctx) {
     "engine port closed for offline work",
   );
 }
-
 export async function respawnEngine(ctx, envOverrides = null) {
   await stopEngineForOfflineWork(ctx);
   const env = envOverrides ? { ...ctx.engineEnv, ...envOverrides } : { ...ctx.engineEnv };
@@ -159,50 +155,33 @@ export async function respawnEngine(ctx, envOverrides = null) {
   ctx.engineProcess = proc;
   await waitForHealth(ctx.engineBase, 180_000, { engineProcess: proc, logPath: proc.logPath });
 }
-
 async function openFreshEngineTavola(page, baseUrl) {
   await page.goto(baseUrl + "/", { waitUntil: "domcontentloaded", timeout: 60_000 });
   await browserProof.dismissOnboarding(page);
-  await page.evaluate(
-    () =>
-      new Promise((r) => {
-        requestAnimationFrame(() => requestAnimationFrame(r));
-      }),
-  );
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await browserProof.dismissReleaseAnnouncement(page);
   await browserProof.ensureTavolaOpen(page);
   await browserProof.waitForTavolaScreen(page);
 }
-
 async function closeModalIfOpen(page, testId, closeTestId) {
   const element = page.locator("marinara-capability-tavola").first();
-  const modal = element.locator(`[data-testid="${testId}"]`);
-  if (
-    (await modal.count()) > 0 &&
-    (await modal
-      .first()
-      .isVisible()
-      .catch(() => false))
-  ) {
+  const modal = element.locator(`[data-testid="${testId}"]`).first();
+  if ((await modal.count()) > 0 && (await modal.isVisible().catch(() => false))) {
     await element.locator(`[data-testid="${closeTestId}"]`).click();
-    await modal.first().waitFor({ state: "detached", timeout: 10_000 });
+    await modal.waitFor({ state: "detached", timeout: 10_000 });
   }
 }
-
 async function waitModalSettled(element, testId, timeoutMs = 10_000) {
   const selector = `[data-testid="${testId}"]`;
   const loc = element.locator(selector).first();
-  if ((await loc.count()) === 0) return false;
-  const visible = await loc.isVisible().catch(() => false);
-  if (!visible) return false;
+  if ((await loc.count()) === 0 || !(await loc.isVisible().catch(() => false))) return false;
   await waitForCondition(
     async () =>
       element.evaluate((host, sel) => {
         const node = host.shadowRoot?.querySelector(sel);
         if (!node) return false;
         const cs = getComputedStyle(node);
-        if (cs.display === "none" || cs.visibility === "hidden") return false;
-        if (Number(cs.opacity) < 0.999) return false;
+        if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.999) return false;
         const r = node.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && r.left >= -2 && r.right <= window.innerWidth + 2;
       }, selector),
@@ -211,31 +190,22 @@ async function waitModalSettled(element, testId, timeoutMs = 10_000) {
   );
   return true;
 }
-
 async function openHereDrawer(page, element, expectedTurnId = null) {
   await closeModalIfOpen(page, "art-lightbox", "art-lightbox-close");
   await closeModalIfOpen(page, "play-drawer", "drawer-close");
-
-  // If the phone dock is compact (p < 0.5), its Write strip opens it.
+  // A compact phone dock (p < 0.5) opens from its Write strip.
   const dockP = await element.evaluate((host) => {
     const dock = host.shadowRoot?.querySelector(".play-ui .dock");
     return dock ? parseFloat(dock.getAttribute("data-p") ?? "1") : 1;
   });
   if (dockP < 0.5) {
-    const writeStrip = element.locator('[data-testid="dock-strip-write"]');
-    if (
-      (await writeStrip.count()) > 0 &&
-      (await writeStrip
-        .first()
-        .isVisible()
-        .catch(() => false))
-    ) {
-      await writeStrip.first().click();
+    const writeStrip = element.locator('[data-testid="dock-strip-write"]').first();
+    if ((await writeStrip.count()) > 0 && (await writeStrip.isVisible().catch(() => false))) {
+      await writeStrip.click();
       await browserProof.waitForStableGeometry(page, ".play-ui .dock");
     }
   }
-
-  // Reach page bottom in the story scroller so the live latest Turn is marked read.
+  // Reach page bottom so the live latest Turn is marked read.
   await element.evaluate((host) => {
     const sc = host.shadowRoot?.querySelector('[data-testid="story-scroll"]');
     if (sc) {
@@ -243,7 +213,6 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
       sc.dispatchEvent(new Event("scroll"));
     }
   });
-
   await waitForCondition(
     async () =>
       element.evaluate((host) => {
@@ -258,20 +227,12 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
     10_000,
     "Here & Now trigger has a readable scene Turn",
   );
-
-  const mastHere = element.locator('[data-testid="masthead-here-button"]');
-  if (
-    (await mastHere.count()) > 0 &&
-    (await mastHere
-      .first()
-      .isVisible()
-      .catch(() => false))
-  ) {
-    await mastHere.first().click();
+  const mastHere = element.locator('[data-testid="masthead-here-button"]').first();
+  if ((await mastHere.count()) > 0 && (await mastHere.isVisible().catch(() => false))) {
+    await mastHere.click();
   } else {
     await element.locator('[data-testid="here-now-bar"]').first().click();
   }
-
   const panel = element.locator('[data-testid="here-now-panel"]').first();
   await panel.waitFor({ state: "visible", timeout: 10_000 });
   if (expectedTurnId) {
@@ -283,7 +244,6 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
   }
   await waitModalSettled(element, "play-drawer");
 }
-
 async function openLook(page, element) {
   await closeModalIfOpen(page, "play-drawer", "drawer-close");
   const lookButton = element.locator('[data-testid="look-button"]');
@@ -292,16 +252,13 @@ async function openLook(page, element) {
   await element.locator('[data-testid="look-panel"]').waitFor({ state: "visible", timeout: 10_000 });
   await waitModalSettled(element, "play-drawer");
 }
-
 async function selectImageConnectionInPicker(page, element, connectionName, buttonTestId) {
   await element.locator(`[data-testid="${buttonTestId}"]`).click();
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
-  // The picker opens on the first account group, which is not necessarily
-  // this flow's account when another flow created an image connection
-  // earlier on the same Engine. Fill the search box first; when the active
-  // account has no match, the picker offers a "Search all accounts" button
-  // that switches to the cross-account pane. Click it, then pick the row.
+  // The picker opens on the first account group, not necessarily this flow's account.
+  // Fill the search box first; no match offers a "Search all accounts" button that
+  // switches to the cross-account pane. Click it, then pick the row.
   const search = dialog.locator("[data-switcher-search]").first();
   await search.waitFor({ state: "visible", timeout: 10_000 });
   await search.fill(connectionName);
@@ -317,7 +274,6 @@ async function selectImageConnectionInPicker(page, element, connectionName, butt
   await row.click();
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
 }
-
 async function selectNarratorViaSetupPicker(page, element) {
   await element.locator('[data-testid="setup-connection-picker"]').click();
   const dialog = page.locator(".connection-picker-dialog").first();
@@ -335,13 +291,58 @@ async function selectNarratorViaSetupPicker(page, element) {
     .locator('[data-testid="setup-connection-required"]')
     .waitFor({ state: "detached", timeout: 15_000 });
 }
-
+// Waits for a prose speaker face's crop style to land, then reads the loaded <img>
+// natural size, face box client size, and the inline crop geometry computed from them.
+async function waitFaceCropGeometry(element, turnId) {
+  await waitForCondition(
+    async () =>
+      element.evaluate((host, tid) => {
+        const img = host.shadowRoot?.querySelector(
+          `article[data-turn-id="${tid}"] .prose .voice-face[data-q="1"] img`,
+        );
+        return Boolean(img && img.complete && img.naturalWidth > 0 && img.style.position === "absolute");
+      }, turnId),
+    10_000,
+    "speaker face crop style applied from the real natural size",
+  );
+  return element.evaluate((host, tid) => {
+    const face = host.shadowRoot?.querySelector(
+      `article[data-turn-id="${tid}"] .prose .voice-face[data-q="1"]`,
+    );
+    const img = face?.querySelector("img");
+    const s = img.style;
+    return {
+      natural: [img.naturalWidth, img.naturalHeight],
+      boxClient: [face.clientWidth, face.clientHeight],
+      style: { position: s.position, left: s.left, top: s.top, width: s.width, height: s.height },
+    };
+  }, turnId);
+}
+// Asserts the read inline geometry equals the pure top-38% faceCrop for the real natural
+// size inside the real face box: absolute, top-aligned, centred, scaled past the box.
+function assertFaceCropGeometry(geometry, expectedNatural, label) {
+  assert.deepEqual(geometry.natural, expectedNatural, `${label}: natural size is the seeded painting`);
+  const crop = faceCrop(geometry.natural[0], geometry.natural[1], {
+    width: geometry.boxClient[0],
+    height: geometry.boxClient[1],
+  });
+  assert.ok(crop, `${label}: face crop geometry computed`);
+  assert.equal(geometry.style.position, "absolute", `${label}: cropped img is absolutely positioned`);
+  assert.equal(geometry.style.top, "0px", `${label}: cropped img is top-aligned`);
+  assert.ok(
+    Math.abs(parseFloat(geometry.style.left) - crop.leftPx) <= 0.01 &&
+      Math.abs(parseFloat(geometry.style.width) - crop.widthPx) <= 0.01 &&
+      Math.abs(parseFloat(geometry.style.height) - crop.heightPx) <= 0.01,
+    `${label}: inline geometry implements faceCrop ${JSON.stringify({ style: geometry.style, crop })}`,
+  );
+  assert.ok(crop.widthPx > geometry.boxClient[0] + 1, `${label}: crop scales past the box width`);
+  return crop;
+}
 export async function runCp7ArtProof(ctx) {
   await ensureBrowserPage(ctx);
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider available for CP7 acts");
-
   // Local-only image connection row on a loopback base URL, never called by this proof.
   const imageConnName = "CP7 Local Image Connection";
   const accountRes = await ctx.api("/api/connection-accounts", {
@@ -383,16 +384,9 @@ export async function runCp7ArtProof(ctx) {
   );
   const imageRowId = imageRowRes.json?.id;
   assert.ok(typeof imageRowId === "string" && imageRowId.length > 0, "image model row id");
-
   // Library cards/persona with deterministic local avatars and one saved sprite.
-  const charA = await createCardWithAvatar(ctx, {
-    name: "CP7 Linked Warden Card",
-    rgb: [44, 96, 178],
-  });
-  const charB = await createCardWithAvatar(ctx, {
-    name: "CP7 Avatar Only Card",
-    rgb: [190, 112, 44],
-  });
+  const charA = await createCardWithAvatar(ctx, { name: "CP7 Linked Warden Card", rgb: [44, 96, 178] });
+  const charB = await createCardWithAvatar(ctx, { name: "CP7 Avatar Only Card", rgb: [190, 112, 44] });
   const persona = await createCardWithAvatar(ctx, {
     name: "CP7 Player Persona Card",
     library: "persona",
@@ -403,7 +397,6 @@ export async function runCp7ArtProof(ctx) {
     rgb: [70, 150, 160],
   });
   await writeCharacterSprite(ctx, charA.id);
-
   const cp7Context = await ctx.browser.newContext({
     viewport: { width: 1440, height: 900 },
     serviceWorkers: "block",
@@ -419,38 +412,33 @@ export async function runCp7ArtProof(ctx) {
   page.on("console", (message) => {
     if (watchConsole && message.type() === "error") consoleErrors.push(message.text());
   });
-
   const screenshots = [];
   const capture = async (name) => {
     await browserProof.dismissToasts(page).catch(() => undefined);
     await waitModalSettled(element, "art-lightbox");
     if (
-      (await element
+      !(await element
         .locator('[data-testid="art-lightbox"]')
         .isVisible()
-        .catch(() => false)) === false
+        .catch(() => false))
     ) {
       await waitModalSettled(element, "play-drawer");
     }
     await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
     screenshots.push(name);
   };
-
   const results = { summary: "", screenshots };
   let adminContext = null;
   let adminPage = null;
   let engineInAdminMode = false;
   let adminSecret = null;
-
   try {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
     await browserProof.backToCampaigns(page);
-    // No global-defaults reset: this flow picks its connections explicitly in
-    // Setup, and the flows that exercise global defaults restore their prior
-    // values in a finally block.
+    // No global-defaults reset: this flow picks connections explicitly in Setup; flows that
+    // exercise global defaults restore prior values in a finally block.
     await browserProof.newCampaignViaUi(page);
-
     const costCopy = (
       (await element.locator('[data-testid="setup-art-cost-copy"]').textContent()) ?? ""
     ).trim();
@@ -482,14 +470,8 @@ export async function runCp7ArtProof(ctx) {
       ownerOptionValue({ kind: "persona", id: persona.id }),
     );
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-setup-art-card-1440.png");
-
     await selectImageConnectionInPicker(
       page,
       element,
@@ -514,7 +496,6 @@ export async function runCp7ArtProof(ctx) {
       storyPitch: "A lantern hall keeps an unlit flame that everyone claims to own.",
     });
     await selectNarratorViaSetupPicker(page, element);
-
     await waitForCondition(
       async () => !(await element.locator('[data-testid="setup-start"]').isDisabled()),
       20_000,
@@ -534,12 +515,7 @@ export async function runCp7ArtProof(ctx) {
       "Setup Start disabled when Art direction is over limit",
     );
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-setup-art-over-limit-1440.png");
     await element
       .locator('[data-testid="setup-art-direction"]')
@@ -549,7 +525,6 @@ export async function runCp7ArtProof(ctx) {
       5_000,
       "Setup Art direction error clears when within limit",
     );
-
     const started = await browserProof.startTypedCampaignViaUi(page);
     const campaignId = started.createBody.campaign.id;
     assert.equal(started.createBody.revision, 1, "campaign created in one write with art foundation");
@@ -569,7 +544,6 @@ export async function runCp7ArtProof(ctx) {
     await element
       .locator(".play-ui .dock[data-reader-ready='true']")
       .waitFor({ state: "attached", timeout: 20_000 });
-
     let detail = await readCampaignDetail(ctx, campaignId);
     const openingNpcs = detail.headTurn?.stateAfter?.npcs ?? [];
     const nerissa = openingNpcs.find((npc) => npc.name === "Nerissa Vale");
@@ -578,7 +552,6 @@ export async function runCp7ArtProof(ctx) {
     assert.ok(nerissa && bram && hiddenNpc, "opening has known and hidden NPCs");
     const nerissaId = nerissa.id;
     const hiddenNpcId = hiddenNpc.id;
-
     ctx.assertions?.record("cp7_art.creation", "pass");
 
     // Part 2: Settings shared Art foundation + real player/NPC owner link controls.
@@ -590,25 +563,17 @@ export async function runCp7ArtProof(ctx) {
     });
     await waitForCondition(
       async () =>
-        element.evaluate((host, charName) => {
-          const select = host.shadowRoot?.querySelector('[data-testid="settings-art-player-owner"]');
-          return [...(select?.querySelectorAll("option") ?? [])].some((opt) => opt.textContent === charName);
-        }, charA.name),
+        element.evaluate(
+          (host, names) => {
+            const select = host.shadowRoot?.querySelector('[data-testid="settings-art-player-owner"]');
+            const options = [...(select?.querySelectorAll("option") ?? [])].map((opt) => opt.textContent);
+            return names.every((name) => options.includes(name));
+          },
+          [charA.name, persona.name],
+        ),
       10_000,
-      "character choices loaded from listCharactersPage into Settings select",
+      "character and persona choices loaded into Settings select",
     );
-    await waitForCondition(
-      async () =>
-        element.evaluate((host, personaName) => {
-          const select = host.shadowRoot?.querySelector('[data-testid="settings-art-player-owner"]');
-          return [...(select?.querySelectorAll("option") ?? [])].some(
-            (opt) => opt.textContent === personaName,
-          );
-        }, persona.name),
-      10_000,
-      "persona choices loaded from listPersonas into Settings select",
-    );
-
     // Hidden NPC never offered in Settings link controls.
     assert.equal(
       await element.locator(`[data-testid="settings-art-npc-row"][data-npc-id="${hiddenNpcId}"]`).count(),
@@ -626,7 +591,6 @@ export async function runCp7ArtProof(ctx) {
       ),
       "Settings cost copy matches creation cost copy",
     );
-
     await element.locator('[data-testid="settings-art-player-owner"]').selectOption({ label: persona.name });
     await element
       .locator(`[data-testid="settings-art-npc-row"][data-npc-id="${nerissaId}"]`)
@@ -641,14 +605,12 @@ export async function runCp7ArtProof(ctx) {
       .locator('[data-testid="settings-art-notice"]')
       .filter({ hasText: "Art settings and links saved." })
       .waitFor({ state: "visible", timeout: 15_000 });
-
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
-        return d.campaign.playerOwner?.id === persona.id && Boolean(d.campaign.npcLinks?.[nerissaId]);
-      },
-      10_000,
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.campaign.playerOwner?.id === persona.id && Boolean(d.campaign.npcLinks?.[nerissaId]),
       "server campaign detail has saved player and NPC links",
+      10_000,
     );
     detail = await readCampaignDetail(ctx, campaignId);
     assert.deepEqual(detail.campaign.npcLinks, { [nerissaId]: { kind: "character", id: charA.id } });
@@ -656,7 +618,6 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(Object.keys(detail.campaign.npcLinks).length, 1);
     assert.equal(bram.id in detail.campaign.npcLinks, false);
     assert.equal("art" in detail.campaign, false);
-
     const settingsIntro = (
       (await element.locator('[data-testid="settings-art-intro-copy"]').textContent()) ?? ""
     ).trim();
@@ -680,14 +641,8 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="settings-art-card"]').evaluate((node) => {
       node.scrollIntoView({ block: "start", behavior: "instant" });
     });
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-settings-art-links-1440.png");
-
     await element.locator('[data-testid="settings-art-direction"]').fill("y".repeat(1001));
     await element
       .locator('[data-testid="settings-art-direction-over"]')
@@ -702,12 +657,7 @@ export async function runCp7ArtProof(ctx) {
       "Settings Save art settings disabled while Art direction over limit",
     );
     await element.locator('[data-testid="settings-art-direction-over"]').scrollIntoViewIfNeeded();
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-settings-art-over-limit-1440.png");
     await element.locator('[data-testid="settings-art-discard"]').click();
     await waitForCondition(
@@ -718,7 +668,6 @@ export async function runCp7ArtProof(ctx) {
       5_000,
       "Discard art edits restores saved Art direction and clears over-limit error",
     );
-
     // Clear image connection via Settings and verify linked art needs no image connection.
     await element.locator('[data-testid="settings-art-connection-clear"]').click();
     await element.locator('[data-testid="settings-art-save"]').click();
@@ -726,18 +675,16 @@ export async function runCp7ArtProof(ctx) {
       .locator('[data-testid="settings-art-notice"]')
       .filter({ hasText: "Art settings and links saved." })
       .waitFor({ state: "visible", timeout: 15_000 });
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
-        return d.campaign.imageConnectionId === null && Boolean(d.campaign.npcLinks?.[nerissaId]);
-      },
-      10_000,
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.campaign.imageConnectionId === null && Boolean(d.campaign.npcLinks?.[nerissaId]),
       "server campaign detail has cleared image connection and kept links",
+      10_000,
     );
     detail = await readCampaignDetail(ctx, campaignId);
     assert.equal(detail.campaign.imageConnectionId, null, "imageConnectionId cleared to null");
     assert.deepEqual(detail.campaign.npcLinks, { [nerissaId]: { kind: "character", id: charA.id } });
-
     // Settings deleted owner state: link Bram to a card, delete the library card, reload Settings.
     const openSettingsFresh = async () => {
       await browserProof.reloadTavola(page);
@@ -761,26 +708,22 @@ export async function runCp7ArtProof(ctx) {
         "owner choices refreshed in Settings",
       );
     };
-
     await openSettingsFresh();
     const bramRow = () => element.locator(`[data-testid="settings-art-npc-row"][data-npc-id="${bram.id}"]`);
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charTemp.name });
     await element.locator('[data-testid="settings-art-save"]').click();
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
-        return d.campaign.npcLinks?.[bram.id]?.id === charTemp.id && d.campaign.imageConnectionId === null;
-      },
-      15_000,
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.campaign.npcLinks?.[bram.id]?.id === charTemp.id && d.campaign.imageConnectionId === null,
       "server saved Bram link to temporary card",
+      15_000,
     );
-
     const delCard = await ctx.api(`/api/characters/${encodeURIComponent(charTemp.id)}`, { method: "DELETE" });
     assert.ok(
       delCard.status === 200 || delCard.status === 204,
       `delete temporary card HTTP ${delCard.status}`,
     );
-
     await openSettingsFresh();
     const expectedDeletedValue = ownerOptionValue({ kind: "character", id: charTemp.id });
     await waitForCondition(
@@ -796,27 +739,21 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(deletedSelectedLabel, "Linked character (no longer in your library)");
     assert.equal(deletedSelectedLabel.includes("not on loaded page"), false);
     await bramRow().scrollIntoViewIfNeeded();
-    await page.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-settings-art-deleted-owner-1440.png");
-
     // Restore Bram to unlinked and save cleanly.
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption("");
     await element.locator('[data-testid="settings-art-save"]').click();
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => {
         const links = d.campaign.npcLinks ?? {};
         return !(bram.id in links) && links[nerissaId]?.id === charA.id && Object.keys(links).length === 1;
       },
-      15_000,
       "Bram unlinked after deleted-owner check",
+      15_000,
     );
-
     // Dirty NPC unlink survives a correction head change that filters NPC out of public map while dirty.
     // Link Bram first and save so Bram is linked and introduced on current head.
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
@@ -830,13 +767,12 @@ export async function runCp7ArtProof(ctx) {
       "Bram select holds staged link value before save",
     );
     await element.locator('[data-testid="settings-art-save"]').click();
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
-        return d.campaign.npcLinks?.[bram.id]?.id === charB.id;
-      },
-      15_000,
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) => d.campaign.npcLinks?.[bram.id]?.id === charB.id,
       "Bram linked to character card before dirty-unlink check",
+      15_000,
     );
     // Let save settle fully in UI before staging next draft edits.
     await waitForCondition(
@@ -855,7 +791,6 @@ export async function runCp7ArtProof(ctx) {
       10_000,
       "Bram link save notice shown and Save re-enabled",
     );
-
     // Stage explicit unlink of Bram and an Art direction edit in the mounted Settings card (dirty).
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption("");
     await element
@@ -871,7 +806,6 @@ export async function runCp7ArtProof(ctx) {
       true,
       "art draft dirty before head change",
     );
-
     // External no-model correction makes Bram unintroduced at head while draft stays mounted and dirty.
     const beforeDirtyHead = await readCampaignDetail(ctx, campaignId);
     const dirtyCorr = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
@@ -884,7 +818,6 @@ export async function runCp7ArtProof(ctx) {
     });
     assert.equal(dirtyCorr.status, 200, `dirty head correction HTTP ${dirtyCorr.status}`);
     assert.equal(dirtyCorr.json?.status, "committed");
-
     // Refresh campaign prop in-place via sibling debug save (keeps Art card mounted and dirty).
     await element.locator('[data-testid="settings-store-raw-output"]').click();
     await element.locator('[data-testid="settings-save-store-raw-output"]').click();
@@ -910,7 +843,6 @@ export async function runCp7ArtProof(ctx) {
       10_000,
       "Art card staged draft and explicit unlink kept after campaign prop refresh while dirty",
     );
-
     // Save: must submit explicit per-key null for Bram against latest revision, never infer others from filtered absence.
     await element.locator('[data-testid="settings-art-save"]').click();
     await element
@@ -933,7 +865,6 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "stored npcLinks dropped explicit Bram unlink and kept Nerissa link, staged direction saved",
     );
-
     // Restore main head to opening Turn and restore Debug flag and Art direction for clean continuation.
     const detailBeforeHeadRestore = await readCampaignDetail(ctx, campaignId);
     const headRestore = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/head`, {
@@ -956,18 +887,15 @@ export async function runCp7ArtProof(ctx) {
       .locator('[data-testid="settings-art-direction"]')
       .fill("Muted harbor dusk, teal and amber.");
     await element.locator('[data-testid="settings-art-save"]').click();
-    await waitForCondition(
-      async () => {
-        const d = await readCampaignDetail(ctx, campaignId);
-        return (
-          d.progress?.headTurnId === openingTurnId &&
-          d.campaign.artDirection === "Muted harbor dusk, teal and amber."
-        );
-      },
-      15_000,
+    await waitForCampaignDetail(
+      ctx,
+      campaignId,
+      (d) =>
+        d.progress?.headTurnId === openingTurnId &&
+        d.campaign.artDirection === "Muted harbor dusk, teal and amber.",
       "main campaign head and Art direction restored after dirty-unlink check",
+      15_000,
     );
-
     // Settings with no introduced people (head NPCs all knownToPlayer false).
     provider.setReplyOverride(({ callKind, scenario, marker }) => {
       if (marker !== "cp7-solo-quay") return undefined;
@@ -999,7 +927,6 @@ export async function runCp7ArtProof(ctx) {
       }
       return undefined;
     });
-
     await browserProof.backToCampaigns(page);
     // No global-defaults reset: the Narrator connection is picked explicitly.
     await browserProof.newCampaignViaUi(page);
@@ -1034,7 +961,6 @@ export async function runCp7ArtProof(ctx) {
       (soloDetail.headTurn?.stateAfter?.npcs ?? []).every((npc) => npc.knownToPlayer === false),
       "solo campaign head has no introduced people",
     );
-
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
     await element
@@ -1049,14 +975,8 @@ export async function runCp7ArtProof(ctx) {
       (await element.locator('[data-testid="settings-art-card"]').textContent())?.includes("Solo Watcher"),
       false,
     );
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-settings-art-no-introduced-people-1440.png");
-
     // Back to main campaign Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
     watchConsole = true;
     await openActiveCampaign(page, campaignId);
@@ -1075,7 +995,6 @@ export async function runCp7ArtProof(ctx) {
     // by tests/art-host.test.mjs.
     assert.equal(provider.totalCalls(), callsBeforeArtReads, "art reads make zero provider calls");
     const linkedSpriteUrl = artRouteResponse.json.portraits[nerissaId].urls[0];
-
     await openHereDrawer(page, element, openingTurnId);
     const herePanel = element.locator('[data-testid="here-now-panel"]');
     const nerissaBlock = herePanel.locator(`[data-person-id="${nerissaId}"]`);
@@ -1107,7 +1026,6 @@ export async function runCp7ArtProof(ctx) {
       "original unlinked NPC name shown as text",
     );
     assert.ok((await nerissaBlock.textContent())?.includes(nerissa.name));
-
     // Player persona portrait shown in Here & Now header block.
     await waitForCondition(
       async () =>
@@ -1118,7 +1036,6 @@ export async function runCp7ArtProof(ctx) {
       "player persona portrait loaded",
     );
     await capture("cp7-linked-art-no-connection-1440.png");
-
     // Person portrait click opens figure lightbox over drawer with inert containment and focus restore.
     await nerissaBlock.locator("button.figure-open").click();
     const lightbox = element.locator('[data-testid="art-lightbox"]');
@@ -1153,9 +1070,7 @@ export async function runCp7ArtProof(ctx) {
     });
     assert.equal(focusBackOnTrigger, true, "focus restored to portrait trigger after lightbox Escape");
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
-
-    // Non-vacuous baseline: presence chips and margin In this scene render linked portraits before failures,
-    // margin avatars are 60x60 round, figure triggers carry aria-hidden open badges.
+    // Non-vacuous baseline: presence chips and margin rows render linked portraits before failures.
     await waitForCondition(
       async () =>
         element.evaluate((host, name) => {
@@ -1190,29 +1105,17 @@ export async function runCp7ArtProof(ctx) {
       const rows = [...(root?.querySelectorAll(".who-row") ?? [])].filter((r) =>
         r.textContent?.includes(name),
       );
-      const first = rows[0];
-      const av = first?.querySelector(".avatar");
-      const rect = av?.getBoundingClientRect();
+      const av = rows[0]?.querySelector(".avatar");
       return {
         marginRowCount: rows.length,
-        chipCount: [...(root?.querySelectorAll(".presence-chip") ?? [])].filter((c) =>
-          c.textContent?.includes(name),
-        ).length,
-        avatarWidth: rect?.width ?? 0,
-        avatarHeight: rect?.height ?? 0,
         avatarRadius: av ? getComputedStyle(av).borderRadius : "",
         marginBadges: rows.reduce((n, r) => n + r.querySelectorAll(".art-open-badge").length, 0),
       };
     }, nerissa.name);
-    assert.equal(marginBaseline.avatarWidth, 60, "margin face width 60px");
-    assert.equal(marginBaseline.avatarHeight, 60, "margin face height 60px");
+    // The gate above already proves every margin avatar is a loaded 60x60 box; these pin the
+    // round shape and that margin rows are not lightbox triggers.
     assert.equal(marginBaseline.avatarRadius, "50%", "margin face border-radius 50% (circle not oval)");
-    assert.equal(
-      marginBaseline.marginBadges,
-      0,
-      "margin who-row is not an art lightbox trigger and has no open badge",
-    );
-
+    assert.equal(marginBaseline.marginBadges, 0, "margin who-row carries no open badge");
     ctx.assertions?.record("cp7_art.settings_links", "pass");
 
     // Part 3: Image-error fallback (sprite fails -> avatar; both fail -> no image and no button).
@@ -1223,27 +1126,20 @@ export async function runCp7ArtProof(ctx) {
     let blockAvatar = false;
     let slowSpriteAbortMs = 0;
     const spritePrefix = `/api/sprites/${charA.id}/`;
-    const imageReqLog = [];
+    const avatarPathname = new URL(charA.avatarPath, ctx.engineBase).pathname;
     await page.route("**/*", async (route) => {
       const pathname = new URL(route.request().url()).pathname;
-      const isSprite = pathname.startsWith(spritePrefix);
-      const isAvatar = pathname === new URL(charA.avatarPath, ctx.engineBase).pathname;
-      if (isSprite || isAvatar) {
-        const blocked = (isSprite && blockSprite) || (isAvatar && blockAvatar);
-        imageReqLog.push(`${blocked ? "ABORT" : "PASS"}:${pathname.slice(0, 80)}`);
-      }
       if (blockSprite && pathname.startsWith(spritePrefix)) {
         if (slowSpriteAbortMs > 0) await delay(slowSpriteAbortMs);
         await route.abort("failed");
         return;
       }
-      if (blockAvatar && pathname === new URL(charA.avatarPath, ctx.engineBase).pathname) {
+      if (blockAvatar && pathname === avatarPathname) {
         await route.abort("failed");
         return;
       }
       await route.continue();
     });
-
     watchConsole = false;
     // Full reload clears the renderer in-memory image cache as well as component state.
     const freshPlay = async () => {
@@ -1278,7 +1174,6 @@ export async function runCp7ArtProof(ctx) {
       "loaded portrait trigger is tabbable (tabIndex 0)",
     );
     await capture("cp7-image-error-fallback-avatar-1440.png");
-
     // Fallback-trigger lightbox: starts on currently shown avatar (never dead sprite), and still shows
     // honest no-image fallback when its remaining candidate also fails.
     await nerissaFresh.locator("button.figure-open").click();
@@ -1297,7 +1192,6 @@ export async function runCp7ArtProof(ctx) {
       "fallback lightbox avatar image loaded",
     );
     await capture("cp7-fallback-trigger-lightbox-avatar-1440.png");
-
     blockAvatar = true;
     // Cache-busting query forces a real network request past Blink's in-memory image cache; route matches pathname.
     await lightbox.locator('[data-testid="art-lightbox-img"]').evaluate((img) => {
@@ -1320,12 +1214,7 @@ export async function runCp7ArtProof(ctx) {
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
     blockAvatar = false;
-    await page.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     // Focused-trigger failure phase: slow sprite abort keeps button present so it can be focused before load;
     // trigger is non-tabbable before load, and when focused trigger unmounts focus moves to person heading.
     blockAvatar = true;
@@ -1369,7 +1258,6 @@ export async function runCp7ArtProof(ctx) {
       true,
       "focus after trigger unmount stays in live non-inert drawer",
     );
-
     slowSpriteAbortMs = 0;
     await freshPlay();
     await openHereDrawer(page, element, openingTurnId);
@@ -1383,22 +1271,8 @@ export async function runCp7ArtProof(ctx) {
         "when all image URLs fail, portrait and whole trigger unmount leaving no image or button",
       );
     } catch (error) {
-      const html = await nerissaFailed
-        .evaluate((node) => node.innerHTML.slice(0, 1200))
-        .catch((e) => String(e));
-      const imgInfo = await nerissaFailed
-        .evaluate((node) =>
-          [...node.querySelectorAll("img")].map((img) => ({
-            src: img.getAttribute("src"),
-            complete: img.complete,
-            naturalWidth: img.naturalWidth,
-          })),
-        )
-        .catch(() => []);
-      throw new Error(
-        `all-failed portrait still rendered: html=${html} imgs=${JSON.stringify(imgInfo)} recentImageReqs=${JSON.stringify(imageReqLog.slice(-20))}`,
-        { cause: error },
-      );
+      const html = await nerissaFailed.evaluate((node) => node.innerHTML.slice(0, 600)).catch(String);
+      throw new Error(`all-failed portrait still rendered: ${html}`, { cause: error });
     }
     assert.ok((await nerissaFailed.textContent())?.includes(nerissa.name), "name stays after image failures");
     const fallbackNoButtonCheck = await element.evaluate((host) => {
@@ -1413,7 +1287,6 @@ export async function runCp7ArtProof(ctx) {
     });
     assert.deepEqual(fallbackNoButtonCheck, { personFigureOpen: 0, personImgs: 0, monoCount: 0 });
     await capture("cp7-image-error-fallback-none-1440.png");
-
     // All-URLs-fail across chips and margin too: no image or avatar box remains anywhere in stream or margin.
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
     await element
@@ -1458,19 +1331,16 @@ export async function runCp7ArtProof(ctx) {
       textKept: true,
     });
     await capture("cp7-image-error-fallback-none-chips-margin-1440.png");
-
     blockSprite = false;
     blockAvatar = false;
     await page.unroute("**/*");
     await cdpSession.send("Network.setCacheDisabled", { cacheDisabled: false }).catch(() => undefined);
     await cdpSession.detach().catch(() => undefined);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-
     // Also check an unlinked original NPC (Bram) in margin/presence on desktop.
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
     await browserProof.openCampaignTab(page, "people");
     await browserProof.openCampaignTab(page, "play");
-
     ctx.assertions?.record("cp7_art.image_fallback", "pass");
 
     // Part 4: Art Off -> zero images, zero initials, zero figure-open triggers, complete words-only view.
@@ -1526,7 +1396,6 @@ export async function runCp7ArtProof(ctx) {
       );
     }
     await capture("cp7-art-off-1440.png");
-
     // Turn Art back On on desktop for explicit assignment and place tests.
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
     await openLook(page, element);
@@ -1538,7 +1407,6 @@ export async function runCp7ArtProof(ctx) {
     );
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-
     ctx.assertions?.record("cp7_art.art_off", "pass");
 
     // Part 5: Explicit assignment priority and cross-line place reuse (seed art records while Engine stopped).
@@ -1568,7 +1436,6 @@ export async function runCp7ArtProof(ctx) {
       }
       return undefined;
     });
-
     const actAText = `Walk to the Lantern Hall with Nerissa. ${MARKER_LANTERN_LINE_A}`;
     await browserProof.sendActViaUi(page, { kind: "say", text: actAText });
     await browserProof.waitForPlayAction(page, "Walk to the Lantern Hall", 40_000);
@@ -1580,7 +1447,6 @@ export async function runCp7ArtProof(ctx) {
       40_000,
     );
     const lineATurnId = afterA1.progress.headTurnId;
-
     // Branch a second line from opening Turn A: POST /lines sets activeLineId and moves head to fork.
     const detailBeforeLine = await readCampaignDetail(ctx, campaignId);
     const lineCreate = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/lines`, {
@@ -1606,19 +1472,23 @@ export async function runCp7ArtProof(ctx) {
       openingTurnId,
       "line B head starts at fork opening Turn",
     );
-
-    // Seed explicit portrait assignment on npc:1 at lineATurnId, plus place painting for PLACE_KEY,
-    // plus a stored raw link on hidden NPC (to prove server public view and /art still hide it).
+    // Seed explicit portrait assignment on npc:1 at lineATurnId, place painting for PLACE_KEY,
+    // and a stored raw link on hidden NPC (server public view and /art still hide it).
+    // The three-quarter figure at openingTurnId (non-768x1152) is Nerissa's face on the
+    // opening and line B chains and leads her lightbox figureUrls; inserted first in
+    // assignments so the line A portrait still wins on its own line (walks from the end).
     const portraitAssetId = randomUUID();
     const placeAssetId = randomUUID();
     const hiddenPortraitAssetId = randomUUID();
+    const figureAssetId = randomUUID();
     const portraitAssetPath = campaignArtFilePath(campaignId, portraitAssetId, "image/png");
     const placeAssetPath = campaignArtFilePath(campaignId, placeAssetId, "image/png");
     const hiddenPortraitAssetPath = campaignArtFilePath(campaignId, hiddenPortraitAssetId, "image/png");
-
+    const figureAssetPath = campaignArtFilePath(campaignId, figureAssetId, "image/png");
+    const FIGURE_NATURAL = { width: 120, height: 200 };
     // Engine file-table writes are debounced in memory before reaching shard files.
-    // Confirm the on-disk Progress and Campaign rows include the line create and
-    // latest Campaign revision before force-stopping Engine for offline seeding.
+    // Confirm on-disk Progress and Campaign rows include the line create and latest
+    // Campaign revision before force-stopping Engine for offline seeding.
     const campaignUuid = campaignId.slice(campaignId.lastIndexOf(":") + 1);
     const progressRowId = `tavola:progress:${campaignUuid}`;
     const serverBeforeOffline = await readCampaignDetail(ctx, campaignId);
@@ -1641,13 +1511,16 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "on-disk Progress and Campaign rows flushed before offline stop",
     );
-
     watchConsole = false;
     await stopEngineForOfflineWork(ctx);
+    // The linked owner's full-body sprite joins the sprite dir only now, after the
+    // Part 3 fallback phases, so those keep their sprite-then-avatar candidate order.
+    await writeCharacterSprite(ctx, charA.id, "full_neutral.png");
     for (const [relPath, png] of [
       [portraitAssetPath, makeTestPng(100, 140, [160, 60, 80])],
       [placeAssetPath, makeTestPng(320, 180, [120, 88, 42])],
       [hiddenPortraitAssetPath, makeTestPng(110, 150, [90, 120, 200])],
+      [figureAssetPath, makeTestPng(FIGURE_NATURAL.width, FIGURE_NATURAL.height, [70, 130, 90])],
     ]) {
       const full = path.join(ctx.workDir, "data", "package-data", "tavola", ...relPath.split("/"));
       await mkdir(path.dirname(full), { recursive: true });
@@ -1665,6 +1538,16 @@ export async function runCp7ArtProof(ctx) {
             width: 100,
             height: 140,
             sourceTurnId: lineATurnId,
+          },
+          {
+            id: figureAssetId,
+            kind: "figure",
+            framing: "three-quarter",
+            path: figureAssetPath,
+            mime: "image/png",
+            width: FIGURE_NATURAL.width,
+            height: FIGURE_NATURAL.height,
+            sourceTurnId: openingTurnId,
           },
           {
             id: placeAssetId,
@@ -1686,16 +1569,13 @@ export async function runCp7ArtProof(ctx) {
           },
         ],
         assignments: [
+          { assetId: figureAssetId, target: { kind: "person", id: nerissaId }, atTurnId: openingTurnId },
           {
             assetId: portraitAssetId,
             target: { kind: "person", id: nerissaId },
             atTurnId: lineATurnId,
           },
-          {
-            assetId: placeAssetId,
-            target: { kind: "place", placeKey: PLACE_KEY },
-            atTurnId: lineATurnId,
-          },
+          { assetId: placeAssetId, target: { kind: "place", placeKey: PLACE_KEY }, atTurnId: lineATurnId },
           {
             assetId: hiddenPortraitAssetId,
             target: { kind: "person", id: hiddenNpcId },
@@ -1703,25 +1583,17 @@ export async function runCp7ArtProof(ctx) {
           },
         ],
       },
-      npcLinks: {
-        ...draft.npcLinks,
-        [hiddenNpcId]: { kind: "character", id: charB.id },
-      },
+      npcLinks: { ...draft.npcLinks, [hiddenNpcId]: { kind: "character", id: charB.id } },
     }));
     await respawnEngine(ctx);
     engineInAdminMode = false;
-
     // Public hidden-link projection is pinned by tests/art-host.test.mjs
     // ("npcLinks stay hidden in public responses until introduction").
-
-    // Explicit-assignment source priority and ancestry are pinned by
-    // tests/art-host.test.mjs (source priority, cross-line ancestry, sourceTurnId
-    // ancestry). The offline seeding itself stays verified
-    // end-to-end through the place painting banner and the correction-head drawer.
-
+    // Explicit-assignment source priority and ancestry are pinned by tests/art-host.test.mjs
+    // (source priority, cross-line ancestry, sourceTurnId ancestry). The offline seeding
+    // itself stays verified end-to-end through the place painting banner and correction-head drawer.
     // Earlier-Turn source resolution is pinned by tests/art-host.test.mjs
     // (source priority and sourceTurnId ancestry).
-
     // Write line B Turn at same normalized place on the other line via UI (line B already active).
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
@@ -1733,7 +1605,6 @@ export async function runCp7ArtProof(ctx) {
     const beforeWrite = await readCampaignDetail(ctx, campaignId);
     assert.equal(beforeWrite.progress.activeLineId, lineB.id, "line B is active line before act");
     assert.equal(beforeWrite.progress.headTurnId, openingTurnId, "line B starts from opening fork");
-
     await browserProof.sendActViaUi(page, {
       kind: "say",
       text: `Enter the lantern hall from the quay. ${MARKER_LANTERN_LINE_B}`,
@@ -1752,11 +1623,9 @@ export async function runCp7ArtProof(ctx) {
     );
     const lineBTurnId = afterLineB.progress.headTurnId;
     assert.equal(placeKeyForLocation(afterLineB.headTurn?.stateAfter?.scene?.location), PLACE_KEY);
-
-    // Cross-line place reuse stays verified visually below (scene painting banner
-    // on line B) and in the Part 6 admin media <img> proof; the /art place-route
-    // ancestry rules are pinned by tests/art-host.test.mjs.
-
+    // Cross-line place reuse stays verified visually below (scene painting banner on line B)
+    // and in the Part 6 admin media <img> proof; /art place-route ancestry rules are pinned
+    // by tests/art-host.test.mjs.
     // Play shows scene heading painting banner for line B and no portrait assignment from line A for npc:1 on line B.
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
@@ -1787,9 +1656,7 @@ export async function runCp7ArtProof(ctx) {
       1,
       "scene painting carries aria-hidden open badge",
     );
-
     // Line B portrait source (sprite, not the line A assignment) is pinned by art-host tests.
-
     // Lightbox open from scene banner + Escape focus restore.
     await banner.scrollIntoViewIfNeeded();
     await capture("cp7-cross-line-place-desktop-1440.png");
@@ -1812,7 +1679,6 @@ export async function runCp7ArtProof(ctx) {
       5_000,
       "scene lightbox Escape restores focus to scene painting banner",
     );
-
     // Speaker faces beside attributed ready speaker labels (desktop): real ensured labels from speaker model.
     const lineBStorySelector = `article[data-turn-id="${lineBTurnId}"] .prose .tavola-story`;
     const plainBaseline = await element.evaluate((host, sel) => {
@@ -1826,7 +1692,6 @@ export async function runCp7ArtProof(ctx) {
       };
     }, lineBStorySelector);
     assert.ok(plainBaseline && plainBaseline.texts.length > 0, "line B plain prose baseline captured");
-
     const detailForSpeakerOn = await readCampaignDetail(ctx, campaignId);
     const speakerOnPatch = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
       method: "PATCH",
@@ -1836,7 +1701,6 @@ export async function runCp7ArtProof(ctx) {
       },
     });
     assert.equal(speakerOnPatch.status, 200, `enable speaker labels HTTP ${speakerOnPatch.status}`);
-
     provider.setSpeakerReply((messages) => {
       const list = Array.isArray(messages) ? messages : [];
       const userMsg = [...list].reverse().find((m) => m?.role === "user");
@@ -1857,7 +1721,6 @@ export async function runCp7ArtProof(ctx) {
         })
         .join("\n");
     });
-
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
     await waitForCondition(
@@ -1881,13 +1744,11 @@ export async function runCp7ArtProof(ctx) {
       30_000,
       "ready labels render quote-word links and the Nerissa name line with no neutral label prose",
     );
-
     // Minimum /art read: the portrait URL feeds the real speaker-face <img> src comparison below.
     const artForSpeakerFace = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
     );
     const expectedNerissaFaceUrl = artForSpeakerFace.json.portraits[nerissaId].urls[0];
-
     const faceChecks = await element.evaluate(
       (host, args) => {
         const root = host.shadowRoot;
@@ -1972,6 +1833,13 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(faceChecks.q1.width, 112, "desktop speaker face is r20 large width");
     assert.equal(faceChecks.q1.height, 140, "desktop speaker face is r20 large height");
     assert.equal(faceChecks.q1.float, "left", "desktop speaker face floats beside dialogue");
+    // Real-size crop on desktop: the seeded three-quarter figure is a 120x200 painting (not the
+    // requested 768x1152); the loaded <img> inline geometry must equal the pure top-38% faceCrop.
+    const desktopCrop = assertFaceCropGeometry(
+      await waitFaceCropGeometry(element, lineBTurnId),
+      [FIGURE_NATURAL.width, FIGURE_NATURAL.height],
+      "desktop crop",
+    );
     assert.ok(
       faceChecks.q1.faceTop <= faceChecks.q1.paragraphTop + 2,
       `face starts at/above paragraph first line: ${JSON.stringify(faceChecks.q1)}`,
@@ -1991,19 +1859,24 @@ export async function runCp7ArtProof(ctx) {
       plainBaseline.italics,
       "prose italics identical with speaker faces and labels",
     );
-
     await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
       btn.scrollIntoView({ block: "center", behavior: "instant" });
     });
-    await element.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-speaker-faces-desktop-1440.png");
-
     // The Play face button opens the ArtLightbox in figure mode on its current candidate.
+    // Item 9: the newest three-quarter figure leads figureUrls and is the image actually shown;
+    // the linked owner's full-body sprite follows, then the face sources. The /art list semantics
+    // are host-pinned; the browser proof is which candidate the lightbox actually shows and walks.
+    const nerissaArt = artForSpeakerFace.json.portraits[nerissaId];
+    const figureAssetUrl = artAssetRouteUrl(campaignId, figureAssetId);
+    assert.equal(nerissaArt.urls[0], figureAssetUrl, "line B face leads with the seeded figure");
+    assert.ok(
+      nerissaArt.figureUrls[1]?.startsWith(
+        `/api/sprites/${encodeURIComponent(charA.id)}/file/full_neutral.png`,
+      ),
+      `figureUrls second candidate is the linked full-body sprite: ${nerissaArt.figureUrls[1]}`,
+    );
     const faceButton = element.locator(
       `article[data-turn-id="${lineBTurnId}"] button.voice-face.figure-open[data-q="1"]`,
     );
@@ -2019,9 +1892,45 @@ export async function runCp7ArtProof(ctx) {
           badges: node.querySelectorAll(".art-open-badge").length,
         };
       }),
-      { figure: true, src: expectedNerissaFaceUrl, fit: "contain", badges: 0 },
-      "face lightbox: figure mode, current candidate, object-fit contain, no open badge",
+      { figure: true, src: figureAssetUrl, fit: "contain", badges: 0 },
+      "face lightbox: figure mode, the newest figure is the image shown, object-fit contain, no open badge",
     );
+    // Failure walking: with the figure request aborted the lightbox walks to the linked full-body
+    // sprite, then to the face sources (expression sprite), keeping object-fit contain.
+    const blocked = new Set();
+    await page.route("**/*", (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      return blocked.has(pathname) ? route.abort("failed") : route.continue();
+    });
+    const walkLightbox = async (blockPathname, expectedSrc, label) => {
+      blocked.add(blockPathname);
+      await lightbox.locator('[data-testid="art-lightbox-img"]').evaluate((img) => {
+        img.src = `${(img.getAttribute("src") || "").split("?")[0]}?cp7-walk=${Date.now()}`;
+      });
+      await waitForCondition(
+        async () =>
+          lightbox
+            .locator('[data-testid="art-lightbox-img"]')
+            .evaluate(
+              (img, expected) => img.getAttribute("src") === expected && img.complete && img.naturalWidth > 0,
+              expectedSrc,
+            ),
+        10_000,
+        label,
+      );
+    };
+    const figurePathname = new URL(figureAssetUrl, ctx.engineBase).pathname;
+    await walkLightbox(
+      figurePathname,
+      nerissaArt.figureUrls[1],
+      "lightbox walks from the failed figure to the full-body sprite",
+    );
+    await walkLightbox(
+      `/api/sprites/${encodeURIComponent(charA.id)}/file/full_neutral.png`,
+      nerissaArt.figureUrls[2],
+      "lightbox walks from the failed full-body sprite to the face sources",
+    );
+    await page.unroute("**/*");
     await page.keyboard.press("Escape");
     await waitForCondition(
       async () =>
@@ -2033,7 +1942,6 @@ export async function runCp7ArtProof(ctx) {
       "face lightbox Escape closes and restores focus to the face button",
     );
     ctx.assertions?.record("cp7_art.speaker_face_lightbox", "pass");
-
     // Speaker corrections keep working beside faces and update the face with zero model calls.
     const callsBeforeFaceCorr = provider.totalCalls();
     await element.locator('[data-testid="speaker-label-q1"]').click();
@@ -2072,7 +1980,6 @@ export async function runCp7ArtProof(ctx) {
       callsBeforeFaceCorr,
       "speaker corrections beside faces make zero model calls",
     );
-
     // Phone 390x700: scene painting + speaker faces + Art Off + phone art-on Here & Now/presence/lightbox.
     await page.setViewportSize({ width: 390, height: 700 });
     await browserProof.waitForViewportSettled(page, 390, 700);
@@ -2095,7 +2002,6 @@ export async function runCp7ArtProof(ctx) {
     );
     assert.equal(await banner.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-cross-line-place-phone-390x700.png");
-
     // Phone speaker face beside the attributed name line while labels and Art are On.
     await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
       face.scrollIntoView({ block: "center", behavior: "instant" });
@@ -2116,8 +2022,13 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "phone speaker face loaded as a lightbox button",
     );
+    // Phone crop: the same real-size faceCrop geometry inside the 390px face box.
+    const phoneCrop = assertFaceCropGeometry(
+      await waitFaceCropGeometry(element, lineBTurnId),
+      [FIGURE_NATURAL.width, FIGURE_NATURAL.height],
+      "phone crop",
+    );
     await capture("cp7-speaker-faces-phone-390x700.png");
-
     // Focused 200% zoom evidence for the large floated-face correction.
     const previousRootFont = await page.evaluate(() => document.documentElement.style.fontSize || "");
     let speakerFaceZoom200;
@@ -2128,7 +2039,7 @@ export async function runCp7ArtProof(ctx) {
       await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
         face.scrollIntoView({ block: "center", behavior: "instant" });
       });
-      await browserProof.waitForScrollSettled(page); // Whole-root overflow check at 200% host text applies here as everywhere else.
+      await browserProof.waitForScrollSettled(page);
       const overflowZoom = await browserProof.measureTavolaOverflow(page);
       assert.equal(
         overflowZoom.ok,
@@ -2138,9 +2049,7 @@ export async function runCp7ArtProof(ctx) {
       speakerFaceZoom200 = await element.evaluate((host, turnId) => {
         const root = host.shadowRoot;
         const face = root?.querySelector(`article[data-turn-id="${turnId}"] .voice-face[data-q="1"]`);
-        const story = root?.querySelector(`article[data-turn-id="${turnId}"] .prose .tavola-story`);
         const rect = face?.getBoundingClientRect();
-        const storyRect = story?.getBoundingClientRect();
         const scrollerRect = root?.querySelector('[data-testid="story-scroll"]')?.getBoundingClientRect();
         const firstSpan = face?.closest(".voice")?.querySelector("p span");
         const firstTextNode = [...(firstSpan?.childNodes ?? [])].find(
@@ -2162,41 +2071,31 @@ export async function runCp7ArtProof(ctx) {
           scrollerTop: scrollerRect?.top ?? 0,
           scrollerBottom: scrollerRect?.bottom ?? 0,
           firstTextLeft: firstTextRect?.left ?? 0,
-          proseVisibleHeight: storyRect?.height ?? 0,
-          rootFontSize: getComputedStyle(document.documentElement).fontSize,
+          proseVisibleHeight:
+            root
+              ?.querySelector(`article[data-turn-id="${turnId}"] .prose .tavola-story`)
+              ?.getBoundingClientRect().height ?? 0,
         };
       }, lineBTurnId);
-      await writeFile(
-        path.join(ctx.evidenceDir, "cp7-speaker-face-zoom200.json"),
-        JSON.stringify(speakerFaceZoom200, null, 2) + "\n",
-        "utf8",
+      assert.deepEqual(
+        [speakerFaceZoom200.width, speakerFaceZoom200.height, speakerFaceZoom200.right <= 390],
+        [76, 95, true],
+        "200% host text keeps the phone face 76x95 inside the viewport",
       );
-      assert.equal(speakerFaceZoom200.width, 76);
-      assert.equal(speakerFaceZoom200.height, 95);
-      assert.ok(speakerFaceZoom200.right <= 390);
       assert.ok(
         speakerFaceZoom200.top >= speakerFaceZoom200.scrollerTop &&
-          speakerFaceZoom200.bottom <= speakerFaceZoom200.scrollerBottom,
-        `face visible inside story scroller: ${JSON.stringify(speakerFaceZoom200)}`,
+          speakerFaceZoom200.bottom <= speakerFaceZoom200.scrollerBottom &&
+          speakerFaceZoom200.firstTextLeft >= speakerFaceZoom200.right - 2 &&
+          speakerFaceZoom200.proseVisibleHeight > 40,
+        `face inside scroller with prose wrapping beside it: ${JSON.stringify(speakerFaceZoom200)}`,
       );
-      assert.ok(
-        speakerFaceZoom200.firstTextLeft >= speakerFaceZoom200.right - 2,
-        `prose wraps beside floated face: ${JSON.stringify(speakerFaceZoom200)}`,
-      );
-      assert.ok(speakerFaceZoom200.proseVisibleHeight > 40);
       await capture("cp7-speaker-faces-phone-390x700-zoom200.png");
     } finally {
       await page.evaluate((value) => {
         document.documentElement.style.fontSize = value;
       }, previousRootFont);
-      await page.evaluate(
-        () =>
-          new Promise((r) => {
-            requestAnimationFrame(() => requestAnimationFrame(r));
-          }),
-      );
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     }
-
     await openLook(page, element);
     await element.locator('[data-testid="art-off"]').click();
     await element.locator('[data-testid="drawer-close"]').click();
@@ -2227,7 +2126,6 @@ export async function runCp7ArtProof(ctx) {
       5_000,
       "Art turned back on phone after Art Off check",
     );
-
     // Phone Art On: Here & Now portrait, figure lightbox and focus restore, presence chip portrait.
     await openHereDrawer(page, element, lineBTurnId);
     const phoneNerissa = element
@@ -2245,7 +2143,6 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(await phoneNerissa.locator("button.figure-open").getAttribute("tabindex"), "0");
     assert.equal(await phoneNerissa.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-phone-art-on-here-now-390x700.png");
-
     await phoneNerissa.locator("button.figure-open").click();
     await lightbox.waitFor({ state: "visible", timeout: 10_000 });
     await waitModalSettled(element, "art-lightbox");
@@ -2274,7 +2171,6 @@ export async function runCp7ArtProof(ctx) {
       "phone figure lightbox Escape restores focus to portrait trigger",
     );
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
-
     await element
       .locator(".presence-chip")
       .filter({ hasText: nerissa.name })
@@ -2300,7 +2196,6 @@ export async function runCp7ArtProof(ctx) {
     await capture("cp7-phone-art-on-presence-390x700.png");
     const phoneArtOnOverflow = await browserProof.measureTavolaOverflow(page);
     assert.equal(phoneArtOnOverflow.ok, true, "phone Art On presence view has no horizontal overflow");
-
     // Turn speaker labels Off again and prove unlabelled prose DOM is byte-for-byte the baseline.
     await page.setViewportSize({ width: 1440, height: 900 });
     await browserProof.waitForViewportSettled(page, 1440, 900);
@@ -2314,7 +2209,6 @@ export async function runCp7ArtProof(ctx) {
     });
     assert.equal(speakerOffPatch.status, 200, `disable speaker labels HTTP ${speakerOffPatch.status}`);
     provider.clearSpeakerReply();
-
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
     await waitForCondition(
@@ -2340,14 +2234,11 @@ export async function runCp7ArtProof(ctx) {
       plainBaseline.html,
       "unlabelled prose DOM byte-for-byte unchanged",
     );
-
     ctx.assertions?.record("cp7_art.cross_line", "pass");
-
     // Correction-head art: base display Turn ID aliases to correction head art source (explicit assignment + linked art).
     // Base-Turn non-leak is pinned by tests/art-host.test.mjs ("correction head ...
     // never leaks at base Turn").
     watchConsole = true;
-
     const detailBeforeCorrIntro = await readCampaignDetail(ctx, campaignId);
     const callsBeforeCorrIntro = provider.totalCalls();
     const corrIntro = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
@@ -2367,14 +2258,12 @@ export async function runCp7ArtProof(ctx) {
     const correctionIntroTurnId = corrIntro.json.turnId;
     assert.ok(typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== lineBTurnId);
     assert.equal(provider.totalCalls(), callsBeforeCorrIntro, "correction commits with zero model calls");
-
     // Minimum /art read: the correction-head portrait URL is the expected value
     // for the real Person drawer <img> src comparison below. Correction-head
     // source semantics are pinned by tests/art-host.test.mjs.
     const artAtCorrHead = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(correctionIntroTurnId)}`,
     );
-
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
     await waitForCondition(
@@ -2383,7 +2272,6 @@ export async function runCp7ArtProof(ctx) {
       20_000,
       "Play reader ready after correction introducing hidden NPC",
     );
-
     // Find hidden NPC index in base story Turn's own hereNow list, then open Person drawer from base stream margin
     // (Person drawer projects correction hereNow onto base display Turn id -> must fetch art under correction head id).
     const readerPage = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
@@ -2392,7 +2280,6 @@ export async function runCp7ArtProof(ctx) {
     assert.ok(baseTurnInReader, "base story Turn still present in reader page turns");
     const personIndex = baseTurnInReader.hereNow.people.findIndex((entry) => entry.id === hiddenNpcId);
     assert.ok(personIndex >= 0, "hidden NPC index found in base story Turn hereNow");
-
     const clickedMarginRow = await element.evaluate(
       (host, args) => {
         const art = host.shadowRoot?.querySelector(`article[data-turn-id="${args.turnId}"]`);
@@ -2409,7 +2296,6 @@ export async function runCp7ArtProof(ctx) {
       true,
       "margin row for base Turn clicked to open Person drawer by base display id",
     );
-
     const personDrawer = element.locator('[data-testid="person-drawer-panel"]');
     await personDrawer.waitFor({ state: "visible", timeout: 10_000 });
     await waitForCondition(
@@ -2437,7 +2323,6 @@ export async function runCp7ArtProof(ctx) {
     await waitModalSettled(element, "play-drawer");
     await capture("cp7-correction-head-art-person-drawer-1440.png");
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
-
     ctx.assertions?.record("cp7_art.correction_head", "pass");
 
     // Part 6: Admin-secret-only device proof. Restart Engine with ADMIN_SECRET and loopback admin requirement.
@@ -2449,7 +2334,6 @@ export async function runCp7ArtProof(ctx) {
       MARINARA_REQUIRE_ADMIN_SECRET_ON_LOOPBACK: "true",
     });
     engineInAdminMode = true;
-
     adminContext = await ctx.browser.newContext({
       viewport: { width: 1440, height: 900 },
       serviceWorkers: "block",
@@ -2462,14 +2346,10 @@ export async function runCp7ArtProof(ctx) {
       const res = await fetch("/api/access/admin-browser", {
         method: "PUT",
         credentials: "same-origin",
-        headers: {
-          "x-admin-secret": secret,
-          "x-marinara-csrf": "1",
-        },
+        headers: { "x-admin-secret": secret, "x-marinara-csrf": "1" },
       });
       if (res.status !== 204) throw new Error(`Admin browser grant failed: HTTP ${res.status}`);
     }, adminSecret);
-
     const baseArt = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}`;
     const artJsonUrl = `${baseArt}/art?turnId=${encodeURIComponent(lineBTurnId)}`;
     const mediaUrl = `${baseArt}/art/${encodeURIComponent(placeAssetId)}`;
@@ -2504,13 +2384,7 @@ export async function runCp7ArtProof(ctx) {
           nonMediaImg,
         };
       },
-      {
-        baseArt,
-        artJsonUrl,
-        mediaUrl,
-        avatarPath: charA.avatarPath,
-        spriteUrl: linkedSpriteUrl,
-      },
+      { baseArt, artJsonUrl, mediaUrl, avatarPath: charA.avatarPath, spriteUrl: linkedSpriteUrl },
     );
     assert.equal(adminRouteChecks.jsonWithGrantStatus, 200, "JSON API works with saved admin browser grant");
     assert.equal(
@@ -2531,15 +2405,13 @@ export async function runCp7ArtProof(ctx) {
       false,
       "real <img> to non-media art JSON route fails to load on admin-secret-only device",
     );
-
     // Real Tavola UI inside admin-secret-only browser context: linked and place images render.
     await openFreshEngineTavola(adminPage, ctx.engineBase);
     await openActiveCampaign(adminPage, campaignId);
     const adminElement = adminPage.locator("marinara-capability-tavola").first();
-    await adminElement.locator('[data-testid="scene-art-feature"] img').waitFor({
-      state: "attached",
-      timeout: 25_000,
-    });
+    await adminElement
+      .locator('[data-testid="scene-art-feature"] img')
+      .waitFor({ state: "attached", timeout: 25_000 });
     await waitForCondition(
       async () =>
         adminElement
@@ -2563,43 +2435,50 @@ export async function runCp7ArtProof(ctx) {
       "all Tavola <img> images load on admin-secret-only device (media route and Engine media URLs)",
     );
     await waitModalSettled(adminElement, "play-drawer");
-    await page.evaluate(
-      () =>
-        new Promise((r) => {
-          requestAnimationFrame(() => requestAnimationFrame(r));
-        }),
-    );
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await adminPage.screenshot({
       path: path.join(ctx.evidenceDir, "cp7-admin-secret-img-loads-1440.png"),
       fullPage: false,
     });
     screenshots.push("cp7-admin-secret-img-loads-1440.png");
-
     await adminContext.close();
     adminContext = null;
     adminPage = null;
-
     // Restore normal isolated Engine env (no admin secret override) for runner cleanup.
     await respawnEngine(ctx);
     engineInAdminMode = false;
     const normalCheck = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`);
     assert.equal(normalCheck.status, 200, "normal loopback access restored after admin-secret phase");
-
     ctx.assertions?.record("cp7_art.admin_media", "pass");
-
     provider.clearReplyOverride();
     assert.deepEqual(pageErrors, [], "zero page errors across CP7 proof");
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
-
     results.summary =
-      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; the correction-head Person drawer shows the explicit assignment portrait ahead of the linked avatar; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready name lines for known people only (unknown and hidden have none and leak no name/ID), are real figure-open buttons with portrait aria-labels that open the figure-mode lightbox on the current candidate with Escape focus restore and no open badge, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
+      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; the correction-head Person drawer shows the explicit assignment portrait ahead of the linked avatar; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready name lines for known people only (unknown and hidden have none and leak no name/ID), are real figure-open buttons with portrait aria-labels that open the figure-mode lightbox on the current candidate with Escape focus restore and no open badge, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF; item 9: a seeded 120x200 three-quarter figure is the real face on the opening and line B chains, its loaded <img> inline geometry equals the pure top-38% faceCrop for the real natural size inside the real face box on desktop and 390px phone (centred, top-aligned, scaled past the box), and the speaker-face lightbox leads with that figure, then the linked owner's full-body sprite, then walks failure to the face sources with object-fit contain, Escape focus restore and no prose open badge.";
     results.campaignId = campaignId;
     results.lineATurnId = lineATurnId;
     results.lineBTurnId = lineBTurnId;
-    results.imageConnectionClearedForLinkedArt = true;
-    results.imageErrorFallbackToAvatar = true;
-    results.imageErrorFallbackToNoneUnmountedTrigger = true;
-    results.originalNpcNoImage = true;
+    results.linkedPersonId = nerissaId;
+    results.correctionPersonId = hiddenNpcId;
+    results.correctionPersonName = hiddenNpc.name;
+    Object.assign(results, {
+      imageConnectionClearedForLinkedArt: true,
+      imageErrorFallbackToAvatar: true,
+      imageErrorFallbackToNoneUnmountedTrigger: true,
+      originalNpcNoImage: true,
+      speakerFacesProseAndCorrectionVerified: true,
+      unlabelledDomUnchangedAfterSpeakerOff: true,
+      lightboxStartsOnTriggerActiveUrl: true,
+      lightboxHonestMissingFallback: true,
+      focusedTriggerUnmountRestoresHeadingFocus: true,
+      sceneLightboxEscapeRestoresBannerFocus: true,
+      phoneArtOnHereNowPresenceLightboxVerified: true,
+      dirtyNpcUnlinkSurvivedFilteredHeadChange: true,
+      artOffDesktopAndPhoneNoImages: true,
+      crossLinePlaceReuse: true,
+      settingsStatesVerified: ["links", "no-introduced-people", "deleted-owner-all-pages", "over-limit"],
+      setupStatesVerified: ["player-link-and-no-npc-links", "over-limit"],
+    });
     results.marginBaseline = marginBaseline;
     results.allFailStreamSnapshot = allFailStreamSnapshot;
     results.speakerFaceUrlsObserved = {
@@ -2607,35 +2486,18 @@ export async function runCp7ArtProof(ctx) {
       q2FaceCount: faceChecks.q2.faceCount,
       q3FaceCount: faceChecks.q3.faceCount,
     };
-    results.speakerFacesProseAndCorrectionVerified = true;
     results.speakerFaceLargeFloatVerified = {
       desktop: { width: faceChecks.q1.width, height: faceChecks.q1.height, float: faceChecks.q1.float },
       zoom200: speakerFaceZoom200,
     };
-    results.linkedPersonId = nerissaId;
-    results.correctionPersonId = hiddenNpcId;
-    results.correctionPersonName = hiddenNpc.name;
-    results.unlabelledDomUnchangedAfterSpeakerOff = true;
-    results.lightboxStartsOnTriggerActiveUrl = true;
-    results.lightboxHonestMissingFallback = true;
-    results.focusedTriggerUnmountRestoresHeadingFocus = true;
-    results.sceneLightboxEscapeRestoresBannerFocus = true;
-    results.settingsStatesVerified = [
-      "links",
-      "no-introduced-people",
-      "deleted-owner-all-pages",
-      "over-limit",
-    ];
-    results.setupStatesVerified = ["player-link-and-no-npc-links", "over-limit"];
-    results.phoneArtOnHereNowPresenceLightboxVerified = true;
-    results.dirtyNpcUnlinkSurvivedFilteredHeadChange = true;
     results.correctionHeadArtSourceVerified = {
       baseDisplayTurnId: lineBTurnId,
       artSourceTurnId: correctionIntroTurnId,
       assignmentUrl: artAtCorrHead.json.portraits[hiddenNpcId].urls[0],
     };
-    results.artOffDesktopAndPhoneNoImages = true;
-    results.crossLinePlaceReuse = true;
+    const cropNatural = [FIGURE_NATURAL.width, FIGURE_NATURAL.height];
+    results.figureFaceCrop = { natural: cropNatural, desktop: desktopCrop, phone: phoneCrop };
+    results.figureFirstLightbox = { urls: nerissaArt.figureUrls, showedFigure: true, walkedToFaces: true };
     results.adminSecretOnlyImgProof = adminRouteChecks;
     results.pageErrors = pageErrors.length;
     results.consoleErrors = consoleErrors.length;
@@ -2643,8 +2505,7 @@ export async function runCp7ArtProof(ctx) {
   } catch (error) {
     // Capture failure evidence while the CP7 contexts are still open; the
     // finally below closes them before the runner's step-level capture, which
-    // would otherwise see only closed pages. The runner reuses this evidence
-    // instead of capturing again.
+    // would otherwise see only closed pages. The runner reuses this evidence instead of capturing again.
     await captureFlowFailure(ctx, "cp7-art proof", error);
     throw error;
   } finally {
@@ -2670,19 +2531,13 @@ export async function runCp7ArtProof(ctx) {
     }
   }
 }
-
 // Selectable step entry for the CP7 art proof. The proof creates its own
 // campaign through the real Setup UI and its own registered contexts, so the
 // step needs no fixture import and shares no state with other steps.
 export async function runCp7Step(ctx) {
   const proof = await runCp7ArtProof(ctx);
-  return {
-    summary: proof.summary,
-    cp7: proof,
-    screenshots: proof.screenshots ?? [],
-  };
+  return { summary: proof.summary, cp7: proof, screenshots: proof.screenshots ?? [] };
 }
-
 // Builds the art foundation state the CP8 generation proof needs as input,
 // without running CP7's assertions: a local image model row CP8 selects
 // through the real Settings picker, one character card with an avatar plus one
@@ -2697,11 +2552,9 @@ export async function setupCp8ArtFoundation(ctx) {
   await ensureScriptedProviderAndConnection(ctx);
   const provider = ctx.scriptedProvider;
   assert.ok(provider, "scripted provider available for the CP8 foundation");
-
   // Local-only image connection row on a loopback base URL. CP8 selects it
   // through the real shared picker; the foundation never calls it. The name
-  // is CP8-specific so it never collides with the CP7 proof's own image row
-  // when both run on one Engine.
+  // is CP8-specific so it never collides with the CP7 proof's own image row when both run on one Engine.
   const imageRowName = "CP8 Foundation Image Model";
   const accountRes = await ctx.api("/api/connection-accounts", {
     method: "POST",
@@ -2740,14 +2593,9 @@ export async function setupCp8ArtFoundation(ctx) {
   );
   const imageRowId = imageRowRes.json?.id;
   assert.ok(typeof imageRowId === "string" && imageRowId.length > 0, "foundation image model row id");
-
   // One character card with an uploaded avatar plus one saved sprite file.
-  const card = await createCardWithAvatar(ctx, {
-    name: "CP8 Foundation Warden Card",
-    rgb: [44, 96, 178],
-  });
+  const card = await createCardWithAvatar(ctx, { name: "CP8 Foundation Warden Card", rgb: [44, 96, 178] });
   await writeCharacterSprite(ctx, card.id);
-
   // Create the campaign through the real Setup UI with the scripted provider,
   // mirroring CP7's creation path without CP7's creation-screen assertions.
   const context = await ctx.browser.newContext({
@@ -2783,15 +2631,12 @@ export async function setupCp8ArtFoundation(ctx) {
       "CP8 foundation opening committed",
       40_000,
     );
-
-    // The scripted opening carries known NPCs and one hidden NPC, all present
-    // in the opening scene.
+    // The scripted opening carries known NPCs and one hidden NPC, all present in the opening scene.
     const detail = await readCampaignDetail(ctx, campaignId);
     const openingNpcs = detail.headTurn?.stateAfter?.npcs ?? [];
     const linked = openingNpcs.find((npc) => npc.name === "Nerissa Vale" && npc.knownToPlayer === true);
     const hidden = openingNpcs.find((npc) => npc.knownToPlayer === false);
     assert.ok(linked && hidden, "foundation opening has a known NPC and a hidden NPC");
-
     // Link the known NPC to the character card through the real API. Link
     // control behavior is CP7 scope; CP8 needs the linked state as input.
     const link = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}`, {
@@ -2802,7 +2647,6 @@ export async function setupCp8ArtFoundation(ctx) {
       },
     });
     assert.equal(link.status, 200, `foundation link HTTP ${link.status}: ${link.text.slice(0, 200)}`);
-
     // Introduce the hidden NPC with a no-model correction, creating a
     // correction head Turn whose hereNow the latest base Turn row projects.
     const beforeCorr = await readCampaignDetail(ctx, campaignId);
@@ -2825,7 +2669,6 @@ export async function setupCp8ArtFoundation(ctx) {
       typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== openingTurnId,
       "foundation correction created a new head Turn",
     );
-
     // The base display Turn is the latest non-correction Turn on the main
     // line; verify the introduced person is present in its own hereNow.
     const reader = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
@@ -2836,7 +2679,6 @@ export async function setupCp8ArtFoundation(ctx) {
       (baseRow.hereNow?.people ?? []).some((person) => person.id === hidden.id),
       "introduced person present in the base Turn hereNow",
     );
-
     return {
       campaignId,
       linkedPersonId: linked.id,
