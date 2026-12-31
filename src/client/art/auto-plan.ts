@@ -14,22 +14,26 @@ import { HEAD_SAVED_FULL_BODY_FAILED_COPY } from "./person-paint-run.ts";
 
 // --- Target planner --------------------------------------------------------
 // Plans the ordered automatic-painting targets from the LIVE head Turn only.
-// The caller passes null for headTurn or artView when the head is an earlier
-// page, unread, or a concealed staged-instant Turn; the planner then returns
-// no targets, so those Turns are never selected structurally.
+// Paid-safety: an unavailable art read (artView null) or a stale art read
+// (artView.turnId not matching headTurn.id) produces ZERO targets. Guessing
+// "no art" from missing data would spend paid calls on targets that may
+// already have paintings. The caller passes headTurn null for earlier-page,
+// unread, or concealed staged-instant Turns; the planner then returns no
+// targets, so those Turns are never selected structurally.
 
 export interface AutoPlanInput {
   /** The live head Turn, or null when planning must not run (earlier page,
    *  unread, concealed staged instant, no head). */
   headTurn: TurnView | null;
-  /** The resolved art view for the head Turn, or null when unavailable. */
+  /** The resolved art view for the head Turn. Null when the art read failed
+   *  or is unavailable: the planner returns zero targets (paid-safety). */
   artView: CampaignArtView | null;
   /** The public campaign detail (only introduced npcLinks are exposed). */
   campaign: Pick<Campaign, "playerOwner" | "npcLinks">;
 }
 
-function personHasAnyArt(artView: CampaignArtView | null, personId: string): boolean {
-  const portrait = artView?.portraits[personId];
+function personHasAnyArt(artView: CampaignArtView, personId: string): boolean {
+  const portrait = artView.portraits[personId];
   if (!portrait) return false;
   // Any source suppresses: explicit assignment, sprite, or avatar in urls,
   // or any figure (including full-body-only art) in figureUrls.
@@ -49,6 +53,8 @@ function isLinkedOwner(ref: OwnerRef | null | undefined): boolean {
 export function planAutomaticArtTargets(input: AutoPlanInput): ArtAssignmentTarget[] {
   const { headTurn, artView, campaign } = input;
   if (headTurn === null) return [];
+  // Paid-safety: without a current art read for THIS Turn, plan nothing.
+  if (artView === null || artView.turnId !== headTurn.id) return [];
   const targets: ArtAssignmentTarget[] = [];
   const scene = headTurn.stateAfter.scene;
   const npcs = headTurn.stateAfter.npcs;
@@ -56,7 +62,7 @@ export function planAutomaticArtTargets(input: AutoPlanInput): ArtAssignmentTarg
 
   // 1. The exact place, when it has no current eligible painting.
   const placeKey = placeKeyForLocation(scene.location);
-  if (placeKey.length > 0 && (artView === null || artView.place === null)) {
+  if (placeKey.length > 0 && artView.place === null) {
     targets.push({ kind: "place", placeKey });
   }
 
@@ -170,6 +176,8 @@ export function automaticRunningCopy(input: {
 
 // The status model for the later view. Each state maps to exact copy and an
 // optional action label; the controller derives the state from runner events.
+// The input is a discriminated union: "running" requires the real target,
+// person name, and elapsed time; every other kind needs no input.
 export type AutoStatusKind =
   | "running"
   | "ready_review"
@@ -180,48 +188,58 @@ export type AutoStatusKind =
   | "connection_gone"
   | "capacity_stopped";
 
+export type AutoStatusInput =
+  | {
+      kind: "running";
+      target: ArtAssignmentTarget;
+      personName: string | null;
+      elapsedMs: number;
+    }
+  | { kind: Exclude<AutoStatusKind, "running"> };
+
 export interface AutoStatusView {
   kind: AutoStatusKind;
   message: string;
   actionLabel: string | null;
 }
 
-export function autoStatusView(
-  kind: AutoStatusKind,
-  input: { target?: ArtAssignmentTarget; personName?: string | null; elapsedMs?: number } = {},
-): AutoStatusView {
-  switch (kind) {
+export function autoStatusView(input: AutoStatusInput): AutoStatusView {
+  switch (input.kind) {
     case "running":
       return {
-        kind,
+        kind: input.kind,
         message: automaticRunningCopy({
-          target: input.target ?? { kind: "place", placeKey: "" },
-          personName: input.personName ?? null,
-          elapsedMs: input.elapsedMs ?? 0,
+          target: input.target,
+          personName: input.personName,
+          elapsedMs: input.elapsedMs,
         }),
         actionLabel: null,
       };
     case "ready_review":
-      return { kind, message: AUTO_COPY.readyToReview, actionLabel: null };
+      return { kind: input.kind, message: AUTO_COPY.readyToReview, actionLabel: null };
     case "done":
-      return { kind, message: AUTO_COPY.doneAnnouncement, actionLabel: null };
+      return { kind: input.kind, message: AUTO_COPY.doneAnnouncement, actionLabel: null };
     case "generation_failed":
       return {
-        kind,
+        kind: input.kind,
         message: AUTO_COPY.generationFailed,
         actionLabel: AUTO_COPY.generationFailedAction,
       };
     case "commit_failed":
-      return { kind, message: AUTO_COPY.commitFailed, actionLabel: AUTO_COPY.commitFailedAction };
+      return {
+        kind: input.kind,
+        message: AUTO_COPY.commitFailed,
+        actionLabel: AUTO_COPY.commitFailedAction,
+      };
     case "two_image_partial":
       return {
-        kind,
+        kind: input.kind,
         message: AUTO_COPY.twoImagePartial,
         actionLabel: AUTO_COPY.twoImagePartialAction,
       };
     case "connection_gone":
-      return { kind, message: AUTO_COPY.connectionGone, actionLabel: null };
+      return { kind: input.kind, message: AUTO_COPY.connectionGone, actionLabel: null };
     case "capacity_stopped":
-      return { kind, message: AUTO_COPY.capacityStopped, actionLabel: null };
+      return { kind: input.kind, message: AUTO_COPY.capacityStopped, actionLabel: null };
   }
 }

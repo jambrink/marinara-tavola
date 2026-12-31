@@ -13,6 +13,7 @@ import type {
 } from "../core/art.ts";
 import type { TavolaImageRequest } from "../core/art-generation.ts";
 import type { ArtAutoClaim, ArtAutoStopped, TavolaArtAuto } from "../core/art-auto.ts";
+import { validateArtAutoDocument } from "../core/art-auto.ts";
 import type { CorrectionEdit } from "../core/correction.ts";
 import type { GuidedCharacter, GuidedProposal, GuidedSelection, PitchParts } from "../core/setup.ts";
 import type { TavolaSettings } from "../core/settings.ts";
@@ -1215,6 +1216,10 @@ export async function getCampaignArtPool(
 // The per-campaign art-auto document, read and written through dedicated
 // routes so painting state never touches the Campaign revision. Claims are
 // server-owned: the client never sends them and the PUT preserves them.
+// Parsing reuses the core validateArtAutoDocument so the client enforces
+// exactly the same bounded schema as the server: unknown keys, claim count
+// and size bounds, Turn/NPC id patterns, canonical place keys, known stop
+// reasons, and valid timestamps all fail closed. Nothing is defaulted.
 
 export interface ArtAutoView {
   artAuto: TavolaArtAuto;
@@ -1227,49 +1232,29 @@ export interface ArtAutoPutInput {
   stopped: ArtAutoStopped | null;
 }
 
-function parseArtAutoClaim(raw: unknown): ArtAutoClaim | null {
-  if (!isArtRecord(raw) || !isArtRecord(raw.target) || typeof raw.atTurnId !== "string") return null;
-  const target = raw.target;
-  if (target.kind === "person" && typeof target.id === "string") {
-    return { target: { kind: "person", id: target.id }, atTurnId: raw.atTurnId };
-  }
-  if (target.kind === "place" && typeof target.placeKey === "string") {
-    return { target: { kind: "place", placeKey: target.placeKey }, atTurnId: raw.atTurnId };
-  }
-  return null;
-}
-
-function parseArtAutoStopped(raw: unknown): ArtAutoStopped | null | undefined {
-  if (raw === null) return null;
-  if (!isArtRecord(raw)) return undefined;
-  if (
-    (raw.reason !== "generation_failed" &&
-      raw.reason !== "connection_lost" &&
-      raw.reason !== "capacity_reached") ||
-    typeof raw.at !== "string"
-  ) {
-    return undefined;
-  }
-  return { reason: raw.reason, at: raw.at };
+// Validates one claim with the same core rules the document validator
+// applies, by wrapping it in a minimal synthetic document. Returns the
+// canonicalized claim on success, null on any validation failure.
+function parseArtAutoClaimStrict(raw: unknown): ArtAutoClaim | null {
+  const wrapped = validateArtAutoDocument({
+    paintAutomatically: true,
+    claims: [raw],
+    stopped: null,
+  });
+  if (!wrapped.ok || wrapped.value.claims.length !== 1) return null;
+  return wrapped.value.claims[0] ?? null;
 }
 
 export function parseArtAutoView(payload: unknown): ArtAutoView | null {
-  if (!isArtRecord(payload) || !isArtRecord(payload.artAuto)) return null;
-  if (typeof payload.revision !== "number" || !Number.isInteger(payload.revision)) return null;
-  const doc = payload.artAuto;
-  if (typeof doc.paintAutomatically !== "boolean" || !Array.isArray(doc.claims)) return null;
-  const claims: ArtAutoClaim[] = [];
-  for (const raw of doc.claims) {
-    const claim = parseArtAutoClaim(raw);
-    if (claim === null) return null;
-    claims.push(claim);
+  if (!isArtRecord(payload)) return null;
+  // Revision must be a positive integer; the document validator does not
+  // cover it because it lives outside the art-auto document itself.
+  if (typeof payload.revision !== "number" || !Number.isInteger(payload.revision) || payload.revision < 1) {
+    return null;
   }
-  const stopped = parseArtAutoStopped(doc.stopped);
-  if (stopped === undefined) return null;
-  return {
-    artAuto: { paintAutomatically: doc.paintAutomatically, claims, stopped },
-    revision: payload.revision,
-  };
+  const validated = validateArtAutoDocument(payload.artAuto);
+  if (!validated.ok) return null;
+  return { artAuto: validated.value, revision: payload.revision };
 }
 
 // GET /campaigns/:id/art-auto. Reads the per-campaign automatic-painting
@@ -1312,7 +1297,7 @@ export type AutomaticArtReserveResult =
   | { outcome: "already_claimed"; claim: ArtAutoClaim };
 
 function parseAutomaticClaimField(raw: unknown): ArtAutoClaim | null {
-  return parseArtAutoClaim(raw);
+  return parseArtAutoClaimStrict(raw);
 }
 
 // POST /campaigns/:id/art/jobs with mode:"automatic". The automatic reserve

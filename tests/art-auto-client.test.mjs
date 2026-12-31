@@ -8,10 +8,11 @@ import {
   autoStatusView,
   planAutomaticArtTargets,
 } from "../src/client/art/auto-plan.ts";
-import { ART_AUTO_CAPACITY_STOPPED_COPY } from "../src/core/art-auto.ts";
+import { ART_AUTO_CAPACITY_STOPPED_COPY, ART_AUTO_LIMITS } from "../src/core/art-auto.ts";
 import { HEAD_SAVED_FULL_BODY_FAILED_COPY } from "../src/client/art/person-paint-run.ts";
 
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000002";
+const OTHER_TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000099";
 const AT = "2026-12-31T00:00:00.000Z";
 
 // --- Fixtures --------------------------------------------------------------
@@ -36,7 +37,7 @@ const artView = (over = {}) => ({
 const campaign = (over = {}) => ({ playerOwner: null, npcLinks: {}, ...over });
 const portrait = (urls, figureUrls = []) => ({ urls, source: "assignment", faceFraming: null, figureUrls });
 
-// --- API parsing -----------------------------------------------------------
+// --- API parsing (strict: reuses core validateArtAutoDocument) --------------
 
 test("parseArtAutoView accepts valid documents including every stop reason", () => {
   const base = { paintAutomatically: true, claims: [], stopped: null };
@@ -65,7 +66,7 @@ test("parseArtAutoView accepts valid documents including every stop reason", () 
   assert.equal(withClaims.artAuto.claims.length, 2);
 });
 
-test("parseArtAutoView rejects malformed shapes", () => {
+test("parseArtAutoView rejects malformed wrappers and revisions", () => {
   const valid = { artAuto: { paintAutomatically: true, claims: [], stopped: null }, revision: 1 };
   const bad = [
     null,
@@ -77,31 +78,111 @@ test("parseArtAutoView rejects malformed shapes", () => {
     { artAuto: valid.artAuto },
     { artAuto: valid.artAuto, revision: "1" },
     { artAuto: valid.artAuto, revision: 1.5 },
-    { artAuto: { ...valid.artAuto, paintAutomatically: "yes" }, revision: 1 },
-    { artAuto: { ...valid.artAuto, claims: null }, revision: 1 },
-    { artAuto: { ...valid.artAuto, claims: [{ target: null, atTurnId: TURN_ID }] }, revision: 1 },
-    {
-      artAuto: { ...valid.artAuto, claims: [{ target: { kind: "person" }, atTurnId: TURN_ID }] },
-      revision: 1,
-    },
-    {
-      artAuto: { ...valid.artAuto, claims: [{ target: { kind: "bad", id: "x" }, atTurnId: TURN_ID }] },
-      revision: 1,
-    },
-    { artAuto: { ...valid.artAuto, claims: [{ target: { kind: "person", id: "player" } }] }, revision: 1 },
-    { artAuto: { ...valid.artAuto, stopped: { reason: "unknown", at: AT } }, revision: 1 },
-    { artAuto: { ...valid.artAuto, stopped: { reason: "generation_failed" } }, revision: 1 },
-    { artAuto: { ...valid.artAuto, stopped: "stopped" }, revision: 1 },
+    { artAuto: valid.artAuto, revision: 0 },
+    { artAuto: valid.artAuto, revision: -1 },
   ];
   for (const input of bad) {
     assert.equal(parseArtAutoView(input), null, JSON.stringify(input).slice(0, 60));
   }
 });
 
+test("parseArtAutoView rejects unknown keys at every level (core allow-list)", () => {
+  const base = { paintAutomatically: true, claims: [], stopped: null };
+  const bad = [
+    { artAuto: { ...base, extra: true }, revision: 1 },
+    {
+      artAuto: {
+        ...base,
+        claims: [{ target: { kind: "person", id: "player" }, atTurnId: TURN_ID, extra: 1 }],
+      },
+      revision: 1,
+    },
+    {
+      artAuto: {
+        ...base,
+        claims: [{ target: { kind: "person", id: "player", extra: 1 }, atTurnId: TURN_ID }],
+      },
+      revision: 1,
+    },
+    { artAuto: { ...base, stopped: { reason: "generation_failed", at: AT, extra: 1 } }, revision: 1 },
+  ];
+  for (const input of bad) {
+    assert.equal(parseArtAutoView(input), null, JSON.stringify(input).slice(0, 80));
+  }
+});
+
+test("parseArtAutoView rejects invalid ids, noncanonical place keys, and bad timestamps", () => {
+  const base = { paintAutomatically: true, claims: [], stopped: null };
+  const claim = (target, atTurnId = TURN_ID) => ({
+    artAuto: { ...base, claims: [{ target, atTurnId }] },
+    revision: 1,
+  });
+  const bad = [
+    // Invalid Turn id on a claim.
+    claim({ kind: "person", id: "player" }, "not-a-turn"),
+    // Invalid NPC id patterns.
+    claim({ kind: "person", id: "npc:" }),
+    claim({ kind: "person", id: "npc:01" }),
+    claim({ kind: "person", id: "character:1" }),
+    claim({ kind: "person", id: "" }),
+    // Noncanonical place keys.
+    claim({ kind: "place", placeKey: "River Dock" }),
+    claim({ kind: "place", placeKey: "river  dock" }),
+    claim({ kind: "place", placeKey: "" }),
+    claim({ kind: "place", placeKey: "a".repeat(201) }),
+    // Unknown target kind.
+    claim({ kind: "monster", id: "x" }),
+    // Invalid stop timestamps.
+    { artAuto: { ...base, stopped: { reason: "generation_failed", at: "not-a-date" } }, revision: 1 },
+    { artAuto: { ...base, stopped: { reason: "unknown_reason", at: AT } }, revision: 1 },
+  ];
+  for (const input of bad) {
+    assert.equal(parseArtAutoView(input), null, JSON.stringify(input).slice(0, 80));
+  }
+});
+
+test("parseArtAutoView rejects claims over the 500 bound", () => {
+  const claims = Array.from({ length: ART_AUTO_LIMITS.claimsMax + 1 }, () => ({
+    target: { kind: "person", id: "player" },
+    atTurnId: TURN_ID,
+  }));
+  assert.equal(
+    parseArtAutoView({ artAuto: { paintAutomatically: true, claims, stopped: null }, revision: 1 }),
+    null,
+  );
+  // At the bound is accepted.
+  const atBound = claims.slice(0, ART_AUTO_LIMITS.claimsMax);
+  assert.ok(
+    parseArtAutoView({ artAuto: { paintAutomatically: true, claims: atBound, stopped: null }, revision: 1 }),
+  );
+});
+
 // --- Target planner --------------------------------------------------------
 
-test("planner returns no targets for a null head Turn (earlier page, unread, concealed)", () => {
+test("planner returns zero targets for a null head Turn (earlier page, unread, concealed)", () => {
   assert.deepEqual(planAutomaticArtTargets({ headTurn: null, artView: artView(), campaign: campaign() }), []);
+});
+
+test("planner returns zero targets when the art read is unavailable (paid-safety)", () => {
+  // An unavailable art read must NOT be treated as "no art": that would
+  // select targets for paid work on guesses. Zero targets, always.
+  assert.deepEqual(planAutomaticArtTargets({ headTurn: turn(), artView: null, campaign: campaign() }), []);
+});
+
+test("planner returns zero targets when artView.turnId does not match headTurn.id (stale art)", () => {
+  // Stale art from another Turn must neither select nor suppress targets.
+  const stale = artView({ turnId: OTHER_TURN_ID });
+  assert.deepEqual(planAutomaticArtTargets({ headTurn: turn(), artView: stale, campaign: campaign() }), []);
+  // Even stale art that shows paintings must not suppress: zero targets.
+  const staleWithArt = artView({
+    turnId: OTHER_TURN_ID,
+    place: { assetId: "a", url: "/x.png", width: 1, height: 1 },
+    portraits: { player: portrait(["/a.png"]) },
+  });
+  assert.deepEqual(
+    planAutomaticArtTargets({ headTurn: turn(), artView: staleWithArt, campaign: campaign() }),
+    [],
+  );
 });
 
 test("planner binds in order: place, player, then present known people in Turn order", () => {
@@ -115,13 +196,9 @@ test("planner binds in order: place, player, then present known people in Turn o
 
 test("planner suppresses targets that have art from any source, including full-body-only", () => {
   const cases = [
-    // Place with a current painting.
     [artView({ place: { assetId: "a", url: "/x.png", width: 1, height: 1 } }), "place", null],
-    // Player with face art.
     [artView({ portraits: { player: portrait(["/a.png"]) } }), "person", "player"],
-    // Player with figure-only (full-body) art.
     [artView({ portraits: { player: portrait([], ["/b.png"]) } }), "person", "player"],
-    // NPC with figure-only art.
     [artView({ portraits: { "npc:1": portrait([], ["/f.png"]) } }), "person", "npc:1"],
   ];
   for (const [view, kind, id] of cases) {
@@ -133,9 +210,7 @@ test("planner suppresses targets that have art from any source, including full-b
 test("planner excludes linked owners even when urls and figureUrls are empty", () => {
   const targets = planAutomaticArtTargets({
     headTurn: turn(),
-    artView: artView({
-      portraits: { player: portrait([]), "npc:1": portrait([]) },
-    }),
+    artView: artView({ portraits: { player: portrait([]), "npc:1": portrait([]) } }),
     campaign: campaign({
       playerOwner: { kind: "character", id: "char-1" },
       npcLinks: { "npc:1": { kind: "persona", id: "p-1" } },
@@ -150,10 +225,8 @@ test("planner excludes linked owners even when urls and figureUrls are empty", (
 });
 
 test("planner excludes unintroduced and not-present people", () => {
-  // npc:3 is knownToPlayer: false.
   const t1 = planAutomaticArtTargets({ headTurn: turn(), artView: artView(), campaign: campaign() });
   assert.ok(!t1.some((t) => t.id === "npc:3"));
-  // npc:2 is known but not in presentIds.
   const t2 = planAutomaticArtTargets({
     headTurn: turn({
       stateAfter: {
@@ -167,11 +240,8 @@ test("planner excludes unintroduced and not-present people", () => {
   assert.ok(!t2.some((t) => t.id === "npc:2"));
 });
 
-test("planner handles null artView and empty location", () => {
-  const t1 = planAutomaticArtTargets({ headTurn: turn(), artView: null, campaign: campaign() });
-  assert.ok(t1.some((t) => t.kind === "place"));
-  assert.ok(t1.some((t) => t.id === "player"));
-  const t2 = planAutomaticArtTargets({
+test("planner skips the place when the location is empty", () => {
+  const targets = planAutomaticArtTargets({
     headTurn: turn({
       stateAfter: {
         scene: { location: "", presentIds: [], time: { day: 1, part: "morning" } },
@@ -181,7 +251,7 @@ test("planner handles null artView and empty location", () => {
     artView: artView(),
     campaign: campaign(),
   });
-  assert.ok(!t2.some((t) => t.kind === "place"));
+  assert.ok(!targets.some((t) => t.kind === "place"));
 });
 
 // --- Run gate --------------------------------------------------------------
@@ -214,7 +284,6 @@ test("run gate returns each skip reason in binding order", () => {
   for (const [over, reason] of cases) {
     assert.deepEqual(automaticRunGate({ ...GATE, ...over }), { ok: false, reason }, reason);
   }
-  // First failing gate wins in design order.
   assert.deepEqual(automaticRunGate({ ...GATE, paintAutomatically: false, lookArtShown: false }), {
     ok: false,
     reason: "disabled",
@@ -265,21 +334,27 @@ test("running copy names the target and formats elapsed time", () => {
 
 test("autoStatusView maps every status kind to copy and action", () => {
   const cases = [
-    ["ready_review", AUTO_COPY.readyToReview, null],
-    ["done", AUTO_COPY.doneAnnouncement, null],
-    ["generation_failed", AUTO_COPY.generationFailed, "Paint again"],
-    ["commit_failed", AUTO_COPY.commitFailed, "Save painting"],
-    ["two_image_partial", AUTO_COPY.twoImagePartial, "Paint the full body"],
-    ["connection_gone", AUTO_COPY.connectionGone, null],
-    ["capacity_stopped", AUTO_COPY.capacityStopped, null],
+    [{ kind: "ready_review" }, AUTO_COPY.readyToReview, null],
+    [{ kind: "done" }, AUTO_COPY.doneAnnouncement, null],
+    [{ kind: "generation_failed" }, AUTO_COPY.generationFailed, "Paint again"],
+    [{ kind: "commit_failed" }, AUTO_COPY.commitFailed, "Save painting"],
+    [{ kind: "two_image_partial" }, AUTO_COPY.twoImagePartial, "Paint the full body"],
+    [{ kind: "connection_gone" }, AUTO_COPY.connectionGone, null],
+    [{ kind: "capacity_stopped" }, AUTO_COPY.capacityStopped, null],
   ];
-  for (const [kind, message, actionLabel] of cases) {
-    const view = autoStatusView(kind);
-    assert.equal(view.kind, kind);
-    assert.equal(view.message, message, kind);
-    assert.equal(view.actionLabel, actionLabel, kind);
+  for (const [input, message, actionLabel] of cases) {
+    const view = autoStatusView(input);
+    assert.equal(view.kind, input.kind);
+    assert.equal(view.message, message, input.kind);
+    assert.equal(view.actionLabel, actionLabel, input.kind);
   }
-  const running = autoStatusView("running", { target: { kind: "person", id: "player" }, elapsedMs: 2000 });
+  // Running requires the real target, name, and elapsed time (no fallback).
+  const running = autoStatusView({
+    kind: "running",
+    target: { kind: "person", id: "player" },
+    personName: null,
+    elapsedMs: 2000,
+  });
   assert.equal(running.message, "Painting you · 0:02");
   assert.equal(running.actionLabel, null);
 });
