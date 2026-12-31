@@ -1,4 +1,6 @@
 import { truncateCodePoints } from "./canonical.ts";
+import type { ArtFraming } from "./art.ts";
+import type { TavolaPortraitMode } from "./settings.ts";
 
 // Tavola-owned image request and prompt construction. No Engine prompt text is
 // read or reused here. Public campaign setup and the viewed public Turn are the
@@ -8,6 +10,8 @@ export const TAVOLA_SCENE_NAME = "tavola-scene";
 export const TAVOLA_SCENE_OVERRIDE_ID = "background:tavola-scene";
 export const TAVOLA_PORTRAIT_NAME = "tavola-portrait";
 export const TAVOLA_PORTRAIT_OVERRIDE_ID = "avatar:tavola-portrait";
+export const TAVOLA_FIGURE_NAME = "tavola-figure";
+export const TAVOLA_FIGURE_OVERRIDE_ID = "avatar:tavola-figure";
 export const TAVOLA_SCENE_NEGATIVE_PROMPT =
   "people, figures, faces, portraits, characters, text, captions, letters, words, logos, signs, signage";
 export const COMPATIBLE_IMAGE_ENGINE_MESSAGE =
@@ -162,6 +166,102 @@ export function portraitEngineRequest(
     width: 768,
     height: 960,
   };
+}
+
+// Request dimensions per figure framing. The three-quarter frame keeps the head
+// near the top so the client face crop (computed from the image's real size)
+// finds it; the full-body frame carries the whole figure for the lightbox.
+export const FIGURE_REQUEST_DIMENSIONS: Readonly<Record<ArtFraming, { width: number; height: number }>> =
+  Object.freeze({
+    "three-quarter": { width: 768, height: 1152 },
+    "full-body": { width: 768, height: 1344 },
+  });
+
+export function buildTavolaFigurePrompt(input: PortraitPromptInput, framing: ArtFraming): string {
+  const name = promptText(input.personName, 120) || "the person";
+  const role = promptText(input.role, 180);
+  const appearance = promptText(input.appearance, 800);
+  const premise = promptText(input.premise, 350);
+  const tone = promptText(input.tone, 160);
+  const artDirection = promptText(input.artDirection, 600);
+  const composition =
+    framing === "three-quarter"
+      ? "Use a three-quarter composition that shows the person from the head to about the knees. " +
+        "Place the head near the top of the image, centred horizontally, with the face fully visible and unobscured. "
+      : "Use a full-body composition that shows the whole person from head to feet, with the face fully visible and unobscured. ";
+  const referenceLine =
+    framing === "full-body"
+      ? "A supplied reference image shows the same person's head; keep the face and hair consistent with it. "
+      : "Any supplied reference images are optional likeness aids only; the written appearance is complete without them and likeness is not guaranteed. ";
+  return (
+    `Paint one figure of ${name}.\n` +
+    optionalLine("Public role", role) +
+    optionalLine("Public appearance", appearance) +
+    optionalLine("Public setting", premise) +
+    optionalLine("Public tone", tone) +
+    optionalLine("Art direction", artDirection) +
+    composition +
+    referenceLine +
+    "Depict one person only, with no words, lettering, logos, captions, borders, or interface elements."
+  );
+}
+
+export function figureEngineRequest(
+  connectionId: string,
+  input: PortraitPromptInput,
+  framing: ArtFraming,
+  referenceImages: readonly string[] = [],
+): TavolaImageRequest {
+  const prompt = buildTavolaFigurePrompt(input, framing);
+  const dimensions = FIGURE_REQUEST_DIMENSIONS[framing];
+  return {
+    connectionId,
+    name: TAVOLA_FIGURE_NAME,
+    appearance: prompt,
+    purpose: "avatar",
+    ...(referenceImages.length > 0 ? { referenceImages: referenceImages.slice(0, 4) } : {}),
+    promptOverrides: [{ id: TAVOLA_FIGURE_OVERRIDE_ID, prompt }],
+    width: dimensions.width,
+    height: dimensions.height,
+  };
+}
+
+// One step of a person painting under the Tavola Portraits setting
+// (core/settings.ts). "one" paints a single three-quarter figure whose crop
+// serves as the face; "two" paints the legacy head portrait first, then a
+// full-body figure that references the committed head asset.
+export type PersonPaintStep =
+  | { kind: "portrait"; width: number; height: number; reference: "owner" }
+  | {
+      kind: "figure";
+      framing: ArtFraming;
+      width: number;
+      height: number;
+      reference: "owner" | "committed-head";
+    };
+
+export function personPaintPlan(mode: TavolaPortraitMode): PersonPaintStep[] {
+  if (mode === "two") {
+    return [
+      { kind: "portrait", width: 768, height: 960, reference: "owner" },
+      {
+        kind: "figure",
+        framing: "full-body",
+        width: FIGURE_REQUEST_DIMENSIONS["full-body"].width,
+        height: FIGURE_REQUEST_DIMENSIONS["full-body"].height,
+        reference: "committed-head",
+      },
+    ];
+  }
+  return [
+    {
+      kind: "figure",
+      framing: "three-quarter",
+      width: FIGURE_REQUEST_DIMENSIONS["three-quarter"].width,
+      height: FIGURE_REQUEST_DIMENSIONS["three-quarter"].height,
+      reference: "owner",
+    },
+  ];
 }
 
 export function expectedTavolaPrompt(request: TavolaImageRequest): string {

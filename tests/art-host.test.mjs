@@ -340,7 +340,10 @@ test("portrait source priority is assignment > sprite > avatar > none, needs no 
         return {
           source: "library",
           match: "default",
-          sprite: { url: `/api/sprites/${ownerId}/file/neutral.png`, mimeType: "image/png" },
+          sprite: {
+            url: `/api/sprites/${ownerId}/file/${req.kind === "full-body" ? "full.png" : "neutral.png"}`,
+            mimeType: "image/png",
+          },
         };
       }
       if (spriteMode === "reference") {
@@ -382,14 +385,30 @@ test("portrait source priority is assignment > sprite > avatar > none, needs no 
     "/api/sprites/persona-1/file/neutral.png",
     "/api/avatars/file/persona-1.png",
   ]);
-  assert.ok(spriteCalls.every((call) => call.req.kind === "expression"));
+  // Both the expression sprite (face) and the full-body sprite (lightbox
+  // candidate) are resolved for each linked owner.
+  assert.deepEqual([...new Set(spriteCalls.map((call) => call.req.kind))].sort(), [
+    "expression",
+    "full-body",
+  ]);
+  assert.deepEqual(art1.body.portraits["npc:1"].figureUrls, [
+    "/api/sprites/char-1/file/full.png",
+    "/api/sprites/char-1/file/neutral.png",
+    "/api/avatars/file/char-1.png",
+  ]);
+  assert.equal(art1.body.portraits["npc:1"].faceFraming, null);
 
   // Hidden NPC link is never used on GET /art: no npc:2 portrait entry, no hidden char URL leak.
   assert.equal("npc:2" in art1.body.portraits, false);
   assert.equal(JSON.stringify(art1.body).includes("char-hidden-unlinked-art"), false);
   assert.equal(JSON.stringify(art1.body).includes("HIDDEN_STRANGER_NAME"), false);
   assert.deepEqual(Object.keys(art1.body).sort(), ["place", "placeKey", "portraits", "turnId"]);
-  assert.deepEqual(Object.keys(art1.body.portraits["npc:1"]).sort(), ["source", "urls"]);
+  assert.deepEqual(Object.keys(art1.body.portraits["npc:1"]).sort(), [
+    "faceFraming",
+    "figureUrls",
+    "source",
+    "urls",
+  ]);
 
   // Reference-only sprite resolution is NOT a display sprite: falls to avatar.
   spriteMode = "reference";
@@ -399,6 +418,9 @@ test("portrait source priority is assignment > sprite > avatar > none, needs no 
   );
   assert.equal(artRef.body.portraits["npc:1"].source, "avatar");
   assert.deepEqual(artRef.body.portraits["npc:1"].urls, ["/api/avatars/file/char-1.png"]);
+  // Reference-only resolutions are display sprites for neither kind, so the
+  // lightbox candidates fall back to the face sources.
+  assert.deepEqual(artRef.body.portraits["npc:1"].figureUrls, ["/api/avatars/file/char-1.png"]);
 
   // Sprite error falls back to avatar without failing the reader.
   spriteMode = "throw";
@@ -408,6 +430,7 @@ test("portrait source priority is assignment > sprite > avatar > none, needs no 
   );
   assert.equal(artThrow.status, 200);
   assert.equal(artThrow.body.portraits["npc:1"].source, "avatar");
+  assert.deepEqual(artThrow.body.portraits["npc:1"].figureUrls, ["/api/avatars/file/char-1.png"]);
 
   // Explicit campaign assignment outranks sprite and avatar and returns ordered urls.
   spriteMode = "library";
@@ -439,6 +462,15 @@ test("portrait source priority is assignment > sprite > avatar > none, needs no 
   assert.ok(p1.urls[0].endsWith(`/art/${assetId}`));
   assert.equal(p1.urls[1], "/api/sprites/char-1/file/neutral.png");
   assert.equal(p1.urls[2], "/api/avatars/file/char-1.png");
+  assert.equal(p1.faceFraming, "portrait");
+  // No figure assignment: the lightbox starts at the linked full-body sprite,
+  // then walks the face sources.
+  assert.deepEqual(p1.figureUrls, [
+    "/api/sprites/char-1/file/full.png",
+    p1.urls[0],
+    "/api/sprites/char-1/file/neutral.png",
+    "/api/avatars/file/char-1.png",
+  ]);
 
   // Original NPC: clear assignment for npc:1 and unlink npc:1 -> no image at all, never initials.
   await updateStoredCampaign(host, campaignId, (draft) => ({
@@ -1489,4 +1521,168 @@ test("campaign B cannot serve campaign A's asset even with known asset ID, path,
 
   // A's PNG on disk is untouched and A still serves it afterwards.
   assert.equal(activation.files.store.has(pathA), true, "A's art file still present on disk");
+});
+
+test("figure assignments project faces, lightbox candidates, and full-body sprites with introduction and ancestry gating", async (t) => {
+  let fullBodyMode = "library";
+  const sprites = {
+    resolve: async (ownerId, req) => {
+      if (req.kind === "full-body") {
+        if (fullBodyMode === "library") {
+          return {
+            source: "library",
+            sprite: { url: `/api/sprites/${ownerId}/file/full.png`, mimeType: "image/png" },
+          };
+        }
+        if (fullBodyMode === "svg") {
+          return {
+            source: "selected",
+            sprite: { url: `/api/sprites/${ownerId}/file/full.svg`, mimeType: "image/svg+xml" },
+          };
+        }
+        if (fullBodyMode === "external") {
+          return {
+            source: "selected",
+            sprite: { url: "https://evil.example/full.png", mimeType: "image/png" },
+          };
+        }
+        if (fullBodyMode === "reference") {
+          return { source: "reference", references: [{ url: "/api/sprites/x/ref.png" }] };
+        }
+        return { source: "none" };
+      }
+      return {
+        source: "library",
+        sprite: { url: `/api/sprites/${ownerId}/file/neutral.png`, mimeType: "image/png" },
+      };
+    },
+  };
+  const resources = {
+    getCharacters: async (ids) =>
+      ids.map((id) => ({
+        id,
+        data: JSON.stringify({ name: "Linked" }),
+        avatarPath: `/api/avatars/file/${id}.png`,
+      })),
+  };
+  const { host, campaignId, openingTurnId, knownNpc, hiddenNpc } = await seedCampaignWithPeople(
+    t,
+    {},
+    { resources, sprites },
+  );
+  const linkedRev = (await host.invoke("GET", `/campaigns/${campaignId}`)).body.revision;
+  const linked = await host.invoke("PATCH", `/campaigns/${campaignId}`, {
+    expectedRevision: linkedRev,
+    npcLinks: { [knownNpc.id]: { kind: "character", id: "char-1" } },
+  });
+  assert.equal(linked.status, 200, JSON.stringify(linked.body));
+
+  const tqId = "aaaaaaaa-1111-4111-8111-111111111111";
+  const fbId = "bbbbbbbb-2222-4222-8222-222222222222";
+  const hiddenFigId = "cccccccc-3333-4333-8333-333333333333";
+  for (const [id, rgb] of [
+    [tqId, [1, 2, 3]],
+    [fbId, [4, 5, 6]],
+    [hiddenFigId, [7, 8, 9]],
+  ]) {
+    await host.files.write(campaignArtFilePath(campaignId, id, "image/png"), makeTestPng(12, 14, rgb));
+  }
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [
+        { ...makeArtAsset(campaignId, tqId, "figure", openingTurnId), framing: "three-quarter" },
+        { ...makeArtAsset(campaignId, fbId, "figure", openingTurnId), framing: "full-body" },
+        { ...makeArtAsset(campaignId, hiddenFigId, "figure", openingTurnId), framing: "three-quarter" },
+      ],
+      assignments: [
+        { assetId: tqId, target: { kind: "person", id: knownNpc.id }, atTurnId: openingTurnId },
+        { assetId: fbId, target: { kind: "person", id: knownNpc.id }, atTurnId: openingTurnId },
+        { assetId: hiddenFigId, target: { kind: "person", id: hiddenNpc.id }, atTurnId: openingTurnId },
+      ],
+    },
+  }));
+
+  const getArt = (turnId) =>
+    host.invoke("GET", `/campaigns/${campaignId}/art?turnId=${encodeURIComponent(turnId)}`);
+  const view = await getArt(openingTurnId);
+  assert.equal(view.status, 200, JSON.stringify(view.body));
+  const entry = view.body.portraits[knownNpc.id];
+  // Face: the three-quarter figure. The full-body figure assigned later is
+  // never a face, and the linked fallback keeps expression sprite then avatar.
+  assert.equal(entry.source, "assignment");
+  assert.equal(entry.faceFraming, "three-quarter");
+  assert.deepEqual(entry.urls, [
+    artAssetRouteUrl(campaignId, tqId),
+    "/api/sprites/char-1/file/neutral.png",
+    "/api/avatars/file/char-1.png",
+  ]);
+  // Lightbox: the newest eligible figure (the full-body), then the linked
+  // owner's full-body sprite, then the face sources, deduplicated.
+  assert.deepEqual(entry.figureUrls, [
+    artAssetRouteUrl(campaignId, fbId),
+    "/api/sprites/char-1/file/full.png",
+    artAssetRouteUrl(campaignId, tqId),
+    "/api/sprites/char-1/file/neutral.png",
+    "/api/avatars/file/char-1.png",
+  ]);
+  // Introduction gating: the hidden NPC's figure never appears and never leaks.
+  assert.equal(hiddenNpc.id in view.body.portraits, false);
+  assert.equal(JSON.stringify(view.body).includes(hiddenFigId), false);
+  assert.equal(JSON.stringify(view.body).includes("char-1"), true, "linked owner URLs only");
+
+  // The full-body sprite must be selected/library, Engine-URL-valid, and non-SVG.
+  for (const mode of ["svg", "external", "reference", "none"]) {
+    fullBodyMode = mode;
+    const refused = await getArt(openingTurnId);
+    assert.equal(refused.status, 200);
+    const refusedEntry = refused.body.portraits[knownNpc.id];
+    assert.equal(refusedEntry.figureUrls.includes("/api/sprites/char-1/file/full.png"), false, mode);
+    assert.equal(refusedEntry.figureUrls[0], artAssetRouteUrl(campaignId, fbId), mode);
+  }
+  fullBodyMode = "library";
+
+  // Ancestry: a figure assigned at a later correction Turn is not projected at
+  // the opening Turn, and leads the lightbox once viewed on its own chain.
+  const beforeCorrection = await host.invoke("GET", `/campaigns/${campaignId}`);
+  const correction = await commitCorrection(
+    host,
+    campaignId,
+    "req-fig-ancestry",
+    beforeCorrection.body.progress.headRequestId,
+    [{ kind: "scene", changes: { location: "Lantern Annex" } }],
+  );
+  assert.equal(correction.status, "committed", JSON.stringify(correction));
+  const laterTurnId = correction.turnId;
+  const lateFigId = "dddddddd-4444-4444-8444-444444444444";
+  await host.files.write(
+    campaignArtFilePath(campaignId, lateFigId, "image/png"),
+    makeTestPng(12, 14, [10, 11, 12]),
+  );
+  await updateStoredCampaign(host, campaignId, (draft) => ({
+    ...draft,
+    art: {
+      assets: [
+        ...draft.art.assets,
+        { ...makeArtAsset(campaignId, lateFigId, "figure", laterTurnId), framing: "full-body" },
+      ],
+      assignments: [
+        ...draft.art.assignments,
+        { assetId: lateFigId, target: { kind: "person", id: knownNpc.id }, atTurnId: laterTurnId },
+      ],
+    },
+  }));
+
+  const atOpening = await getArt(openingTurnId);
+  const openingEntry = atOpening.body.portraits[knownNpc.id];
+  assert.equal(JSON.stringify(openingEntry).includes(lateFigId), false, "off-chain figure hidden");
+  assert.equal(openingEntry.faceFraming, "three-quarter");
+  assert.equal(openingEntry.figureUrls[0], artAssetRouteUrl(campaignId, fbId));
+
+  const atLater = await getArt(laterTurnId);
+  const laterEntry = atLater.body.portraits[knownNpc.id];
+  assert.equal(laterEntry.figureUrls[0], artAssetRouteUrl(campaignId, lateFigId));
+  // The full-body figure never becomes the face, even when it is newest.
+  assert.equal(laterEntry.faceFraming, "three-quarter");
+  assert.equal(laterEntry.urls[0], artAssetRouteUrl(campaignId, tqId));
 });

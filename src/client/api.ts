@@ -1035,7 +1035,22 @@ export function parseCampaignArtView(payload: unknown): CampaignArtView | null {
       raw.source === "assignment" || raw.source === "sprite" || raw.source === "avatar"
         ? raw.source
         : "avatar";
-    portraits[key] = { urls, source };
+    const faceFraming =
+      raw.faceFraming === "portrait" || raw.faceFraming === "three-quarter" ? raw.faceFraming : null;
+    const figureUrls: string[] = [];
+    if (Array.isArray(raw.figureUrls)) {
+      for (const url of raw.figureUrls) {
+        if (isSameOriginImagePath(url) && !figureUrls.includes(url)) figureUrls.push(url);
+      }
+    }
+    portraits[key] = {
+      urls,
+      source,
+      faceFraming,
+      // A response without figureUrls (an older server) falls back to the face
+      // sources, which always end the lightbox candidate list.
+      figureUrls: figureUrls.length > 0 ? figureUrls : [...urls],
+    };
   }
   return { turnId: payload.turnId, placeKey: payload.placeKey, place, portraits };
 }

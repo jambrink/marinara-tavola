@@ -8,6 +8,7 @@ import {
   remapBackup,
   validateBackupEnvelope,
 } from "../src/core/backup.ts";
+import { campaignArtFilePath } from "../src/core/art.ts";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { CHECK_TIER_TABLE, checkIdFor, rollCheck } from "../src/core/check.ts";
 import { sha256 } from "./hash.mjs";
@@ -3097,4 +3098,85 @@ test("backup accepts world_resolves player-choice cards only with explicit main 
     wrongMainOpening.stateAfter.counters.thread = 2;
     assertBackupRefuses([wrongMainOpening, playerChoiceTurn]);
   }
+});
+
+test("backup validation accepts figure assets with framing, refuses invalid framing, and remap preserves it", () => {
+  const { openingTurn, actTurn } = buildFixture();
+  const npcId = openingTurn.stateAfter.npcs[0]?.id;
+  assert.ok(npcId, "fixture opening has an NPC");
+  const headAssetId = "aaaaaaaa-1111-4111-8111-111111111111";
+  const figureAssetId = "bbbbbbbb-2222-4222-8222-222222222222";
+  const artTurnId = TURN_IDS[1];
+  const art = {
+    assets: [
+      {
+        id: headAssetId,
+        kind: "portrait",
+        path: campaignArtFilePath(CAMPAIGN_ID, headAssetId, "image/png"),
+        mime: "image/png",
+        width: 768,
+        height: 960,
+        sourceTurnId: artTurnId,
+      },
+      {
+        id: figureAssetId,
+        kind: "figure",
+        framing: "full-body",
+        path: campaignArtFilePath(CAMPAIGN_ID, figureAssetId, "image/png"),
+        mime: "image/png",
+        width: 768,
+        height: 1344,
+        sourceTurnId: artTurnId,
+      },
+    ],
+    assignments: [
+      { assetId: headAssetId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
+      { assetId: figureAssetId, target: { kind: "person", id: npcId }, atTurnId: artTurnId },
+    ],
+  };
+  const envelope = buildBackupEnvelope({
+    campaign: { ...campaignDoc(), art },
+    progress: progressFor([openingTurn, actTurn]),
+    turns: [openingTurn, actTurn],
+    exportedAt: NOW,
+    includeArt: true,
+  });
+  const validated = validateBackupEnvelope(envelope, { sha256 });
+  assert.equal(validated.ok, true, JSON.stringify(validated.ok ? null : validated.errors));
+  const validatedFigure = validated.value.campaign.art.assets.find((entry) => entry.id === figureAssetId);
+  assert.equal(validatedFigure.kind, "figure");
+  assert.equal(validatedFigure.framing, "full-body");
+
+  // A figure without a framing, or a portrait carrying one, is refused.
+  const noFraming = structuredClone(envelope);
+  delete noFraming.campaign.art.assets[1].framing;
+  assert.equal(validateBackupEnvelope(noFraming, { sha256 }).ok, false);
+  const portraitFraming = structuredClone(envelope);
+  portraitFraming.campaign.art.assets[0].framing = "three-quarter";
+  assert.equal(validateBackupEnvelope(portraitFraming, { sha256 }).ok, false);
+  // A figure assigned to a place target is refused.
+  const figureToPlace = structuredClone(envelope);
+  figureToPlace.campaign.art.assignments[1].target = {
+    kind: "place",
+    placeKey: "river dock",
+  };
+  assert.equal(validateBackupEnvelope(figureToPlace, { sha256 }).ok, false);
+
+  // remapBackup preserves framing and remaps paths and Turn references.
+  let nextTurn = 0;
+  const remapped = remapBackup(validated.value, {
+    newCampaignId: "tavola:campaign:00000000-0000-4000-8000-000000000002",
+    newTurnId: () => `tavola:turn:00000000-0000-4000-8000-${String(900 + (nextTurn += 1)).padStart(12, "0")}`,
+    now: NOW,
+  });
+  const remappedFigure = remapped.campaign.art.assets.find((entry) => entry.id === figureAssetId);
+  assert.equal(remappedFigure.kind, "figure");
+  assert.equal(remappedFigure.framing, "full-body");
+  assert.equal(remappedFigure.sourceTurnId, remapped.turns[1].id);
+  assert.equal(remappedFigure.path, campaignArtFilePath(remapped.campaign.id, figureAssetId, "image/png"));
+  const remappedAssignment = remapped.campaign.art.assignments.find(
+    (entry) => entry.assetId === figureAssetId,
+  );
+  assert.equal(remappedAssignment.atTurnId, remapped.turns[1].id);
+  assert.deepEqual(remappedAssignment.target, { kind: "person", id: npcId });
 });

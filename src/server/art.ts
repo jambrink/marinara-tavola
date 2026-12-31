@@ -5,8 +5,9 @@ import {
   campaignArtDirectory,
   campaignArtFilePath,
   chainTurnIdsForTurn,
+  eligibleFaceAssignment,
+  eligibleFigureAssignment,
   eligiblePlaceAssignment,
-  eligiblePortraitAssignment,
   isValidArtAssetId,
   knownNpcIdsIn,
   placeKeyForLocation,
@@ -36,17 +37,21 @@ import type {
 import { sweepCampaignArtFiles, type ArtReservationBook } from "./art-jobs.ts";
 
 // Art source priority (binding, also stated in src/core/art.ts):
-//   1. Campaign explicit assignment (portraits: introduction + source and
-//      assignment ancestry on the viewed Turn's chain; people-free places: exact
-//      normalized placeKey match on the viewed Turn, even from another line).
+//   1. Campaign explicit assignment (faces: introduction + source and
+//      assignment ancestry on the viewed Turn's chain, portrait or
+//      three-quarter figure; people-free places: exact normalized placeKey
+//      match on the viewed Turn, even from another line).
 //   2. Sprite resolver (`sprites.resolve(ownerId, { kind: "expression" })`, only
 //      `selected` or `library` sprite URLs, never reference-only pictures).
 //   3. Character or persona avatar (`avatarPath` from `getCharacters` (or
 //      `listCharacters`) / `listPersonas`).
 //   4. No image (never initials).
-// Engine-owned URLs are returned for direct <img> display (no proxy and no copy);
-// package-owned assets use their registered media route URL. Client image errors
-// walk the remaining URLs in order and then show no image.
+// Lightbox candidates add the newest eligible figure assignment and the linked
+// owner's full-body sprite (`sprites.resolve(ownerId, { kind: "full-body" })`,
+// selected or library only) ahead of the face sources. Engine-owned URLs are
+// returned for direct <img> display (no proxy and no copy); package-owned
+// assets use their registered media route URL. Client image errors walk the
+// remaining URLs in order and then show no image.
 
 export interface ArtHost {
   store: TavolaDocumentStore;
@@ -196,40 +201,52 @@ async function loadOwnerRecord(
   return null;
 }
 
-// Resolves the linked-owner sources (priorities 2 and 3) for one owner. A deleted
-// character/persona (no library record) yields no sprite or avatar from that
-// owner; callers still keep any priority-1 explicit campaign assignment.
+// Resolves one display sprite URL for an owner and kind. Only `selected` or
+// `library` resolutions count (never reference-only pictures), and the URL must
+// pass Engine image URL validation with a non-SVG MIME.
+async function resolveDisplaySpriteUrl(
+  sprites: CapabilitySpriteHostLike | undefined,
+  ownerId: string,
+  kind: "expression" | "full-body",
+): Promise<string | null> {
+  if (!sprites || typeof sprites.resolve !== "function") return null;
+  try {
+    const resolved = await sprites.resolve(ownerId, { kind });
+    if (resolved && (resolved.source === "selected" || resolved.source === "library")) {
+      const candidate = resolved.sprite?.url;
+      const mime = resolved.sprite?.mimeType;
+      if (isEngineImageUrl(candidate) && mime !== "image/svg+xml") {
+        return candidate;
+      }
+    }
+  } catch {
+    // A failing sprite lookup falls through to the other sources.
+  }
+  return null;
+}
+
+// Resolves the linked-owner sources (priorities 2 and 3, plus the full-body
+// sprite lightbox candidate) for one owner. A deleted character/persona (no
+// library record) yields no sprite or avatar from that owner; callers still
+// keep any priority-1 explicit campaign assignment.
 export async function resolveLinkedOwnerSources(
   resources: CapabilityResourceHostLike | undefined,
   sprites: CapabilitySpriteHostLike | undefined,
   owner: OwnerRef,
-): Promise<{ spriteUrl: string | null; avatarUrl: string | null }> {
-  if (!resources) return { spriteUrl: null, avatarUrl: null };
+): Promise<{ spriteUrl: string | null; avatarUrl: string | null; fullBodySpriteUrl: string | null }> {
+  const none = { spriteUrl: null, avatarUrl: null, fullBodySpriteUrl: null };
+  if (!resources) return none;
   let record: CapabilityCharacterRowLike | CapabilityPersonaRecordLike | null = null;
   try {
     record = await loadOwnerRecord(resources, owner);
   } catch {
-    return { spriteUrl: null, avatarUrl: null };
+    return none;
   }
-  if (!record) return { spriteUrl: null, avatarUrl: null };
-
-  let spriteUrl: string | null = null;
-  if (sprites && typeof sprites.resolve === "function") {
-    try {
-      const resolved = await sprites.resolve(owner.id, { kind: "expression" });
-      if (resolved && (resolved.source === "selected" || resolved.source === "library")) {
-        const candidate = resolved.sprite?.url;
-        const mime = resolved.sprite?.mimeType;
-        if (isEngineImageUrl(candidate) && mime !== "image/svg+xml") {
-          spriteUrl = candidate;
-        }
-      }
-    } catch {
-      // A failing sprite lookup falls through to the avatar URL.
-    }
-  }
+  if (!record) return none;
+  const spriteUrl = await resolveDisplaySpriteUrl(sprites, owner.id, "expression");
+  const fullBodySpriteUrl = await resolveDisplaySpriteUrl(sprites, owner.id, "full-body");
   const avatarUrl = avatarPathFromRecord(record);
-  return { spriteUrl, avatarUrl };
+  return { spriteUrl, avatarUrl, fullBodySpriteUrl };
 }
 
 export async function getArtForTurn(
@@ -289,17 +306,22 @@ export async function getArtForTurn(
     // enter the subject list and never reveal a link or owner picture.
     const knownNpcIds = knownNpcIdsIn(turn.stateAfter.npcs);
     const subjects = [PLAYER_REF, ...[...knownNpcIds].sort()];
-    const ownerCache = new Map<string, Promise<{ spriteUrl: string | null; avatarUrl: string | null }>>();
+    const ownerCache = new Map<
+      string,
+      Promise<{ spriteUrl: string | null; avatarUrl: string | null; fullBodySpriteUrl: string | null }>
+    >();
     const portraits: Record<string, ArtPortraitView> = {};
 
     for (const subject of subjects) {
-      const assignmentMatch = eligiblePortraitAssignment(campaign.art, subject, chainTurnIds);
+      const faceMatch = eligibleFaceAssignment(campaign.art, subject, chainTurnIds);
+      const figureMatch = eligibleFigureAssignment(campaign.art, subject, chainTurnIds);
       const owner = subject === PLAYER_REF ? campaign.playerOwner : (campaign.npcLinks[subject] ?? null);
-      if (!assignmentMatch && !owner) continue;
+      if (!faceMatch && !owner) continue;
 
-      const assignmentUrl = assignmentMatch ? artAssetRouteUrl(cid, assignmentMatch.asset.id) : null;
+      const assignmentUrl = faceMatch ? artAssetRouteUrl(cid, faceMatch.asset.id) : null;
       let spriteUrl: string | null = null;
       let avatarUrl: string | null = null;
+      let fullBodySpriteUrl: string | null = null;
       if (owner) {
         const cacheKey = `${owner.kind}:${owner.id}`;
         let pending = ownerCache.get(cacheKey);
@@ -310,6 +332,7 @@ export async function getArtForTurn(
         const linked = await pending;
         spriteUrl = linked.spriteUrl;
         avatarUrl = linked.avatarUrl;
+        fullBodySpriteUrl = linked.fullBodySpriteUrl;
       }
 
       const urls: string[] = [];
@@ -323,7 +346,17 @@ export async function getArtForTurn(
           : spriteUrl && urls[0] === spriteUrl
             ? "sprite"
             : "avatar";
-      portraits[subject] = { urls, source };
+      // Lightbox candidates: the newest eligible figure (a full-body figure is
+      // never a face), then the linked owner's full-body sprite, then the face
+      // sources, deduplicated. Display-only and introduction-gated like urls.
+      const figureUrls: string[] = [];
+      const figureAssignmentUrl = figureMatch ? artAssetRouteUrl(cid, figureMatch.asset.id) : null;
+      for (const candidate of [figureAssignmentUrl, fullBodySpriteUrl, ...urls]) {
+        if (candidate && !figureUrls.includes(candidate)) figureUrls.push(candidate);
+      }
+      const faceFraming: ArtPortraitView["faceFraming"] =
+        faceMatch === null ? null : faceMatch.asset.kind === "figure" ? "three-quarter" : "portrait";
+      portraits[subject] = { urls, source, faceFraming, figureUrls };
     }
 
     const body: CampaignArtView = { turnId: turn.id, placeKey, place, portraits };

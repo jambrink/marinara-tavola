@@ -29,8 +29,14 @@ export interface OwnerRef {
   id: string;
 }
 
-export const ART_ASSET_KINDS = ["portrait", "place"] as const;
+export const ART_ASSET_KINDS = ["portrait", "place", "figure"] as const;
 export type ArtAssetKind = (typeof ART_ASSET_KINDS)[number];
+
+// Only figure assets carry a framing. A three-quarter figure can serve as a
+// face (cropped client-side from the image's real size); a full-body figure
+// never serves as a face and appears only in lightbox candidates.
+export const ART_FRAMINGS = ["three-quarter", "full-body"] as const;
+export type ArtFraming = (typeof ART_FRAMINGS)[number];
 
 export const ART_MIMES = ["image/png", "image/jpeg", "image/webp"] as const;
 export type ArtMime = (typeof ART_MIMES)[number];
@@ -67,6 +73,8 @@ export interface ArtAsset {
   width: number;
   height: number;
   sourceTurnId: string | null;
+  /** Required exactly when kind is "figure"; absent for portrait and place. */
+  framing?: ArtFraming;
 }
 
 export type ArtAssignmentTarget = { kind: "person"; id: string } | { kind: "place"; placeKey: string };
@@ -85,8 +93,20 @@ export interface CampaignArt {
 // Views returned by GET /campaigns/:id/art?turnId=. Only public, introduction-gated
 // portrait URLs and people-free place art appear here; owner ids and link maps never do.
 export interface ArtPortraitView {
+  /** Face candidates, ordered assignment, sprite, avatar and deduplicated. */
   urls: string[];
   source: "assignment" | "sprite" | "avatar";
+  /**
+   * How the face image (urls[0] when source is "assignment") must be cropped:
+   * a legacy portrait uses the plain cover fit, a three-quarter figure uses the
+   * computed face crop. Null when the face comes from a sprite or an avatar.
+   */
+  faceFraming: "portrait" | "three-quarter" | null;
+  /**
+   * Lightbox candidates, display-only: the newest eligible figure, then the
+   * linked owner's full-body sprite, then the face sources, deduplicated.
+   */
+  figureUrls: string[];
 }
 
 export interface ArtPlaceView {
@@ -119,7 +139,7 @@ export interface ArtOwnersView {
 }
 
 const ART_KEYS = ["assets", "assignments"] as const;
-const ART_ASSET_KEYS = ["id", "kind", "path", "mime", "width", "height", "sourceTurnId"] as const;
+const ART_ASSET_KEYS = ["id", "kind", "path", "mime", "width", "height", "sourceTurnId", "framing"] as const;
 const ART_ASSIGNMENT_KEYS = ["assetId", "target", "atTurnId"] as const;
 const OWNER_REF_KEYS = ["kind", "id"] as const;
 const TARGET_PERSON_KEYS = ["kind", "id"] as const;
@@ -313,9 +333,30 @@ export function validateCampaignArt(
     } else {
       assetsById.set(raw.id as string, { kind: raw.kind });
     }
-    if (raw.kind !== "portrait" && raw.kind !== "place") {
+    const kindValid = raw.kind === "portrait" || raw.kind === "place" || raw.kind === "figure";
+    if (!kindValid) {
       pushIssue(
-        issue(`${entryPath}.kind`, "art.asset.kind.invalid", "Art asset kind must be portrait or place."),
+        issue(
+          `${entryPath}.kind`,
+          "art.asset.kind.invalid",
+          "Art asset kind must be portrait, place, or figure.",
+        ),
+      );
+    }
+    // Only figure assets carry a framing, and a figure always carries one.
+    if (raw.kind === "figure") {
+      if (typeof raw.framing !== "string" || !(ART_FRAMINGS as readonly string[]).includes(raw.framing)) {
+        pushIssue(
+          issue(
+            `${entryPath}.framing`,
+            "art.asset.framing.invalid",
+            "A figure asset needs a three-quarter or full-body framing.",
+          ),
+        );
+      }
+    } else if (raw.framing !== undefined) {
+      pushIssue(
+        issue(`${entryPath}.framing`, "art.asset.framing.invalid", "Only a figure asset carries a framing."),
       );
     }
     const mimeValid = isArtMime(raw.mime);
@@ -403,15 +444,15 @@ export function validateCampaignArt(
           issue(
             `${entryPath}.target`,
             "art.assignment.target.invalid",
-            "A portrait target must be the player or an NPC.",
+            "A person target must be the player or an NPC.",
           ),
         );
-      } else if (asset && asset.kind !== "portrait") {
+      } else if (asset && asset.kind !== "portrait" && asset.kind !== "figure") {
         pushIssue(
           issue(
             `${entryPath}.target`,
             "art.assignment.kind.invalid",
-            "A portrait target needs a portrait asset.",
+            "A person target needs a portrait or figure asset.",
           ),
         );
       }
@@ -541,14 +582,15 @@ export function knownNpcIdsIn(npcs: readonly { id: string; knownToPlayer: boolea
   return ids;
 }
 
-// Newest eligible explicit portrait assignment for a person on the viewed
-// Turn's ancestry. Both atTurnId (assignment ancestry) and sourceTurnId (asset
-// source ancestry, when non-null) must be on that chain. Callers must only ask
-// for people already introduced at the viewed Turn.
-export function eligiblePortraitAssignment(
+// Newest eligible person assignment on the viewed Turn's ancestry whose asset
+// satisfies `accept`. Both atTurnId (assignment ancestry) and sourceTurnId
+// (asset source ancestry, when non-null) must be on that chain. Callers must
+// only ask for people already introduced at the viewed Turn.
+function newestEligiblePersonAssignment(
   art: CampaignArt,
   personId: string,
   chainTurnIds: ReadonlySet<string>,
+  accept: (asset: ArtAsset) => boolean,
 ): { asset: ArtAsset; assignment: ArtAssignment } | null {
   const assetsById = new Map(art.assets.map((asset) => [asset.id, asset]));
   for (let index = art.assignments.length - 1; index >= 0; index -= 1) {
@@ -558,8 +600,57 @@ export function eligiblePortraitAssignment(
     }
     if (!chainTurnIds.has(assignment.atTurnId)) continue;
     const asset = assetsById.get(assignment.assetId);
-    if (!asset || asset.kind !== "portrait") continue;
+    if (!asset || !accept(asset)) continue;
     if (asset.sourceTurnId !== null && !chainTurnIds.has(asset.sourceTurnId)) continue;
+    return { asset, assignment };
+  }
+  return null;
+}
+
+// A full-body figure is never a face.
+export function isFaceAsset(asset: ArtAsset): boolean {
+  return asset.kind === "portrait" || (asset.kind === "figure" && asset.framing === "three-quarter");
+}
+
+// Newest eligible face assignment for a person on the viewed Turn's ancestry:
+// a portrait or a three-quarter figure. Callers must only ask for people
+// already introduced at the viewed Turn.
+export function eligibleFaceAssignment(
+  art: CampaignArt,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): { asset: ArtAsset; assignment: ArtAssignment } | null {
+  return newestEligiblePersonAssignment(art, personId, chainTurnIds, isFaceAsset);
+}
+
+// Newest eligible figure assignment (any framing) for a person on the viewed
+// Turn's ancestry. This is the first lightbox candidate. Callers must only ask
+// for people already introduced at the viewed Turn.
+export function eligibleFigureAssignment(
+  art: CampaignArt,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): { asset: ArtAsset; assignment: ArtAssignment } | null {
+  return newestEligiblePersonAssignment(art, personId, chainTurnIds, (asset) => asset.kind === "figure");
+}
+
+// The committed head a two-image full-body request may reference: a registered
+// portrait asset assigned to the same person with its assignment on the viewed
+// Turn's chain (newest matching assignment first). The exact derived path, MIME,
+// and byte checks run in the server reserve route.
+export function eligiblePortraitReference(
+  art: CampaignArt,
+  assetId: string,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): { asset: ArtAsset; assignment: ArtAssignment } | null {
+  const asset = art.assets.find((entry) => entry.id === assetId);
+  if (!asset || asset.kind !== "portrait") return null;
+  for (let index = art.assignments.length - 1; index >= 0; index -= 1) {
+    const assignment = art.assignments[index];
+    if (!assignment || assignment.assetId !== assetId) continue;
+    if (assignment.target.kind !== "person" || assignment.target.id !== personId) continue;
+    if (!chainTurnIds.has(assignment.atTurnId)) continue;
     return { asset, assignment };
   }
   return null;

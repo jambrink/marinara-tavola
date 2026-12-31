@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import {
+  ART_FRAMINGS,
   ART_LIMITS,
   artAssetRouteUrl,
   campaignArtDirectory,
   campaignArtFilePath,
   chainTurnIdsForTurn,
   checkArtAppendCapacity,
+  eligiblePortraitReference,
   isArtMime,
   isValidArtAssetId,
   knownNpcIdsIn,
@@ -13,15 +15,17 @@ import {
   type ArtAsset,
   type ArtAssignment,
   type ArtAssignmentTarget,
-  type ArtAssetKind,
+  type ArtFraming,
   type CampaignArt,
   type OwnerRef,
 } from "../core/art.ts";
 import {
   expectedTavolaPrompt,
+  figureEngineRequest,
   firstPublicScenePassage,
   portraitEngineRequest,
   sceneEngineRequest,
+  type PortraitPromptInput,
   type TavolaImageRequest,
 } from "../core/art-generation.ts";
 import { isValidCampaignId, type Campaign } from "../core/campaign.ts";
@@ -31,7 +35,12 @@ import { isPositiveInteger } from "../core/issues.ts";
 import { PLAYER_REF } from "../core/limits.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import type { ArtHost } from "./art.ts";
-import { ART_COMMIT_BODY_MAX_BYTES, decodeArtImageDataUrl, type DecodedArtImage } from "./art-image.ts";
+import {
+  ART_COMMIT_BODY_MAX_BYTES,
+  decodeArtImageDataUrl,
+  readArtImageDimensions,
+  type DecodedArtImage,
+} from "./art-image.ts";
 import { bodyTooLarge, invalidBodyResult, jsonByteLength, plainBodyValidator } from "./http.ts";
 import type { RouteResult } from "./http.ts";
 
@@ -49,6 +58,8 @@ export interface ArtReservation {
   assetId: string;
   target: ArtAssignmentTarget;
   atTurnId: string;
+  /** null for place and legacy portrait requests; set for figure requests. */
+  framing: ArtFraming | null;
   request: TavolaImageRequest;
   expectedPrompt: string;
   heartbeatAtMs: number;
@@ -96,6 +107,7 @@ export class ArtReservationBook {
     campaignId: string;
     target: ArtAssignmentTarget;
     atTurnId: string;
+    framing: ArtFraming | null;
     request: TavolaImageRequest;
   }): { ok: true; row: ArtReservation } | { ok: false } {
     const now = this.now();
@@ -111,6 +123,7 @@ export class ArtReservationBook {
       assetId,
       target: structuredClone(input.target),
       atTurnId: input.atTurnId,
+      framing: input.framing,
       request: input.request,
       expectedPrompt: expectedTavolaPrompt(input.request),
       heartbeatAtMs: now,
@@ -203,7 +216,14 @@ async function loadTurnForTarget(
   host: ArtHost,
   campaignId: string,
   turnId: string,
-): Promise<{ ok: true; turn: TurnDocument } | { ok: false; result: RouteResult }> {
+): Promise<
+  | {
+      ok: true;
+      turn: TurnDocument;
+      nodes: readonly { turnId: string; parentId: string | null; lost?: true }[];
+    }
+  | { ok: false; result: RouteResult }
+> {
   const progress = await host.store.readProgress(campaignId);
   if (!progress.ok) {
     return {
@@ -215,7 +235,8 @@ async function loadTurnForTarget(
       ),
     };
   }
-  const node = progress.progress?.nodes.find((entry) => entry.turnId === turnId);
+  const nodes = progress.progress?.nodes ?? [];
+  const node = nodes.find((entry) => entry.turnId === turnId);
   if (!node || node.lost === true) {
     return { ok: false, result: artError(404, ROUTE_ERROR_CODES.notFound, "Turn not found.") };
   }
@@ -223,7 +244,7 @@ async function loadTurnForTarget(
   if (!read.ok || read.turn.campaignId !== campaignId) {
     return { ok: false, result: artError(404, ROUTE_ERROR_CODES.notFound, "Turn not found.") };
   }
-  return { ok: true, turn: read.turn };
+  return { ok: true, turn: read.turn, nodes };
 }
 
 function targetMatchesTurn(target: ArtAssignmentTarget, turn: TurnDocument): boolean {
@@ -242,8 +263,11 @@ function assetEligibleForTarget(
   turn: TurnDocument,
   nodes: readonly { turnId: string; parentId: string | null; lost?: true }[],
 ): boolean {
-  const wantedKind: ArtAssetKind = target.kind === "place" ? "place" : "portrait";
-  if (asset.kind !== wantedKind || !targetMatchesTurn(target, turn)) return false;
+  // Person targets accept portrait and figure assets; place targets accept only
+  // place assets, so a figure is never assigned to a place.
+  const kindMatches =
+    target.kind === "place" ? asset.kind === "place" : asset.kind === "portrait" || asset.kind === "figure";
+  if (!kindMatches || !targetMatchesTurn(target, turn)) return false;
   if (asset.path !== campaignArtFilePath(campaign.id, asset.id, asset.mime)) return false;
   if (target.kind === "place") return true;
   if (asset.sourceTurnId === null) return true;
@@ -259,6 +283,7 @@ function assetResponse(asset: ArtAsset, campaignId: string): Record<string, unkn
   return {
     id: asset.id,
     kind: asset.kind,
+    ...(asset.kind === "figure" ? { framing: asset.framing ?? null } : {}),
     mime: asset.mime,
     width: asset.width,
     height: asset.height,
@@ -348,14 +373,107 @@ async function ownerReferences(host: ArtHost, owner: OwnerRef | null): Promise<s
   return references.slice(0, ART_REFERENCE_MAX);
 }
 
+// Reads and validates the committed head portrait that a two-image full-body
+// request references. Runs under the campaign queue before any reservation
+// exists, so every failure returns a clear error with no paid call and no
+// durable write, and the head asset and its assignment are never touched.
+// On success the base64 bytes go into the request's referenceImages within the
+// same per-reference and total byte bounds ownerReferences enforces.
+async function readCommittedHeadReference(
+  host: ArtHost,
+  campaign: Campaign,
+  referenceAssetId: string,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): Promise<{ ok: true; base64: string } | { ok: false; result: RouteResult }> {
+  const fail = (message: string, reason: string): { ok: false; result: RouteResult } => ({
+    ok: false,
+    result: artError(400, ROUTE_ERROR_CODES.invalidInput, message, { reason }),
+  });
+  const asset = campaign.art.assets.find((entry) => entry.id === referenceAssetId);
+  if (!asset) {
+    return fail("The reference portrait is not registered in this campaign.", "reference_missing");
+  }
+  if (asset.kind !== "portrait") {
+    return fail("The reference image is not a portrait.", "reference_kind");
+  }
+  const match = eligiblePortraitReference(campaign.art, referenceAssetId, personId, chainTurnIds);
+  if (!match) {
+    const assignedToPerson = campaign.art.assignments.some(
+      (entry) =>
+        entry.assetId === referenceAssetId && entry.target.kind === "person" && entry.target.id === personId,
+    );
+    return assignedToPerson
+      ? fail("The reference portrait's assignment is not on the viewed Turn's chain.", "reference_off_chain")
+      : fail("The reference portrait is not assigned to this person.", "reference_target");
+  }
+  if (!isArtMime(asset.mime)) {
+    return fail("The reference portrait's MIME is not allowed.", "reference_mime");
+  }
+  if (asset.path !== campaignArtFilePath(campaign.id, asset.id, asset.mime)) {
+    return fail("The reference portrait's file path is not valid.", "reference_path");
+  }
+  if (!host.files || typeof host.files.read !== "function") {
+    return fail("The reference portrait could not be read.", "reference_unreadable");
+  }
+  let bytes: Uint8Array | null = null;
+  try {
+    bytes = await host.files.read(asset.path);
+  } catch {
+    bytes = null;
+  }
+  if (!bytes || bytes.length === 0) {
+    return fail("The reference portrait could not be read.", "reference_unreadable");
+  }
+  if (bytes.length > ART_REFERENCE_BYTES_MAX || bytes.length > ART_REFERENCE_TOTAL_BYTES_MAX) {
+    return fail("The reference portrait is too large.", "reference_too_large");
+  }
+  const dimensions = readArtImageDimensions(asset.mime, bytes);
+  if (!dimensions) {
+    return fail(
+      "The reference portrait's bytes do not match its registered image type.",
+      "reference_signature",
+    );
+  }
+  if (dimensions.width !== asset.width || dimensions.height !== asset.height) {
+    return fail(
+      "The reference portrait's dimensions do not match its registered size.",
+      "reference_dimensions",
+    );
+  }
+  return { ok: true, base64: Buffer.from(bytes).toString("base64") };
+}
+
 export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: unknown): Promise<RouteResult> {
   if (jsonByteLength(body) > ART_SMALL_BODY_MAX_BYTES) return bodyTooLarge();
-  const checked = plainBodyValidator(body, ["target", "atTurnId"]);
+  const checked = plainBodyValidator(body, ["target", "atTurnId", "framing", "referenceAssetId"]);
   if (!checked.ok || checked.issues.length > 0) return invalidBodyResult(checked.issues);
   const target = parseTarget(checked.body.target);
   const atTurnId = checked.body.atTurnId;
   if (!validCampaignAndTurnIds(campaignId, atTurnId) || !target) {
     return invalidBodyResult([{ path: "target", code: "target.invalid", message: "" }]);
+  }
+  // A person target may request a figure framing; place targets and legacy
+  // portrait requests carry none. A full-body figure always names the committed
+  // head portrait it references; no other request carries a reference asset.
+  let framing: ArtFraming | null = null;
+  if (checked.body.framing !== undefined) {
+    if (
+      typeof checked.body.framing !== "string" ||
+      !(ART_FRAMINGS as readonly string[]).includes(checked.body.framing) ||
+      target.kind !== "person"
+    ) {
+      return invalidBodyResult([{ path: "framing", code: "framing.invalid", message: "" }]);
+    }
+    framing = checked.body.framing as ArtFraming;
+  }
+  const referenceAssetId = checked.body.referenceAssetId;
+  if (framing === "full-body") {
+    if (typeof referenceAssetId !== "string" || !isValidArtAssetId(referenceAssetId)) {
+      return invalidBodyResult([{ path: "referenceAssetId", code: "referenceAssetId.invalid", message: "" }]);
+    }
+  } else if (referenceAssetId !== undefined) {
+    return invalidBodyResult([{ path: "referenceAssetId", code: "referenceAssetId.invalid", message: "" }]);
   }
   const cid = campaignId;
   const tid = atTurnId as string;
@@ -393,7 +511,8 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
     };
     const prospective: ArtAsset = {
       id: assignment.assetId,
-      kind: target.kind === "place" ? "place" : "portrait",
+      kind: target.kind === "place" ? "place" : framing === null ? "portrait" : "figure",
+      ...(framing !== null ? { framing } : {}),
       // Reserve against the longest permitted MIME spelling so a valid JPEG or
       // WebP result can never arrive at an impossible canonical-JSON commit.
       path: campaignArtFilePath(cid, assignment.assetId, "image/jpeg"),
@@ -433,23 +552,47 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
                 appearance: npc?.appearance ?? npc?.summary ?? "",
               };
             })();
+      const promptInput: PortraitPromptInput = {
+        personName: person.name,
+        role: person.role,
+        appearance: person.appearance,
+        premise: campaign.premise,
+        tone: campaign.tone,
+        artDirection: campaign.artDirection,
+      };
       const owner = target.id === PLAYER_REF ? campaign.playerOwner : (campaign.npcLinks[target.id] ?? null);
-      const references = await ownerReferences(host, owner);
-      request = portraitEngineRequest(
-        campaign.imageConnectionId,
-        {
-          personName: person.name,
-          role: person.role,
-          appearance: person.appearance,
-          premise: campaign.premise,
-          tone: campaign.tone,
-          artDirection: campaign.artDirection,
-        },
-        references,
-      );
+      if (framing === "full-body") {
+        // The committed head reference is validated and read under the campaign
+        // queue before the reservation exists, so a failure means no paid call
+        // and no durable write; the head asset and assignment stay untouched.
+        const chainTurnIds = chainTurnIdsForTurn(targetTurn.nodes, tid);
+        const reference = await readCommittedHeadReference(
+          host,
+          campaign,
+          referenceAssetId as string,
+          target.id,
+          chainTurnIds,
+        );
+        if (!reference.ok) return reference.result;
+        request = figureEngineRequest(campaign.imageConnectionId, promptInput, "full-body", [
+          reference.base64,
+        ]);
+      } else if (framing === "three-quarter") {
+        const references = await ownerReferences(host, owner);
+        request = figureEngineRequest(campaign.imageConnectionId, promptInput, "three-quarter", references);
+      } else {
+        const references = await ownerReferences(host, owner);
+        request = portraitEngineRequest(campaign.imageConnectionId, promptInput, references);
+      }
     }
 
-    const reserved = host.reservations!.create({ campaignId: cid, target, atTurnId: tid, request });
+    const reserved = host.reservations!.create({
+      campaignId: cid,
+      target,
+      atTurnId: tid,
+      framing,
+      request,
+    });
     if (!reserved.ok) {
       return artError(
         409,
@@ -649,7 +792,8 @@ export async function commitArtJob(
     }
     const asset: ArtAsset = {
       id: row.assetId,
-      kind: row.target.kind === "place" ? "place" : "portrait",
+      kind: row.target.kind === "place" ? "place" : row.framing === null ? "portrait" : "figure",
+      ...(row.framing !== null ? { framing: row.framing } : {}),
       path: campaignArtFilePath(cid, row.assetId, decoded.value.mime),
       mime: decoded.value.mime,
       width: decoded.value.width,
