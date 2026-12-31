@@ -971,6 +971,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const candidate = retireHintInState(hintStateRef.current, id);
     // writeHintBrowserState re-reads stored state and unions retiredIds before writing.
     const merged = writeHintBrowserState(candidate);
+    // Retiring a dock hint shrinks the dock in the coming commit, which grows
+    // the story scroller and can clamp scrollTop. Mark the layout guard before
+    // the state update so that clamp classifies as layout movement, never as a
+    // player gesture (real input still overrides the guard).
+    scrollIntentRef.current = noteLayoutScrollGuard(scrollIntentRef.current, performance.now());
     hintStateRef.current = merged;
     setHintState(merged);
   }, []);
@@ -1808,6 +1813,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             state: sendFollowRef.current,
             scrollTop: current.scrollTop,
             deliberate: intent.deliberate,
+            clientHeight: current.clientHeight,
+            scrollHeight: current.scrollHeight,
           }).state;
         }
         measureScrollState();
@@ -2344,6 +2351,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, []);
 
   const handleIdeasToggleClick = () => {
+    // The Ideas panel changes the dock height in the coming commit, which
+    // resizes the story scroller and can clamp scrollTop; mark the layout
+    // guard first so the clamp is never read as a player gesture.
+    scrollIntentRef.current = noteLayoutScrollGuard(scrollIntentRef.current, performance.now());
     setIdeasOpen((value) => {
       const next = !value;
       // Closing Ideas by player choice keeps them closed until the bar fully
@@ -3065,6 +3076,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       // so the waiting block appears in view; a player rereading above the end
       // is never moved.
       captureOrdinarySend();
+      // The send commit hides dock hints (canWriteNow drops) and changes the
+      // composer area, which resizes the story scroller and can clamp
+      // scrollTop upward at the story end. Mark the layout guard now, before
+      // the commit, so that clamp classifies as layout movement and cannot
+      // cancel the follow we just captured. Real input still overrides it.
+      scrollIntentRef.current = noteLayoutScrollGuard(scrollIntentRef.current, performance.now());
       retireHint("turn");
       // Sending lowers the phone bar to compact (the timer lives in the story,
       // not on the strip) and animates the change.

@@ -3563,6 +3563,123 @@ test("scroll intent guard: programmatic upward movement is not deliberate, real 
   assert.equal(r.deliberate, true, "default-deliberate once no suppression is active");
 });
 
+test("scroll intent guard: a default-deliberate event does not arm the real-input window", () => {
+  // An unmarked event with no suppression active is treated as user input
+  // (scrollbar drags fire no wheel/touch/key events), but it must not refresh
+  // the real-input window: a layout clamp misclassified this way would
+  // otherwise classify the next 250ms of layout movement as player input and
+  // override an active layout guard.
+  let s = initialScrollIntentState();
+  let r = reduceScrollIntent({ state: s, nowMs: 1000 });
+  assert.equal(r.deliberate, true, "default-deliberate with no suppression active");
+  assert.equal(
+    r.state.lastRealInputAtMs,
+    Number.NEGATIVE_INFINITY,
+    "a default-deliberate event does not refresh the real-input window",
+  );
+  s = r.state;
+
+  // A layout guard set after that event still classifies the next layout
+  // movement as non-deliberate: the earlier default-deliberate event did not
+  // arm a window that could override the guard.
+  s = noteLayoutScrollGuard(s, 1010);
+  r = reduceScrollIntent({ state: s, nowMs: 1020 });
+  assert.equal(r.deliberate, false, "the layout guard holds; no poisoned real-input window");
+  s = r.state;
+
+  // Real input still overrides the guard.
+  s = noteRealScrollInput(s, 1030);
+  r = reduceScrollIntent({ state: s, nowMs: 1040 });
+  assert.equal(r.deliberate, true, "real input overrides the layout guard");
+  assert.equal(r.state.lastRealInputAtMs, 1040, "real input evidence refreshes the window");
+});
+
+test("send following: a layout clamp under the guard does not cancel, a deliberate upward gesture does", () => {
+  // A followed send captured at the absolute story end (dock hint up, so the
+  // scroller is 460px tall and scrollTop sits at the maximum:
+  // scrollHeight 3698 - scrollTop 3238 - clientHeight 460 = 0).
+  const followed = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 460,
+    scrollTop: 3238,
+  });
+  assert.equal(followed.following, true);
+  assert.equal(followed.revealPending, true);
+
+  // The send hides the dock hint: the scroller grows to 540px and the browser
+  // clamps scrollTop upward by 80px. The real-input window can still be active
+  // from the wheel that reached the bottom, so the clamp may classify as
+  // deliberate — but the viewport height changed in the same frame, which
+  // marks the movement as layout, and layout never cancels.
+  let follow = noteSendFollowScroll({
+    state: followed,
+    scrollTop: 3158,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3698,
+  });
+  assert.equal(follow.cancelled, false, "the layout clamp does not cancel even when classified deliberate");
+  assert.equal(follow.state.following, true);
+  assert.equal(follow.state.revealPending, true, "the pending reveal survives the clamp");
+
+  // Scroll anchoring pushes the position back down when the waiting block
+  // inserts (content height grows); that is layout movement too.
+  follow = noteSendFollowScroll({
+    state: follow.state,
+    scrollTop: 3319,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3859,
+  });
+  assert.equal(follow.cancelled, false, "the anchoring push does not cancel either");
+  assert.equal(follow.state.following, true);
+
+  // A deliberate upward player gesture in a frame with no size change still
+  // cancels: 80px past the 8px threshold.
+  follow = noteSendFollowScroll({
+    state: follow.state,
+    scrollTop: 3239,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3859,
+  });
+  assert.equal(follow.cancelled, true, "a deliberate 80px upward gesture cancels the follow");
+  assert.equal(follow.state.following, false);
+  assert.equal(follow.state.revealPending, false);
+  assert.equal(follow.state.ordinaryPending, true, "the ordinary marker survives cancellation");
+
+  // Layout movement also never cancels when it is not deliberate (the guard
+  // seam classifies it as layout), and a slow deliberate reread still
+  // accumulates across frames without size changes.
+  const followed2 = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 460,
+    scrollTop: 3238,
+  });
+  let slow = noteSendFollowScroll({
+    state: followed2,
+    scrollTop: 3231,
+    deliberate: true,
+    clientHeight: 460,
+    scrollHeight: 3698,
+  });
+  assert.equal(slow.cancelled, false, "7px stays under the threshold");
+  slow = noteSendFollowScroll({
+    state: slow.state,
+    scrollTop: 3224,
+    deliberate: true,
+    clientHeight: 460,
+    scrollHeight: 3698,
+  });
+  assert.equal(slow.cancelled, true, "the next 7px accumulates past the threshold and cancels");
+});
+
 // ---------------------------------------------------------------------------
 // Item 5: the sign pure rules.
 // ---------------------------------------------------------------------------

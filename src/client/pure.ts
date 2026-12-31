@@ -7035,6 +7035,11 @@ export interface SendFollowScrollRun {
   // Last observed scrollTop, so each delta is measured from the actual
   // current position, never from a stale pre-programmatic one.
   lastScrollTop: number | null;
+  // Last observed scroller viewport and content heights. A frame where either
+  // changed moved the position by layout (a clamp when the dock resizes the
+  // scroller, or scroll anchoring when content inserts), not by a gesture.
+  lastClientHeight: number | null;
+  lastScrollHeight: number | null;
   // Accumulated consecutive deliberate upward movement in px.
   upwardPx: number;
 }
@@ -7049,7 +7054,7 @@ export interface SendFollowState {
 export function initialSendFollowState(): SendFollowState {
   return {
     following: false,
-    scrollRun: { lastScrollTop: null, upwardPx: 0 },
+    scrollRun: { lastScrollTop: null, lastClientHeight: null, lastScrollHeight: null, upwardPx: 0 },
     revealPending: false,
     ordinaryPending: false,
   };
@@ -7075,7 +7080,16 @@ export function captureOrdinarySendFollow(input: {
     });
   return {
     following: follow,
-    scrollRun: { lastScrollTop: input.canCapture ? input.scrollTop : null, upwardPx: 0 },
+    scrollRun: {
+      lastScrollTop: input.canCapture ? input.scrollTop : null,
+      lastClientHeight: input.canCapture ? input.scrollerClientHeight : null,
+      // scrollHeight derives exactly from the measured inputs:
+      // distFromBottom = scrollHeight - scrollTop - clientHeight.
+      lastScrollHeight: input.canCapture
+        ? input.distFromBottom + input.scrollTop + input.scrollerClientHeight
+        : null,
+      upwardPx: 0,
+    },
     revealPending: follow,
     ordinaryPending: true,
   };
@@ -7094,19 +7108,56 @@ export function cancelSendFollowForNavigation(state: SendFollowState): SendFollo
 // small upward movements cancels the follow just like one large flick; any
 // deliberate downward or stationary movement resets the run. Programmatic and
 // layout movement only re-syncs the position baseline: it never accumulates
-// and never cancels. Cancellation clears the follow and the pending reveal
+// and never cancels. A frame where the scroller viewport or content height
+// changed is layout movement by definition (a dock-resize clamp or scroll
+// anchoring), so it re-syncs and never cancels even inside the real-input
+// window — that window cannot tell an input-caused scroll from a layout clamp
+// that lands inside it. Cancellation clears the follow and the pending reveal
 // but keeps the ordinary-send marker.
 export function noteSendFollowScroll(input: {
   state: SendFollowState;
   scrollTop: number;
   deliberate: boolean;
+  clientHeight?: number;
+  scrollHeight?: number;
   cancelPx?: number;
 }): { state: SendFollowState; cancelled: boolean } {
   const state = input.state;
-  const previous = state.scrollRun.lastScrollTop;
+  const run = state.scrollRun;
+  const previous = run.lastScrollTop;
+  const clientHeight = input.clientHeight ?? run.lastClientHeight;
+  const scrollHeight = input.scrollHeight ?? run.lastScrollHeight;
   if (previous === null) {
     return {
-      state: { ...state, scrollRun: { lastScrollTop: input.scrollTop, upwardPx: 0 } },
+      state: {
+        ...state,
+        scrollRun: {
+          lastScrollTop: input.scrollTop,
+          lastClientHeight: clientHeight,
+          lastScrollHeight: scrollHeight,
+          upwardPx: 0,
+        },
+      },
+      cancelled: false,
+    };
+  }
+  const sizeChanged =
+    run.lastClientHeight !== null &&
+    run.lastScrollHeight !== null &&
+    clientHeight !== null &&
+    scrollHeight !== null &&
+    (clientHeight !== run.lastClientHeight || scrollHeight !== run.lastScrollHeight);
+  if (sizeChanged) {
+    return {
+      state: {
+        ...state,
+        scrollRun: {
+          lastScrollTop: input.scrollTop,
+          lastClientHeight: clientHeight,
+          lastScrollHeight: scrollHeight,
+          upwardPx: run.upwardPx,
+        },
+      },
       cancelled: false,
     };
   }
@@ -7114,7 +7165,12 @@ export function noteSendFollowScroll(input: {
     return {
       state: {
         ...state,
-        scrollRun: { lastScrollTop: input.scrollTop, upwardPx: state.scrollRun.upwardPx },
+        scrollRun: {
+          lastScrollTop: input.scrollTop,
+          lastClientHeight: clientHeight,
+          lastScrollHeight: scrollHeight,
+          upwardPx: run.upwardPx,
+        },
       },
       cancelled: false,
     };
@@ -7123,18 +7179,31 @@ export function noteSendFollowScroll(input: {
   if (upwardDelta <= 0) {
     // Deliberate downward or stationary movement resets the run.
     return {
-      state: { ...state, scrollRun: { lastScrollTop: input.scrollTop, upwardPx: 0 } },
+      state: {
+        ...state,
+        scrollRun: {
+          lastScrollTop: input.scrollTop,
+          lastClientHeight: clientHeight,
+          lastScrollHeight: scrollHeight,
+          upwardPx: 0,
+        },
+      },
       cancelled: false,
     };
   }
-  const upwardPx = state.scrollRun.upwardPx + upwardDelta;
+  const upwardPx = run.upwardPx + upwardDelta;
   const cancelled = upwardPx > (input.cancelPx ?? SEND_FOLLOW_CANCEL_PX);
   return {
     state: {
       ...state,
       following: cancelled ? false : state.following,
       revealPending: cancelled ? false : state.revealPending,
-      scrollRun: { lastScrollTop: input.scrollTop, upwardPx: cancelled ? 0 : upwardPx },
+      scrollRun: {
+        lastScrollTop: input.scrollTop,
+        lastClientHeight: clientHeight,
+        lastScrollHeight: scrollHeight,
+        upwardPx: cancelled ? 0 : upwardPx,
+      },
     },
     cancelled,
   };
@@ -7250,15 +7319,19 @@ export function reduceScrollIntent(input: { state: ScrollIntentState; nowMs: num
   deliberate: boolean;
 } {
   const { state, nowMs } = input;
-  const deliberate =
-    state.touchSession ||
-    nowMs - state.lastRealInputAtMs <= REAL_SCROLL_INPUT_WINDOW_MS ||
-    nowMs > state.suppressedUntilMs;
+  const realInputEvidence =
+    state.touchSession || nowMs - state.lastRealInputAtMs <= REAL_SCROLL_INPUT_WINDOW_MS;
+  const deliberate = realInputEvidence || nowMs > state.suppressedUntilMs;
   if (deliberate) {
     return {
       state: {
         ...state,
-        lastRealInputAtMs: nowMs,
+        // Only real input evidence arms the real-input window. The
+        // default-deliberate fallback (no suppression active) also covers
+        // layout clamps, and refreshing the window there would let one
+        // misclassified layout event classify the next 250ms of layout
+        // movement as player input too, overriding an active layout guard.
+        lastRealInputAtMs: realInputEvidence ? nowMs : state.lastRealInputAtMs,
         suppressedUntilMs: Number.NEGATIVE_INFINITY,
       },
       deliberate: true,
