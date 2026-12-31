@@ -8,6 +8,7 @@
     "story.checks_and_rolls",
     "story.records_failure",
     "story.speaker_labels",
+    "story.speaker_name_drawers",
     "story.turn_notes"
   ],
   "allowNotApplicable": []
