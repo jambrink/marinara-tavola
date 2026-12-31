@@ -1788,9 +1788,7 @@ export async function runCp7ArtProof(ctx) {
       "scene painting carries aria-hidden open badge",
     );
 
-    // Line B portrait source (sprite, not the line A assignment) is pinned by
-    // tests/art-host.test.mjs cross-line ancestry tests; the speaker-face check
-    // below compares the real DOM face against this Turn's /art portrait URL.
+    // Line B portrait source (sprite, not the line A assignment) is pinned by art-host tests.
 
     // Lightbox open from scene banner + Escape focus restore.
     await banner.scrollIntoViewIfNeeded();
@@ -1870,22 +1868,21 @@ export async function runCp7ArtProof(ctx) {
     );
     await waitForCondition(
       async () =>
-        element.evaluate((host) => {
-          const root = host.shadowRoot;
-          const text = (sel) => root?.querySelector(sel)?.textContent?.trim() ?? "";
+        element.evaluate((host, sel) => {
+          const story = host.shadowRoot?.querySelector(sel);
+          if (!story) return false;
+          const nameLine = story.querySelector("[data-testid^='speaker-nameline-']");
           return (
-            text('[data-testid="speaker-label-q1"]') === "Nerissa Vale" &&
-            text('[data-testid="speaker-label-q2"]') === "Not sure" &&
-            text('[data-testid="speaker-label-q3"]') === "You"
+            story.querySelectorAll("[data-testid^='speaker-label-q']").length === 3 &&
+            (nameLine?.textContent ?? "").trim() === "Nerissa Vale" &&
+            !(story.textContent ?? "").includes("Not sure")
           );
-        }),
+        }, lineBStorySelector),
       30_000,
-      "ready speaker labels q1 Nerissa Vale, q2 Not sure, q3 You rendered",
+      "ready labels render quote-word links and the Nerissa name line with no neutral label prose",
     );
 
-    // Minimum /art read: the portrait URL is the expected value for the real
-    // speaker-face <img> src comparison below. Route semantics stay in
-    // tests/art-host.test.mjs.
+    // Minimum /art read: the portrait URL feeds the real speaker-face <img> src comparison below.
     const artForSpeakerFace = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(lineBTurnId)}`,
     );
@@ -1908,30 +1905,30 @@ export async function runCp7ArtProof(ctx) {
           const rect = face?.getBoundingClientRect();
           const paragraphRect = paragraph?.getBoundingClientRect();
           return {
-            wrapFound: Boolean(story),
             faceCount: faces.length,
             faceTop: rect?.top ?? 0,
             paragraphTop: paragraphRect?.top ?? 0,
             width: rect?.width ?? 0,
             height: rect?.height ?? 0,
             float: face ? getComputedStyle(face).float : null,
-            ariaHidden: face?.getAttribute("aria-hidden") ?? null,
+            ariaLabel: face?.getAttribute("aria-label") ?? null,
+            hasOpenBadge: Boolean(face?.querySelector(".art-open-badge")),
             tabIndex: face ? face.getAttribute("tabindex") : null,
-            imgTabIndex: img ? img.getAttribute("tabindex") : null,
-            imgAlt: img ? img.getAttribute("alt") : null,
             imgSrc: img?.getAttribute("src") ?? null,
             imgLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
-            focusableInside: face
-              ? face.querySelectorAll(
-                  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
-                ).length
-              : 0,
           };
         };
         const story = root?.querySelector(args.storySel);
         const clone = story?.cloneNode(true);
         if (clone) {
-          for (const w of clone.querySelectorAll(".tavola-speaker-label-wrap")) w.remove();
+          // Strip only the new speaker elements: unwrap quote links (words stay), remove the rest.
+          for (const link of clone.querySelectorAll(".speaker-quote-link"))
+            link.replaceWith(...link.childNodes);
+          clone
+            .querySelectorAll(
+              ".speaker, .voice-face, [id^='speaker-quote-instruction'], .tavola-speaker-choices, .tavola-error-text",
+            )
+            .forEach((el) => el.remove());
         }
         const strippedP = clone ? [...clone.querySelectorAll("p")] : [];
         const storyText = story?.textContent ?? "";
@@ -1958,18 +1955,20 @@ export async function runCp7ArtProof(ctx) {
         turnId: lineBTurnId,
       },
     );
-    assert.equal(faceChecks.q1.wrapFound && faceChecks.q1.faceCount, 1, "q1 known speaker has one face");
-    assert.equal(faceChecks.q1.ariaHidden, "true");
+    assert.equal(faceChecks.q1.faceCount, 1, "q1 known speaker has one face");
+    assert.equal(
+      faceChecks.q1.ariaLabel,
+      "View Nerissa Vale's portrait",
+      "face button names the portrait action",
+    );
+    assert.equal(faceChecks.q1.hasOpenBadge, false, "speaker face carries no open badge");
     assert.equal(faceChecks.q1.tabIndex, "-1");
-    assert.equal(faceChecks.q1.imgTabIndex, "-1");
-    assert.equal(faceChecks.q1.imgAlt, "");
     assert.equal(
       faceChecks.q1.imgSrc,
       expectedNerissaFaceUrl,
       "q1 face uses same Turn's Nerissa portrait URL",
     );
     assert.equal(faceChecks.q1.imgLoaded, true);
-    assert.equal(faceChecks.q1.focusableInside, 0, "speaker face contains no focusable element");
     assert.equal(faceChecks.q1.width, 112, "desktop speaker face is r20 large width");
     assert.equal(faceChecks.q1.height, 140, "desktop speaker face is r20 large height");
     assert.equal(faceChecks.q1.float, "left", "desktop speaker face floats beside dialogue");
@@ -2004,6 +2003,37 @@ export async function runCp7ArtProof(ctx) {
     );
     await capture("cp7-speaker-faces-desktop-1440.png");
 
+    // The Play face button opens the ArtLightbox in figure mode on its current candidate.
+    const faceButton = element.locator(
+      `article[data-turn-id="${lineBTurnId}"] button.voice-face.figure-open[data-q="1"]`,
+    );
+    await faceButton.click();
+    await lightbox.waitFor({ state: "visible", timeout: 10_000 });
+    assert.deepEqual(
+      await lightbox.evaluate((node) => {
+        const img = node.querySelector('[data-testid="art-lightbox-img"]');
+        return {
+          figure: node.classList.contains("is-figure-mode"),
+          src: img?.getAttribute("src") ?? null,
+          fit: img ? getComputedStyle(img).objectFit : null,
+          badges: node.querySelectorAll(".art-open-badge").length,
+        };
+      }),
+      { figure: true, src: expectedNerissaFaceUrl, fit: "contain", badges: 0 },
+      "face lightbox: figure mode, current candidate, object-fit contain, no open badge",
+    );
+    await page.keyboard.press("Escape");
+    await waitForCondition(
+      async () =>
+        (await lightbox.count()) === 0 &&
+        (await element.evaluate((host) =>
+          Boolean(host.shadowRoot?.activeElement?.classList.contains("voice-face")),
+        )),
+      5_000,
+      "face lightbox Escape closes and restores focus to the face button",
+    );
+    ctx.assertions?.record("cp7_art.speaker_face_lightbox", "pass");
+
     // Speaker corrections keep working beside faces and update the face with zero model calls.
     const callsBeforeFaceCorr = provider.totalCalls();
     await element.locator('[data-testid="speaker-label-q1"]').click();
@@ -2011,30 +2041,31 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="speaker-choice-q1-unknown"]').click();
     await waitForCondition(
       async () =>
-        element.evaluate((host) => {
-          const root = host.shadowRoot;
-          const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
-          return btn?.textContent?.trim() === "Not sure" && !root?.querySelector('.voice-face[data-q="1"]');
-        }),
+        (await element
+          .locator(`article[data-turn-id="${lineBTurnId}"] button.voice-face[data-q="1"]`)
+          .count()) === 0 &&
+        (await element
+          .locator(`article[data-turn-id="${lineBTurnId}"] [data-testid^="speaker-nameline-"]`)
+          .count()) === 1,
       15_000,
-      "correcting q1 to Not sure removes its face and updates label",
+      "correcting q1 to unknown removes its name line entry and face",
     );
     await element.locator('[data-testid="speaker-label-q1"]').click();
     await element.locator('[data-testid="speaker-choices-q1"]').waitFor({ state: "visible", timeout: 5_000 });
     await element.locator(`[data-testid="speaker-choice-q1-${nerissaId}"]`).click();
     await waitForCondition(
       async () =>
-        element.evaluate((host) => {
-          const root = host.shadowRoot;
-          const btn = root?.querySelector('[data-testid="speaker-label-q1"]');
-          const img = root?.querySelector('.voice-face[data-q="1"] img');
+        element.evaluate((host, turnId) => {
+          const article = host.shadowRoot?.querySelector(`article[data-turn-id="${turnId}"]`);
+          const lines = [...(article?.querySelectorAll("[data-testid^='speaker-nameline-']") ?? [])];
+          const img = article?.querySelector('button.voice-face[data-q="1"] img');
           return (
-            btn?.textContent?.trim() === "Nerissa Vale" &&
+            lines.some((line) => (line.textContent ?? "").trim() === "Nerissa Vale") &&
             Boolean(img && img.complete && img.naturalWidth > 0)
           );
-        }),
+        }, lineBTurnId),
       15_000,
-      "correcting q1 back to Nerissa restores its face",
+      "correcting q1 back to Nerissa restores its name line entry and face",
     );
     assert.equal(
       provider.totalCalls(),
@@ -2065,7 +2096,7 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(await banner.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-cross-line-place-phone-390x700.png");
 
-    // Phone speaker faces beside attributed labels while speaker labels and Art are On.
+    // Phone speaker face beside the attributed name line while labels and Art are On.
     await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
       face.scrollIntoView({ block: "center", behavior: "instant" });
     });
@@ -2079,16 +2110,11 @@ export async function runCp7ArtProof(ctx) {
           ];
           return (
             faces.length === 1 &&
-            faces.every(
-              (f) =>
-                f.getAttribute("aria-hidden") === "true" &&
-                f.querySelector("img")?.complete &&
-                f.querySelector("img").naturalWidth > 0,
-            )
+            faces.every((f) => f.querySelector("img")?.complete && f.querySelector("img").naturalWidth > 0)
           );
         }, lineBTurnId),
       15_000,
-      "phone speaker faces loaded and decorative",
+      "phone speaker face loaded as a lightbox button",
     );
     await capture("cp7-speaker-faces-phone-390x700.png");
 
@@ -2102,11 +2128,7 @@ export async function runCp7ArtProof(ctx) {
       await element.locator('.voice-face[data-q="1"]').evaluate((face) => {
         face.scrollIntoView({ block: "center", behavior: "instant" });
       });
-      await browserProof.waitForScrollSettled(page); // Whole-root overflow check at 200% host text: the product CSS keeps
-      // every control (including the phone composer .compose-right controls:
-      // Ideas, Say/Do, Hide) inside the viewport at large host text, so the
-      // independent whole-root measureTavolaOverflow assertion applies here
-      // as everywhere else.
+      await browserProof.waitForScrollSettled(page); // Whole-root overflow check at 200% host text applies here as everywhere else.
       const overflowZoom = await browserProof.measureTavolaOverflow(page);
       assert.equal(
         overflowZoom.ok,
@@ -2570,7 +2592,7 @@ export async function runCp7ArtProof(ctx) {
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
 
     results.summary =
-      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; the correction-head Person drawer shows the explicit assignment portrait ahead of the linked avatar; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready labels for known people only (unknown and hidden have none and leak no name/ID), are aria-hidden and non-tabbable, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
+      "CP7 art foundation verified on stock Engine v2.5.4: creation and Settings share Art foundation with image picker, bounded art direction, exact cost copy, and honest no-picker/deleted-owner copy; Setup and Settings states (links, no introduced people, deleted owner, over-limit) verified with settled captures; owner links use listCharactersPage/listPersonas; linked art resolves with imageConnectionId null and zero model calls; the correction-head Person drawer shows the explicit assignment portrait ahead of the linked avatar; client image errors fall back to next URL then unmount whole figure trigger; fallback trigger opens lightbox on active URL and falls back to honest missing line; trigger is non-tabbable before load and focused failing trigger restores focus to person heading; large floated speaker faces appear beside attributed ready name lines for known people only (unknown and hidden have none and leak no name/ID), are real figure-open buttons with portrait aria-labels that open the figure-mode lightbox on the current candidate with Escape focus restore and no open badge, preserve prose text/italics and byte-for-byte unlabelled DOM, stay live through speaker corrections with zero model calls, and keep phone and 200% zoom layouts readable; original unlinked and unintroduced NPCs show no portrait; Art Off has zero images, initials, open badges, or figure buttons on desktop and 390x700 phone; margin faces are 60x60 round and scene/figure triggers show aria-hidden open badges; people-free place painting reuses across lines without covering prose and lightbox Escape restores focus to scene banner; phone Art On Here & Now, presence chips and figure lightbox verified; admin-secret-only <img> loads media:true and Engine media URLs while refusing non-media routes without CSRF.";
     results.campaignId = campaignId;
     results.lineATurnId = lineATurnId;
     results.lineBTurnId = lineBTurnId;
