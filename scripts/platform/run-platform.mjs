@@ -979,8 +979,7 @@ async function runSingleProcess() {
 // Focused runs (TAVOLA_PLATFORM_STEPS set), fast-tier runs, and lane children
 // (TAVOLA_PLATFORM_LANE_ID set) all use the serial single-process path.
 
-// Estimated per-step seconds from the rank6 accepted focused timings
-// (docs/evidence/tavola-ui/platform-harness/rank6-worker6/NOTES.md). Used only
+// Estimated per-step seconds from accepted focused-run timings. Used only
 // for lane balance; actual durations are measured and recorded per lane.
 const RANK6_ESTIMATED_SECONDS = {
   catalog: 0.03,
@@ -1176,14 +1175,24 @@ async function runParentOrchestrator() {
     });
   }
 
-  // Catalog, install, and secrets_scan run in every lane (each lane has its
-  // own Engine and its own scan). The merge deduplicates them; the parent adds
-  // its own secrets_scan over the merged evidence below.
+  // Catalog and install run in every lane (each lane has its own Engine). The
+  // merge deduplicates them. Per-lane secrets_scan records are excluded from
+  // the merged steps and collected under lane details; the parent adds one
+  // canonical secrets_scan over the merged evidence below.
   const merge = mergeLaneResults(laneResultsList, stepIds, {
-    deduplicateIds: ["catalog", "install", "secrets_scan"],
+    deduplicateIds: ["catalog", "install"],
+    excludeStepIds: ["secrets_scan"],
   });
 
-  // Build the parent results document.
+  // Build the parent results document. Per-lane secrets_scan records are
+  // attached to their lane entries under `excludedSteps` rather than merged
+  // as duplicate flow steps.
+  const lanesWithExcluded = merge.lanes.map((lane) => ({
+    ...lane,
+    ...(merge.excludedSteps[lane.laneId]?.length > 0
+      ? { excludedSteps: merge.excludedSteps[lane.laneId] }
+      : {}),
+  }));
   const parentResults = {
     schemaVersion: 1,
     generatedAt: startedAt,
@@ -1194,7 +1203,7 @@ async function runParentOrchestrator() {
     laneCount: activeLanes.length,
     wallDurationMs: wallMs,
     engine: { commit: null, version: null, capabilityApi: null },
-    lanes: merge.lanes,
+    lanes: lanesWithExcluded,
     mergeErrors: merge.errors,
     steps: merge.steps,
     outputIsolation: {

@@ -284,15 +284,35 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await openActiveCampaign(page, campaignId);
 
     // Select the existing local image model through the real shared picker.
-    const imageConnectionName = cp7.imageConnectionName ?? "CP7 Dedicated Image Model";
+    // The picker opens on the first account group, which is not necessarily
+    // this flow's account when another flow created an image connection
+    // earlier on the same Engine. Fill the search box first; when the active
+    // account has no match, the picker offers a "Search all accounts" button
+    // that switches to the cross-account pane. Click it, then pick the row.
+    const imageConnectionName = cp7.imageConnectionName ?? "CP8 Foundation Image Model";
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-connection-picker"]').click();
     const picker = page.locator(".connection-picker-dialog").first();
     await picker.waitFor({ state: "visible", timeout: 20_000 });
-    await picker
+    const search = picker.locator("[data-switcher-search]").first();
+    await search.waitFor({ state: "visible", timeout: 10_000 });
+    await search.fill(imageConnectionName);
+    const searchAll = picker.locator("[data-switcher-search-all]").first();
+    if (await searchAll.isVisible().catch(() => false)) {
+      await searchAll.click();
+    }
+    const row = picker
       .getByRole("button", { name: new RegExp(escapeRegExp(imageConnectionName), "u") })
-      .first()
-      .click();
+      .first();
+    await row.waitFor({ state: "visible", timeout: 15_000 }).catch(async (error) => {
+      const text = await picker.evaluate((node) =>
+        (node.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 1500),
+      );
+      throw new Error(`Image connection row "${imageConnectionName}" not found in picker search: ${text}`, {
+        cause: error,
+      });
+    });
+    await row.click();
     await picker.waitFor({ state: "hidden", timeout: 15_000 });
     await element.locator('[data-testid="settings-art-save"]').click();
     await element

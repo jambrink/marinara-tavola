@@ -20,7 +20,6 @@ import { createBrowserRegistry, createPageTails } from "../scripts/platform/harn
 import {
   buildLaneChildEnv,
   DEFAULT_LANE_COUNT,
-  DEFAULT_MUST_BE_SEPARATE,
   lanePortRange,
   mergeLaneResults,
   parseLaneCredentials,
@@ -1083,7 +1082,6 @@ test("partitionStepsIntoLanes assigns every step to exactly one lane", () => {
 test("partitionStepsIntoLanes keeps serialized-together steps in one lane", () => {
   const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3, {
     serializedTogether: [["cp7_art", "cp8_art"]],
-    mustBeSeparate: [],
   });
   const laneIndices = ["cp7_art", "cp8_art"].map((id) =>
     partitions.findIndex((lane) => lane.stepIds.includes(id)),
@@ -1094,35 +1092,14 @@ test("partitionStepsIntoLanes keeps serialized-together steps in one lane", () =
   );
 });
 
-test("partitionStepsIntoLanes separates must-be-separate steps into different lanes", () => {
-  assert.deepEqual(DEFAULT_MUST_BE_SEPARATE, [["cp7_art", "cp8_art"]]);
+test("partitionStepsIntoLanes assigns every step exactly once with default options", () => {
   assert.equal(DEFAULT_LANE_COUNT, 3);
   const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3);
-  const cp7Lane = partitions.findIndex((lane) => lane.stepIds.includes("cp7_art"));
-  const cp8Lane = partitions.findIndex((lane) => lane.stepIds.includes("cp8_art"));
-  assert.notEqual(cp7Lane, cp8Lane, "cp7_art and cp8_art are in different lanes by default");
-  assert.ok(cp7Lane >= 0, "cp7_art is assigned");
-  assert.ok(cp8Lane >= 0, "cp8_art is assigned");
-});
-
-test("partitionStepsIntoLanes rejects a must-be-separate group larger than the lane count", () => {
-  assert.throws(
-    () =>
-      partitionStepsIntoLanes(PARTITION_STEPS, 2, {
-        mustBeSeparate: [["cp7_art", "cp8_art", "story"]],
-      }),
-    /only 2 lanes/u,
-  );
-});
-
-test("partitionStepsIntoLanes rejects unknown must-be-separate steps", () => {
-  assert.throws(
-    () =>
-      partitionStepsIntoLanes(PARTITION_STEPS, 3, {
-        mustBeSeparate: [["cp7_art", "nonexistent"]],
-      }),
-    /not in the step list/u,
-  );
+  const allAssigned = partitions.flatMap((lane) => lane.stepIds);
+  const nonPrereq = PARTITION_STEPS.filter((id) => id !== "catalog" && id !== "install");
+  for (const id of nonPrereq) {
+    assert.equal(allAssigned.filter((assigned) => assigned === id).length, 1, `${id} assigned exactly once`);
+  }
 });
 
 test("partitionStepsIntoLanes balances by estimated seconds", () => {
@@ -1300,6 +1277,44 @@ test("mergeLaneResults records lane metadata", () => {
   assert.equal(merge.lanes[0].laneId, "lane-0");
   assert.equal(merge.lanes[0].status, "passed");
   assert.deepEqual(merge.lanes[0].stepIds, ["catalog", "install", "story"]);
+});
+
+test("mergeLaneResults excludes steps into excludedSteps keyed by lane", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story", "secrets_scan"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup", "secrets_scan"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+    excludeStepIds: ["secrets_scan"],
+  });
+  assert.equal(merge.ok, true);
+  // secrets_scan is not in the merged steps.
+  assert.ok(!merge.steps.some((s) => s.id === "secrets_scan"));
+  // Each lane's secrets_scan is collected under excludedSteps.
+  assert.equal(merge.excludedSteps["lane-0"].length, 1);
+  assert.equal(merge.excludedSteps["lane-0"][0].id, "secrets_scan");
+  assert.equal(merge.excludedSteps["lane-0"][0].laneId, "lane-0");
+  assert.equal(merge.excludedSteps["lane-1"].length, 1);
+  assert.equal(merge.excludedSteps["lane-1"][0].id, "secrets_scan");
+  // The merged steps are exactly the canonical flow steps.
+  assert.deepEqual(
+    merge.steps.map((s) => s.id),
+    ["catalog", "install", "setup", "story"],
+  );
+});
+
+test("mergeLaneResults without excludeStepIds merges all steps including secrets_scan", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story", "secrets_scan"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install", "secrets_scan"],
+  });
+  assert.equal(merge.ok, true);
+  // Without excludeStepIds, secrets_scan is deduplicated into the steps list.
+  assert.equal(merge.steps.filter((s) => s.id === "secrets_scan").length, 1);
 });
 
 // --- Lane child env building ---

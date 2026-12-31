@@ -15,13 +15,10 @@
 // (listen(0)) in the OS dynamic range, which does not overlap the registered
 // range, so they need no coordination.
 //
-// Step grouping: cp7_art and cp8_art must run in SEPARATE lanes. Both create
-// an image-model connection named "CP7 Dedicated Image Model" and related
-// fixtures. Running them sequentially on one Engine (the pre-rank7 serial
-// full-run order) makes cp8_art fail deterministically: the connection picker
-// cannot resolve the duplicate-named row. Each lane has its own isolated
-// Engine, so separate lanes give each step a fresh Engine where it passes.
-// Evidence: docs/evidence/tavola-ui/platform-harness/rank7-worker7/.
+// Step grouping: the partition balances steps across lanes by estimated
+// duration. Every flow owns its fixtures and uses unique names for its global
+// Engine resources, so any step can run after any other step on one Engine.
+// Lane assignment is a performance choice, not a fixture-isolation requirement.
 //
 // Merge: the parent reads each lane's platform-results.json, collects the step
 // records, and merges them into canonical full-step order. A missing or
@@ -37,11 +34,6 @@ export const REGISTERED_PORT_MAX = 39_000;
 // 8-10 minute target with margin. Two lanes project near ten minutes with no
 // margin for full-run variance, so three is the default.
 export const DEFAULT_LANE_COUNT = 3;
-
-// Steps that must run in separate lanes. cp7_art and cp8_art conflict when
-// run sequentially on one Engine (duplicate connection display name breaks
-// the cp8 connection picker); separate lanes give each a fresh Engine.
-export const DEFAULT_MUST_BE_SEPARATE = Object.freeze([["cp7_art", "cp8_art"]]);
 
 // Serialized-together groups are supported by the partition function for
 // steps that genuinely must share one Engine, but the default full-tier
@@ -74,11 +66,9 @@ export function lanePortRange(
 }
 
 // Partitions step ids into lanes. Every step appears in exactly one lane.
-// Steps listed together in `serializedTogether` land in the same lane. Steps
-// listed in `mustBeSeparate` groups land in different lanes. The greedy
-// balance assigns each step (or serialized group) to the lane with the lowest
-// current estimated weight, using `estimatedSeconds` when provided, while
-// respecting the separation constraint.
+// Steps listed together in `serializedTogether` land in the same lane. The
+// greedy balance assigns each step (or serialized group) to the lane with the
+// lowest current estimated weight, using `estimatedSeconds` when provided.
 //
 // `catalog` and `install` are prerequisites of every browser flow. Each lane
 // that runs any flow must run them against its own Engine, so the partition
@@ -86,14 +76,12 @@ export function lanePortRange(
 // is true (the default).
 //
 // Returns an array of { laneIndex, stepIds } in lane order. Throws when a
-// serialized group names an unknown step, when a step appears in two
-// serialized groups, or when a must-be-separate group cannot be satisfied
-// (fewer lanes than group members).
+// serialized group names an unknown step or when a step appears in two
+// serialized groups.
 export function partitionStepsIntoLanes(stepIds, laneCount, options = {}) {
   const {
     estimatedSeconds = {},
     serializedTogether = DEFAULT_SERIALIZED_TOGETHER,
-    mustBeSeparate = DEFAULT_MUST_BE_SEPARATE,
     includePrerequisites = true,
     prerequisiteIds = ["catalog", "install"],
   } = options;
@@ -125,21 +113,6 @@ export function partitionStepsIntoLanes(stepIds, laneCount, options = {}) {
     groups.push([id]);
   }
 
-  // Map each step to its must-be-separate group index (or -1).
-  const separateGroupOf = new Map();
-  for (let g = 0; g < mustBeSeparate.length; g += 1) {
-    const members = mustBeSeparate[g];
-    if (members.length > laneCount) {
-      throw new Error(
-        `Must-be-separate group [${members.join(", ")}] has ${members.length} members but only ${laneCount} lanes.`,
-      );
-    }
-    for (const id of members) {
-      if (!known.has(id)) throw new Error(`Must-be-separate step "${id}" is not in the step list.`);
-      separateGroupOf.set(id, g);
-    }
-  }
-
   const groupWeight = (group) => group.reduce((sum, id) => sum + (Number(estimatedSeconds[id]) || 0), 0);
 
   // Sort groups by descending weight so the greedy balance places the
@@ -150,27 +123,13 @@ export function partitionStepsIntoLanes(stepIds, laneCount, options = {}) {
 
   const laneWeights = new Array(laneCount).fill(0);
   const laneGroups = Array.from({ length: laneCount }, () => []);
-  // Track which lanes already hold a member of each must-be-separate group.
-  const separateLanesUsed = mustBeSeparate.map(() => new Set());
-
   for (const entry of sorted) {
-    // The separation group of this entry's first step (all steps in a
-    // serialized group share the same constraint; serialized groups and
-    // must-be-separate groups must not overlap).
-    const sepGroup = separateGroupOf.get(entry.group[0]) ?? -1;
-    let target = -1;
-    for (let i = 0; i < laneCount; i += 1) {
-      if (sepGroup >= 0 && separateLanesUsed[sepGroup].has(i)) continue;
-      if (target === -1 || laneWeights[i] < laneWeights[target]) target = i;
-    }
-    if (target === -1) {
-      throw new Error(
-        `Cannot place step "${entry.group[0]}": all lanes already hold a must-be-separate sibling.`,
-      );
+    let target = 0;
+    for (let i = 1; i < laneCount; i += 1) {
+      if (laneWeights[i] < laneWeights[target]) target = i;
     }
     laneGroups[target].push(entry.group);
     laneWeights[target] += entry.weight;
-    if (sepGroup >= 0) separateLanesUsed[sepGroup].add(target);
   }
 
   return laneGroups.map((groupsInLane, laneIndex) => {
@@ -201,17 +160,24 @@ export function partitionStepsIntoLanes(stepIds, laneCount, options = {}) {
 // own Engine. Pass them in `deduplicateIds` so the merge keeps the first
 // occurrence and does not report a duplicate.
 //
-// Returns { ok, steps, lanes, errors }. `steps` is the merged step record list
-// in the order of `expectedStepIds` followed by any extra records (for
-// example the per-lane secrets_scan) appended after. `lanes` records each
-// lane's id, status, duration, and step ids.
+// Steps listed in `excludeStepIds` are collected under `excludedSteps` (keyed
+// by lane id) instead of being merged into the steps list. The parent uses
+// this for per-lane secrets_scan records: each lane scans its own evidence,
+// and the parent adds one canonical secrets_scan over the merged evidence.
+//
+// Returns { ok, steps, lanes, errors, excludedSteps }. `steps` is the merged
+// step record list in the order of `expectedStepIds` followed by any extra
+// records appended after. `lanes` records each lane's id, status, duration,
+// and step ids. `excludedSteps` maps lane id to the excluded step records.
 export function mergeLaneResults(laneResultsList, expectedStepIds, options = {}) {
-  const { deduplicateIds = [] } = options;
+  const { deduplicateIds = [], excludeStepIds = [] } = options;
   const dedupSet = new Set(deduplicateIds);
+  const excludeSet = new Set(excludeStepIds);
   const errors = [];
   const lanes = [];
   const stepsById = new Map();
   const duplicates = new Set();
+  const excludedSteps = {};
 
   for (const laneResult of laneResultsList) {
     const laneId = laneResult.laneId ?? "unknown";
@@ -232,6 +198,10 @@ export function mergeLaneResults(laneResultsList, expectedStepIds, options = {})
       errors.push(`Lane ${laneId} reported status ${laneStatus}.`);
     }
     for (const step of laneSteps) {
+      if (excludeSet.has(step.id)) {
+        (excludedSteps[laneId] ??= []).push({ ...step, laneId });
+        continue;
+      }
       if (stepsById.has(step.id)) {
         if (dedupSet.has(step.id)) continue;
         duplicates.add(step.id);
@@ -255,13 +225,12 @@ export function mergeLaneResults(laneResultsList, expectedStepIds, options = {})
     merged.push(entry);
     stepsById.delete(id);
   }
-  // Extra records (for example per-lane secrets_scan entries) append after the
-  // canonical steps, keyed by lane to stay distinct.
+  // Extra records append after the canonical steps.
   for (const [id, entry] of stepsById) {
     merged.push(entry);
   }
 
-  return { ok: errors.length === 0, steps: merged, lanes, errors };
+  return { ok: errors.length === 0, steps: merged, lanes, errors, excludedSteps };
 }
 
 // Builds the environment for one lane child process. The parent sets these

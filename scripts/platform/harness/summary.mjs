@@ -94,6 +94,9 @@ export function summaryMarkdown(results) {
       lines.push(
         `- ${lane.laneId}: ${lane.status} (${lane.durationMs ?? "?"} ms; steps: ${(lane.stepIds ?? []).join(", ")})`,
       );
+      for (const excluded of lane.excludedSteps ?? []) {
+        lines.push(`  - ${excluded.id}: ${excluded.status} (${excluded.durationMs ?? "?"} ms, lane-local)`);
+      }
     }
     lines.push("");
   }

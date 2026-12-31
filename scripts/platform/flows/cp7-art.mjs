@@ -313,6 +313,18 @@ async function selectImageConnectionInPicker(page, element, connectionName, butt
   await element.locator(`[data-testid="${buttonTestId}"]`).click();
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
+  // The picker opens on the first account group, which is not necessarily
+  // this flow's account when another flow created an image connection
+  // earlier on the same Engine. Fill the search box first; when the active
+  // account has no match, the picker offers a "Search all accounts" button
+  // that switches to the cross-account pane. Click it, then pick the row.
+  const search = dialog.locator("[data-switcher-search]").first();
+  await search.waitFor({ state: "visible", timeout: 10_000 });
+  await search.fill(connectionName);
+  const searchAll = dialog.locator("[data-switcher-search-all]").first();
+  if (await searchAll.isVisible().catch(() => false)) {
+    await searchAll.click();
+  }
   const row = dialog.getByRole("button", { name: new RegExp(escapeRe(connectionName), "u") }).first();
   await row.waitFor({ state: "visible", timeout: 20_000 }).catch(async (error) => {
     const text = await dialog.evaluate((node) => (node.textContent ?? "").slice(0, 1000));
@@ -2674,8 +2686,10 @@ export async function setupCp8ArtFoundation(ctx) {
   assert.ok(provider, "scripted provider available for the CP8 foundation");
 
   // Local-only image connection row on a loopback base URL. CP8 selects it
-  // through the real shared picker; the foundation never calls it.
-  const imageRowName = "CP7 Dedicated Image Model";
+  // through the real shared picker; the foundation never calls it. The name
+  // is CP8-specific so it never collides with the CP7 proof's own image row
+  // when both run on one Engine.
+  const imageRowName = "CP8 Foundation Image Model";
   const accountRes = await ctx.api("/api/connection-accounts", {
     method: "POST",
     body: {
