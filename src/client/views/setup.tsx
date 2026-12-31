@@ -31,13 +31,14 @@ import {
   buildSetupCreateInput,
   buildSetupPatchInput,
   CAMPAIGN_FIELD_LAYOUT,
-  campaignDraftFromDefaults,
+  campaignDraftFillUntouchedFromDefaults,
   campaignDraftStorageKey,
   campaignFieldsOverLimit,
   campaignStateLabel,
   campaignToDraft,
   clipText,
   clientError,
+  connectionConfirmedUnavailable,
   decideOpeningStartError,
   decideOpeningStartPayload,
   decideSetupJobResume,
@@ -70,6 +71,7 @@ import {
   recordsModelDisplayLabel,
   saveAsDefaultChoices,
   saveAsDefaultVisible,
+  saveAsDefaultWriteNeeded,
   serializeCampaignDraft,
   serializeOpeningState,
   serializeSetupScratch,
@@ -98,6 +100,7 @@ import {
   type CampaignDraftState,
   type CampaignState,
   type CampaignTextField,
+  type ConnectionLookup,
   type MappedError,
   type OpeningStartDecision,
   type SetupScratch,
@@ -256,10 +259,18 @@ export function SetupView({
   const [speakerBusy, setSpeakerBusy] = useState(false);
   const [speakerError, setSpeakerError] = useState<MappedError | null>(null);
   const [speakerNotice, setSpeakerNotice] = useState<string | null>(null);
-  const connectionResponse = useConnectionModel(draft.narratorConnectionId);
-  const planningConnectionResponse = useConnectionModel(draft.planConnectionId);
-  const recordsConnectionResponse = useConnectionModel(draft.recordsConnectionId);
-  const speakerConnectionResponse = useConnectionModel(draft.speakerConnectionId);
+  const { lookup: connectionLookup, revalidate: revalidateConnection } = useConnectionModel(
+    draft.narratorConnectionId,
+  );
+  const { lookup: planningConnectionLookup, revalidate: revalidatePlanningConnection } = useConnectionModel(
+    draft.planConnectionId,
+  );
+  const { lookup: recordsConnectionLookup, revalidate: revalidateRecordsConnection } = useConnectionModel(
+    draft.recordsConnectionId,
+  );
+  const { lookup: speakerConnectionLookup, revalidate: revalidateSpeakerConnection } = useConnectionModel(
+    draft.speakerConnectionId,
+  );
   const scratchRef = useRef(scratch);
   scratchRef.current = scratch;
   const revisionRef = useRef<number | null>(revision);
@@ -314,7 +325,13 @@ export function SetupView({
                 narratorConnectionId: stored.narratorConnectionId ?? base.narratorConnectionId,
                 recordsConnectionId: stored.recordsConnectionId,
                 planConnectionId: stored.planConnectionId,
-                speakerConnectionId: stored.speakerConnectionId ?? base.speakerConnectionId,
+                // Only a legacy stored draft with no speaker key inherits the
+                // campaign's Speaker value. A current draft that stores an
+                // explicit null (Speaker Off) keeps it through reload and a
+                // failed save.
+                speakerConnectionId: stored.legacySpeakerKeyAbsent
+                  ? (stored.speakerConnectionId ?? base.speakerConnectionId)
+                  : stored.speakerConnectionId,
                 storeRawModelOutput: stored.storeRawModelOutput,
                 defaultSources: stored.defaultSources,
                 saveAsDefault: stored.saveAsDefault,
@@ -364,7 +381,9 @@ export function SetupView({
   // Tavola settings defaults. A genuinely new draft copies them exactly once
   // when this read settles; existing stored drafts and saved campaigns never
   // re-derive from later default changes. A failed read leaves Setup usable
-  // with manual choices and keeps every manual edit on Retry.
+  // with manual choices and keeps the defaults copy pending: on Retry every
+  // still-untouched row (including Image and Debug) receives the default
+  // while manual choices made during the outage are preserved.
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
@@ -378,11 +397,12 @@ export function SetupView({
         setSettingsStatus("ready");
         if (awaitingDefaultsRef.current) {
           awaitingDefaultsRef.current = false;
-          setDraft((previous) => campaignDraftFromDefaults(previous.fields, response.settings));
-          setArtDraft((previous) => ({
-            ...previous,
-            imageConnectionId: response.settings.imageConnectionId,
-          }));
+          setDraft((previous) => campaignDraftFillUntouchedFromDefaults(previous, response.settings));
+          setArtDraft((previous) =>
+            previous.imageConnectionId === null
+              ? { ...previous, imageConnectionId: response.settings.imageConnectionId }
+              : previous,
+          );
           setImageFromDefaults(true);
           setStatus("ready");
         }
@@ -391,8 +411,10 @@ export function SetupView({
         if (cancelled || controller.signal.aborted) return;
         setSettingsError(toMappedError(error));
         setSettingsStatus("error");
+        // Keep awaitingDefaultsRef set: a later Retry that succeeds still
+        // fills the untouched rows. The draft stays usable with manual
+        // choices in the meantime.
         if (awaitingDefaultsRef.current) {
-          awaitingDefaultsRef.current = false;
           setStatus("ready");
         }
       });
@@ -617,17 +639,18 @@ export function SetupView({
   const formValidation = setupFormValidation(draft.fields, scratch.pitchDraft, draft.narratorConnectionId);
   // A confirmed-unavailable connection in a required role blocks starting with
   // a role-specific Choose path; Planning and Records can instead return to
-  // Same as Narrator, and Speaker labels may stay Off. There is never a silent
-  // substitute model.
+  // Same as Narrator, and Speaker labels may stay Off. A lookup error is not
+  // a confirmed unavailability and never blocks a start; the row offers
+  // Revalidate instead. There is never a silent substitute model.
   const unavailableRole = (
     role: "Narrator" | "Planning" | "Records",
     value: string | null,
-    response: { model?: unknown; available?: unknown } | null,
-  ): string | null => (value !== null && response !== null && response.available === false ? role : null);
+    lookup: ConnectionLookup,
+  ): string | null => (value !== null && connectionConfirmedUnavailable(lookup) ? role : null);
   const unavailableStartRoles = [
-    unavailableRole("Narrator", draft.narratorConnectionId, connectionResponse),
-    unavailableRole("Planning", draft.planConnectionId, planningConnectionResponse),
-    unavailableRole("Records", draft.recordsConnectionId, recordsConnectionResponse),
+    unavailableRole("Narrator", draft.narratorConnectionId, connectionLookup),
+    unavailableRole("Planning", draft.planConnectionId, planningConnectionLookup),
+    unavailableRole("Records", draft.recordsConnectionId, recordsConnectionLookup),
   ].filter((role): role is string => role !== null);
   const startBlockedByUnavailable = unavailableStartRoles.length > 0;
   const unavailableStartMessage =
@@ -663,18 +686,26 @@ export function SetupView({
   // role with a concrete connection and a still-missing default updates the
   // global settings through one CAS write. The campaign save has already
   // succeeded, so a settings conflict or failure never loses campaign edits;
-  // it only reports that the defaults were not saved.
-  const applySaveAsDefault = async (currentDraft: CampaignDraftState, currentArt: ArtFoundationDraft) => {
-    if (settingsStatus !== "ready" || !tavolaSettings) return;
+  // it only reports that the defaults were not saved. Returns the outcome so
+  // the caller can set status copy that distinguishes the campaign result
+  // from the defaults result. A failed write stays retryable: the checkbox
+  // remains checked and the default remains missing, so the next Save runs
+  // this again even when the campaign patch is empty.
+  const applySaveAsDefault = async (
+    currentDraft: CampaignDraftState,
+    currentArt: ArtFoundationDraft,
+  ): Promise<"saved" | "failed" | "skipped"> => {
+    if (settingsStatus !== "ready" || !tavolaSettings) return "skipped";
     const choices = saveAsDefaultChoices(currentDraft, currentArt.imageConnectionId, tavolaSettings);
     const body = buildSaveAsDefaultSettingsBody(tavolaSettings, tavolaSettingsRevision, choices);
-    if (!body) return;
+    if (!body) return "skipped";
     try {
       const response = await putTavolaSettings(body);
       setTavolaSettings(response.settings);
       setTavolaSettingsRevision(response.revision);
       setDefaultsNotice("Saved as Tavola defaults for new campaigns.");
       announce("Saved as Tavola defaults for new campaigns.");
+      return "saved";
     } catch (error: unknown) {
       const mapped = toMappedError(error);
       // Re-read so a later save uses the current revision and sees the latest
@@ -688,10 +719,11 @@ export function SetupView({
       }
       const message =
         mapped.kind === "conflict"
-          ? "The Tavola default was not saved because the settings changed elsewhere. Your campaign was saved."
-          : "The Tavola default was not saved. Your campaign was saved.";
+          ? "The Tavola default was not saved because the settings changed elsewhere. Your campaign was saved. Save again to retry the default."
+          : "The Tavola default was not saved. Your campaign was saved. Save again to retry the default.";
       setDefaultsNotice(message);
       announce(message);
+      return "failed";
     }
   };
 
@@ -740,6 +772,24 @@ export function SetupView({
       const { patch, changeCount } = buildSetupPatchInput(campaign, draft, revision, targetPitch);
       const artChange = buildArtSetupPatch(campaign, artDraft);
       if (changeCount + artChange.changeCount === 0) {
+        // A zero-campaign-change Save still runs a pending Save-as-default
+        // write: the player toggled only a checkbox, or a previous defaults
+        // write failed and stays retryable. The campaign is untouched; only
+        // the global settings write runs.
+        if (saveAsDefaultWriteNeeded(draft, artDraft.imageConnectionId, tavolaSettings)) {
+          const outcome = await applySaveAsDefault(draft, artDraft);
+          if (notifySaved) {
+            const notice =
+              outcome === "saved"
+                ? "No campaign changes. Tavola defaults saved."
+                : outcome === "failed"
+                  ? "No campaign changes. The Tavola default was not saved; save again to retry."
+                  : "No changes to save.";
+            setSaveNotice(notice);
+            announce(notice);
+          }
+          return { ok: true, campaignId: campaign.id, revision };
+        }
         if (notifySaved) {
           setSaveNotice("No changes to save.");
           announce("No changes to save.");
@@ -2185,19 +2235,32 @@ export function SetupView({
                     <span className="tavola-label">Narrator model: </span>
                     <span data-testid="setup-narrator-model">
                       <span data-testid="setup-connection-value">
-                        {connectionValueLabel(connectionResponse, draft.narratorConnectionId)}
+                        {connectionValueLabel(connectionLookup, draft.narratorConnectionId)}
                       </span>
                     </span>
                   </p>
                   {draft.defaultSources.narrator ? (
                     <FromTavolaSettingsNote testId="setup-narrator-from-defaults" />
                   ) : null}
-                  {draft.narratorConnectionId !== null &&
-                  connectionResponse !== null &&
-                  connectionResponse.available === false ? (
+                  {draft.narratorConnectionId !== null && connectionConfirmedUnavailable(connectionLookup) ? (
                     <p className="tavola-notice" data-testid="setup-narrator-unavailable">
                       Connection unavailable. Choose another connection.
                     </p>
+                  ) : null}
+                  {draft.narratorConnectionId !== null && connectionLookup.status === "error" ? (
+                    <div className="tavola-notice" data-testid="setup-narrator-lookup-error">
+                      <p>The connection could not be checked. It may still be available.</p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="setup-narrator-revalidate"
+                          onClick={revalidateConnection}
+                          disabled={busy}
+                        >
+                          Revalidate
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
@@ -2260,22 +2323,32 @@ export function SetupView({
                   <p>
                     <span className="tavola-label">Planning model: </span>
                     <span data-testid="setup-planning-selection-model">
-                      {recordsModelDisplayLabel(
-                        planningConnectionResponse,
-                        draft.planConnectionId,
-                        "planning",
-                      )}
+                      {recordsModelDisplayLabel(planningConnectionLookup, draft.planConnectionId, "planning")}
                     </span>
                   </p>
                   {draft.defaultSources.planning ? (
                     <FromTavolaSettingsNote testId="setup-planning-from-defaults" />
                   ) : null}
                   {draft.planConnectionId !== null &&
-                  planningConnectionResponse !== null &&
-                  planningConnectionResponse.available === false ? (
+                  connectionConfirmedUnavailable(planningConnectionLookup) ? (
                     <p className="tavola-notice" data-testid="setup-planning-unavailable">
                       Connection unavailable. Choose another connection or use Same as Narrator.
                     </p>
+                  ) : null}
+                  {draft.planConnectionId !== null && planningConnectionLookup.status === "error" ? (
+                    <div className="tavola-notice" data-testid="setup-planning-lookup-error">
+                      <p>The connection could not be checked. It may still be available.</p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="setup-planning-revalidate"
+                          onClick={revalidatePlanningConnection}
+                          disabled={busy}
+                        >
+                          Revalidate
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
@@ -2350,18 +2423,32 @@ export function SetupView({
                   <p>
                     <span className="tavola-label">Records model: </span>
                     <span data-testid="setup-records-selection-model">
-                      {recordsModelDisplayLabel(recordsConnectionResponse, draft.recordsConnectionId)}
+                      {recordsModelDisplayLabel(recordsConnectionLookup, draft.recordsConnectionId)}
                     </span>
                   </p>
                   {draft.defaultSources.records ? (
                     <FromTavolaSettingsNote testId="setup-records-from-defaults" />
                   ) : null}
                   {draft.recordsConnectionId !== null &&
-                  recordsConnectionResponse !== null &&
-                  recordsConnectionResponse.available === false ? (
+                  connectionConfirmedUnavailable(recordsConnectionLookup) ? (
                     <p className="tavola-notice" data-testid="setup-records-unavailable">
                       Connection unavailable. Choose another connection or use Same as Narrator.
                     </p>
+                  ) : null}
+                  {draft.recordsConnectionId !== null && recordsConnectionLookup.status === "error" ? (
+                    <div className="tavola-notice" data-testid="setup-records-lookup-error">
+                      <p>The connection could not be checked. It may still be available.</p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="setup-records-revalidate"
+                          onClick={revalidateRecordsConnection}
+                          disabled={busy}
+                        >
+                          Revalidate
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">
@@ -2436,18 +2523,32 @@ export function SetupView({
                   <p>
                     <span className="tavola-label">Speaker labels model: </span>
                     <span data-testid="setup-speaker-selection-model">
-                      {speakerConnectionDisplayLabel(speakerConnectionResponse, draft.speakerConnectionId)}
+                      {speakerConnectionDisplayLabel(speakerConnectionLookup, draft.speakerConnectionId)}
                     </span>
                   </p>
                   {draft.defaultSources.speaker ? (
                     <FromTavolaSettingsNote testId="setup-speaker-from-defaults" />
                   ) : null}
                   {draft.speakerConnectionId !== null &&
-                  speakerConnectionResponse !== null &&
-                  speakerConnectionResponse.available === false ? (
+                  connectionConfirmedUnavailable(speakerConnectionLookup) ? (
                     <p className="tavola-notice" data-testid="setup-speaker-unavailable">
                       Connection unavailable. Choose another connection or turn labels Off.
                     </p>
+                  ) : null}
+                  {draft.speakerConnectionId !== null && speakerConnectionLookup.status === "error" ? (
+                    <div className="tavola-notice" data-testid="setup-speaker-lookup-error">
+                      <p>The connection could not be checked. It may still be available.</p>
+                      <div className="tavola-actions">
+                        <button
+                          type="button"
+                          data-testid="setup-speaker-revalidate"
+                          onClick={revalidateSpeakerConnection}
+                          disabled={busy}
+                        >
+                          Revalidate
+                        </button>
+                      </div>
+                    </div>
                   ) : null}
                   {typeof pickConnection !== "function" ? (
                     <p className="tavola-notice">

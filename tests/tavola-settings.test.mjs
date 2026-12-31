@@ -8,6 +8,7 @@ import {
   buildSaveAsDefaultSettingsBody,
   buildSetupCreateInput,
   buildSetupPatchInput,
+  campaignDraftFillUntouchedFromDefaults,
   campaignDraftFromDefaults,
   campaignToDraft,
   emptyCampaignDraft,
@@ -16,6 +17,7 @@ import {
   parseStoredRoute,
   saveAsDefaultChoices,
   saveAsDefaultVisible,
+  saveAsDefaultWriteNeeded,
   setDraftSaveAsDefault,
   serializeCampaignDraft,
   serializeStoredRoute,
@@ -25,7 +27,6 @@ import {
   tavaSettingsDirty,
   tavaSettingsEditBegin,
   tavaSettingsEditDiscard,
-  tavaSettingsEditReload,
   tavaSettingsEditSaveConflict,
   tavaSettingsEditSaveFailure,
   tavaSettingsEditSaveStart,
@@ -174,42 +175,6 @@ test("changing defaults never changes an existing campaign or stored draft", () 
   assert.equal(tavaRoleDefault(laterDefaults, "narrator"), "conn-new");
 });
 
-test("save-as-default shows only for a missing default with a concrete value", () => {
-  const withDefaults = settings();
-  assert.equal(saveAsDefaultVisible(withDefaults, "narrator", "conn-x"), false);
-  assert.equal(saveAsDefaultVisible(withDefaults, "narrator", null), false);
-  const missing = settings({ narratorConnectionId: null, speakerConnectionId: null });
-  assert.equal(saveAsDefaultVisible(missing, "narrator", "conn-x"), true);
-  assert.equal(saveAsDefaultVisible(missing, "narrator", null), false);
-  assert.equal(saveAsDefaultVisible(missing, "speaker", "conn-x"), true);
-  assert.equal(saveAsDefaultVisible(missing, "speaker", null), false);
-  assert.equal(saveAsDefaultVisible(null, "narrator", "conn-x"), false);
-});
-
-test("one CAS body carries every checked role and preserves hidden fields", () => {
-  const read = settings();
-  const body = buildSaveAsDefaultSettingsBody(read, 3, [
-    { role: "narrator", value: "conn-new-narrator" },
-    { role: "speaker", value: "conn-new-speaker" },
-    { role: "planning", value: null },
-  ]);
-  assert.ok(body);
-  assert.equal(body.expectedRevision, 3);
-  assert.equal(body.narratorConnectionId, "conn-new-narrator");
-  assert.equal(body.speakerConnectionId, "conn-new-speaker");
-  // Unchecked and null choices keep the read values, including the fields the
-  // Setup screen never renders.
-  assert.equal(body.planConnectionId, null);
-  assert.equal(body.recordsConnectionId, "conn-records");
-  assert.equal(body.imageConnectionId, "conn-image");
-  assert.equal(body.paintAutomatically, true);
-  assert.equal(body.portraits, "two");
-  assert.equal(body.storeRawModelOutput, false);
-  // Nothing to change answers null so no write runs.
-  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, [{ role: "narrator", value: "conn-narrator" }]), null);
-  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, []), null);
-});
-
 test("setup create and patch carry the speaker connection", () => {
   const draft = { ...emptyCampaignDraft(), speakerConnectionId: "conn-speaker" };
   const create = buildSetupCreateInput(draft, "pitch");
@@ -285,7 +250,7 @@ test("the settings edit state keeps every edit through failure and conflict", ()
   const discarded = tavaSettingsEditDiscard(conflicted);
   assert.equal(discarded.edit.narratorConnectionId, "conn-narrator");
   assert.equal(tavaSettingsDirty(discarded), false);
-  const reloaded = tavaSettingsEditReload(conflicted, settings({ narratorConnectionId: "conn-latest" }), 9);
+  const reloaded = tavaSettingsEditBegin(settings({ narratorConnectionId: "conn-latest" }), 9);
   assert.equal(reloaded.edit.narratorConnectionId, "conn-latest");
   assert.equal(reloaded.revision, 9);
   assert.equal(reloaded.status, "idle");
@@ -329,7 +294,7 @@ test("save-as-default offers every role with a missing default and a concrete va
   assert.equal(saveAsDefaultVisible(null, "image", "conn-x"), false);
 });
 
-test("one CAS body carries all five checked roles and preserves hidden fields", () => {
+test("one CAS body carries all five checked roles, preserves hidden fields, and answers null when nothing changes", () => {
   const missing = settings({
     narratorConnectionId: null,
     planConnectionId: null,
@@ -364,6 +329,26 @@ test("one CAS body carries all five checked roles and preserves hidden fields", 
   assert.equal(body.paintAutomatically, true);
   assert.equal(body.portraits, "two");
   assert.equal(body.storeRawModelOutput, false);
+
+  // A partial update changes only the named roles; null choices and
+  // unchanged values keep the read values.
+  const read = settings();
+  const partial = buildSaveAsDefaultSettingsBody(read, 3, [
+    { role: "narrator", value: "conn-new-narrator" },
+    { role: "speaker", value: "conn-new-speaker" },
+    { role: "planning", value: null },
+  ]);
+  assert.ok(partial);
+  assert.equal(partial.expectedRevision, 3);
+  assert.equal(partial.narratorConnectionId, "conn-new-narrator");
+  assert.equal(partial.speakerConnectionId, "conn-new-speaker");
+  assert.equal(partial.planConnectionId, null);
+  assert.equal(partial.recordsConnectionId, "conn-records");
+  assert.equal(partial.imageConnectionId, "conn-image");
+
+  // Nothing to change answers null so no write runs.
+  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, [{ role: "narrator", value: "conn-narrator" }]), null);
+  assert.equal(buildSaveAsDefaultSettingsBody(read, 3, []), null);
 });
 
 test("unchecked roles and non-concrete choices save no default", () => {
@@ -446,4 +431,123 @@ test("save-as-default choices survive draft writes, legacy drafts, and rebuilds"
   assert.equal(toggled.saveAsDefault.planning, false);
   assert.equal(toggled.saveAsDefault.narrator, true);
   assert.equal(rebuilt.saveAsDefault.planning, true);
+});
+
+test("save-as-default write stays needed after a failed write and clears after success", () => {
+  // A checked role with a concrete connection and a missing default needs a
+  // write, so a zero-campaign-change Save still runs it (checkbox-only save
+  // or retry after a failed defaults PUT).
+  const missing = settings({
+    narratorConnectionId: null,
+    planConnectionId: null,
+    recordsConnectionId: null,
+    speakerConnectionId: null,
+    imageConnectionId: null,
+  });
+  const draft = {
+    ...emptyCampaignDraft(),
+    narratorConnectionId: "conn-n",
+    saveAsDefault: { narrator: true, planning: true, records: true, speaker: true, image: true },
+  };
+  assert.equal(saveAsDefaultWriteNeeded(draft, null, missing), true);
+
+  // After a successful write the default exists; no write is needed.
+  const afterSuccess = settings({ narratorConnectionId: "conn-n" });
+  assert.equal(saveAsDefaultWriteNeeded(draft, null, afterSuccess), false);
+
+  // Unchecking the only concrete role clears the pending write.
+  const unchecked = setDraftSaveAsDefault(draft, "narrator", false);
+  assert.equal(saveAsDefaultWriteNeeded(unchecked, null, missing), false);
+
+  // A null settings read (still loading or failed) never triggers a write.
+  assert.equal(saveAsDefaultWriteNeeded(draft, null, null), false);
+
+  // A checked role with no concrete value saves nothing.
+  const noValue = { ...emptyCampaignDraft() };
+  assert.equal(saveAsDefaultWriteNeeded(noValue, null, missing), false);
+
+  // The image role reads from the art draft, not the campaign draft.
+  const imageOnly = {
+    ...emptyCampaignDraft(),
+    saveAsDefault: { narrator: false, planning: false, records: false, speaker: false, image: true },
+  };
+  assert.equal(saveAsDefaultWriteNeeded(imageOnly, "conn-img", missing), true);
+  assert.equal(saveAsDefaultWriteNeeded(imageOnly, null, missing), false);
+});
+
+test("defaults fill on Retry preserves manual edits made during the outage", () => {
+  const defaults = settings({
+    narratorConnectionId: "conn-default-n",
+    planConnectionId: "conn-default-p",
+    recordsConnectionId: "conn-default-r",
+    speakerConnectionId: "conn-default-s",
+    imageConnectionId: "conn-default-i",
+    storeRawModelOutput: false,
+  });
+
+  // Untouched new draft: every row receives the default.
+  const untouched = campaignDraftFillUntouchedFromDefaults(emptyCampaignDraft(), defaults);
+  assert.equal(untouched.narratorConnectionId, "conn-default-n");
+  assert.equal(untouched.planConnectionId, "conn-default-p");
+  assert.equal(untouched.recordsConnectionId, "conn-default-r");
+  assert.equal(untouched.speakerConnectionId, "conn-default-s");
+  assert.equal(untouched.storeRawModelOutput, false);
+  assert.deepEqual(untouched.defaultSources, {
+    narrator: true,
+    planning: true,
+    records: true,
+    speaker: true,
+    debug: true,
+  });
+
+  // Manual edits during the outage are preserved; only untouched rows fill.
+  let manual = emptyCampaignDraft();
+  manual = setDraftRoleValue(manual, "narrator", "conn-manual");
+  manual = setDraftDebugValue(manual, false);
+  const filled = campaignDraftFillUntouchedFromDefaults(manual, defaults);
+  assert.equal(filled.narratorConnectionId, "conn-manual");
+  assert.equal(filled.defaultSources.narrator, false);
+  assert.equal(filled.storeRawModelOutput, false);
+  assert.equal(filled.defaultSources.debug, false);
+  assert.equal(filled.planConnectionId, "conn-default-p");
+  assert.equal(filled.recordsConnectionId, "conn-default-r");
+  assert.equal(filled.speakerConnectionId, "conn-default-s");
+  assert.equal(filled.defaultSources.planning, true);
+
+  // Fields the player typed are never touched by the defaults fill.
+  const withFields = {
+    ...emptyCampaignDraft(),
+    fields: { ...emptyCampaignFields(), title: "My campaign" },
+  };
+  const filledFields = campaignDraftFillUntouchedFromDefaults(withFields, defaults);
+  assert.equal(filledFields.fields.title, "My campaign");
+});
+
+test("explicit Speaker Off in a stored draft is distinct from a legacy draft with no speaker key", () => {
+  // A current draft always serializes the speaker key, so an explicit null
+  // (Speaker Off) round-trips as null with legacySpeakerKeyAbsent false.
+  const offDraft = {
+    ...emptyCampaignDraft(),
+    speakerConnectionId: null,
+  };
+  const serializedOff = serializeCampaignDraft(offDraft);
+  const parsedOff = parseStoredCampaignDraft(serializedOff);
+  assert.ok(parsedOff);
+  assert.equal(parsedOff.speakerConnectionId, null);
+  assert.equal(parsedOff.legacySpeakerKeyAbsent, false);
+
+  // A draft with a concrete speaker connection also round-trips.
+  const onDraft = { ...emptyCampaignDraft(), speakerConnectionId: "conn-spk" };
+  const parsedOn = parseStoredCampaignDraft(serializeCampaignDraft(onDraft));
+  assert.ok(parsedOn);
+  assert.equal(parsedOn.speakerConnectionId, "conn-spk");
+  assert.equal(parsedOn.legacySpeakerKeyAbsent, false);
+
+  // A legacy stored draft from before Speaker labels existed has no speaker
+  // key at all; only that shape inherits the campaign's Speaker value.
+  const legacyRaw = JSON.parse(serializeCampaignDraft(onDraft));
+  delete legacyRaw.speakerConnectionId;
+  const parsedLegacy = parseStoredCampaignDraft(JSON.stringify(legacyRaw));
+  assert.ok(parsedLegacy);
+  assert.equal(parsedLegacy.legacySpeakerKeyAbsent, true);
 });

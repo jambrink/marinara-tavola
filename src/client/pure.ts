@@ -105,6 +105,11 @@ export interface CampaignDraftState {
   // Save as Tavola default checkbox state per role. Checked unless the player
   // unchecked it; preserved through draft writes and failed saves.
   saveAsDefault: DraftSaveAsDefaultChoices;
+  // Set by parseStoredCampaignDraft when the stored JSON had no speaker key
+  // (a legacy draft from before Speaker labels existed). Only such a legacy
+  // draft inherits the campaign's Speaker value on load; a current draft that
+  // stores an explicit null (Speaker Off) never inherits. Never serialized.
+  readonly legacySpeakerKeyAbsent?: boolean;
 }
 
 export interface DraftDefaultSources {
@@ -363,6 +368,11 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
   const rawSources = isRecord(parsed.defaultSources) ? parsed.defaultSources : {};
   const rawSaveAsDefault = isRecord(parsed.saveAsDefault) ? parsed.saveAsDefault : {};
   const defaultSaveAsDefault = emptyDraftSaveAsDefaultChoices();
+  // A stored draft from before Speaker labels existed has no speaker key at
+  // all. Only that legacy shape inherits the campaign's Speaker value on
+  // load; a current draft always carries the key, so an explicit null
+  // (Speaker Off) survives reload and a failed save.
+  const legacySpeakerKeyAbsent = !Object.prototype.hasOwnProperty.call(parsed, "speakerConnectionId");
   return {
     fields,
     narratorConnectionId: normalizeCampaignConnectionId(parsed.narratorConnectionId),
@@ -370,6 +380,7 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
     planConnectionId: normalizeCampaignConnectionId(parsed.planConnectionId),
     speakerConnectionId: normalizeCampaignConnectionId(parsed.speakerConnectionId),
     storeRawModelOutput: parsed.storeRawModelOutput !== false,
+    legacySpeakerKeyAbsent,
     defaultSources: {
       narrator: rawSources.narrator === true,
       planning: rawSources.planning === true,
@@ -441,14 +452,40 @@ export function campaignDraftFromDefaults(
   };
 }
 
-// The draft value for one model role. Debug reads storeRawModelOutput.
-export function draftRoleValue(draft: CampaignDraftState, role: TavolaSettingsRole | "debug"): string | null {
-  if (role === "narrator") return draft.narratorConnectionId;
-  if (role === "planning") return draft.planConnectionId;
-  if (role === "records") return draft.recordsConnectionId;
-  if (role === "speaker") return draft.speakerConnectionId;
-  if (role === "debug") return draft.storeRawModelOutput ? "on" : "off";
-  return null;
+// Fill Tavola defaults into every row the player has not manually edited,
+// preserving manual choices made while the settings read was down. A row
+// counts as untouched when it still holds its empty-draft value (no
+// connection picked, Debug at its built-in). Untouched rows receive the
+// default and gain the "From Tavola settings" flag; manually edited rows
+// keep their value and flag. Existing drafts and saved campaigns never call
+// this; only a genuinely new draft awaiting its first successful read does.
+export function campaignDraftFillUntouchedFromDefaults(
+  draft: CampaignDraftState,
+  settings: TavolaSettings,
+): CampaignDraftState {
+  const empty = emptyCampaignDraft();
+  const next: CampaignDraftState = { ...draft, defaultSources: { ...draft.defaultSources } };
+  if (draft.narratorConnectionId === empty.narratorConnectionId) {
+    next.narratorConnectionId = tavaRoleDefault(settings, "narrator");
+    next.defaultSources.narrator = true;
+  }
+  if (draft.planConnectionId === empty.planConnectionId) {
+    next.planConnectionId = tavaRoleDefault(settings, "planning");
+    next.defaultSources.planning = true;
+  }
+  if (draft.recordsConnectionId === empty.recordsConnectionId) {
+    next.recordsConnectionId = tavaRoleDefault(settings, "records");
+    next.defaultSources.records = true;
+  }
+  if (draft.speakerConnectionId === empty.speakerConnectionId) {
+    next.speakerConnectionId = tavaRoleDefault(settings, "speaker");
+    next.defaultSources.speaker = true;
+  }
+  if (draft.storeRawModelOutput === empty.storeRawModelOutput) {
+    next.storeRawModelOutput = settings.storeRawModelOutput === true;
+    next.defaultSources.debug = true;
+  }
+  return next;
 }
 
 // A manual pick replaces the draft value and clears the default-source flag
@@ -549,6 +586,23 @@ export function buildSaveAsDefaultSettingsBody(
   return changed ? body : null;
 }
 
+// True when a Save press must run the Save-as-Tavola-default settings write
+// even when the campaign patch is empty: at least one checked role holds a
+// concrete connection whose default is still missing, so the CAS body would
+// change something. After a failed defaults write the checkbox stays checked
+// and the default stays missing, so the next Save retries the write. After a
+// successful write the default exists and this returns false.
+export function saveAsDefaultWriteNeeded(
+  draft: CampaignDraftState,
+  imageConnectionId: string | null,
+  settings: TavolaSettings | null,
+): boolean {
+  if (!settings) return false;
+  const choices = saveAsDefaultChoices(draft, imageConnectionId, settings);
+  if (choices.length === 0) return false;
+  return buildSaveAsDefaultSettingsBody(settings, null, choices) !== null;
+}
+
 // State machine for the Tavola settings screen. The edit copy always keeps
 // every field of the last read, including the painting and portrait fields
 // the screen does not render, so Save preserves them untouched. A failed or
@@ -647,16 +701,6 @@ export function tavaSettingsEditSaveConflict(
   currentRevision: number | null,
 ): TavolaSettingsEditState {
   return { ...state, status: "conflict", currentRevision, message: null };
-}
-
-// Reload latest replaces the edit copy with a fresh read, discarding unsaved
-// edits by explicit player action.
-export function tavaSettingsEditReload(
-  _state: TavolaSettingsEditState,
-  settings: TavolaSettings,
-  revision: number | null,
-): TavolaSettingsEditState {
-  return tavaSettingsEditBegin(settings, revision);
 }
 
 // The PUT body carries the whole edit copy under the read revision, so the
@@ -2408,44 +2452,6 @@ export function subviewForMenuDestination(destination: MenuDestination): PlaySub
   return null;
 }
 
-// True when two subviews name the same panel. Records sections compare by
-// section so switching sections inside Records does not count as a subview
-// change for focus-restoration purposes.
-export function samePlaySubview(a: PlaySubview, b: PlaySubview): boolean {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "records" && b.kind === "records") return a.section === b.section;
-  return true;
-}
-
-// The Records section a records-failure Correct action opens. World has no
-// correction form of its own; the target section always carries records.
-export function recordsSectionForCorrection(target: RecordsCorrectionTab): RecordsSection {
-  return target;
-}
-
-// Point-of-use correction target: which record kind and id a Correct button
-// opens, derived from where the player clicked.
-export interface PointOfUseCorrectionTarget {
-  kind: "npc" | "quest" | "fact" | "scene";
-  id: string;
-}
-
-export function personCorrectionTarget(personId: string): PointOfUseCorrectionTarget {
-  return { kind: "npc", id: personId };
-}
-
-export function sceneCorrectionTarget(): PointOfUseCorrectionTarget {
-  return { kind: "scene", id: "" };
-}
-
-export function questCorrectionTarget(questId: string): PointOfUseCorrectionTarget {
-  return { kind: "quest", id: questId };
-}
-
-export function factCorrectionTarget(factId: string): PointOfUseCorrectionTarget {
-  return { kind: "fact", id: factId };
-}
-
 export function npcPeopleName(npc: { name: string; knownToPlayer?: boolean }): string {
   const name = typeof npc.name === "string" ? npc.name : "";
   return npc.knownToPlayer === true ? name : `${name} (name not known)`;
@@ -4100,28 +4106,62 @@ export function waitingDisplay(
 }
 
 // The host Connection picker returns only an ID. The model name is shown when
+// The host Connection picker returns only an ID. The model name is shown when
 // the connections route has it; the ID is the fallback only when the completed
-// response has no available model name. A null response means the request is
-// still loading, so show a neutral label instead of the raw ID.
+// response has no available model name. A loading lookup shows a neutral
+// label; a failed lookup says so and offers revalidation rather than latching
+// a false unavailability.
 export const CONNECTION_LOADING_LABEL = "Loading model name";
+export const CONNECTION_LOOKUP_ERROR_LABEL = "Connection lookup failed";
 
-export function connectionModelLabel(
-  response: { model?: unknown; available?: unknown } | null,
-  connectionId: string | null,
-): string | null {
+// The result of a connection lookup. A completed response says whether the
+// connection is available; a lookup error is not a confirmed unavailability
+// and must offer revalidation instead of blocking start.
+export type ConnectionLookup =
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "resolved"; model: string | null; available: boolean };
+
+// True only when a completed lookup confirmed the connection unavailable. A
+// lookup error or a still-loading request never blocks a start.
+export function connectionConfirmedUnavailable(lookup: ConnectionLookup): boolean {
+  return lookup.status === "resolved" && lookup.available === false;
+}
+
+// A durable locator for a story control: the Turn id of the article that
+// contains it plus the control's data-testid. Repeated controls such as
+// turn-notes-link appear on every earlier Turn, so the testid alone does not
+// identify one control; the Turn id scopes the restore to the exact article.
+// A null turnId means the control sits outside any Turn article (for example
+// the composer), so the restore queries the whole scroller.
+export interface StoryFocusLocator {
+  turnId: string | null;
+  testId: string | null;
+}
+
+export function storyFocusLocator(turnId: string | null, testId: string | null): StoryFocusLocator {
+  return { turnId: turnId ?? null, testId: testId ?? null };
+}
+
+// True when the locator names a specific control inside a Turn article. The
+// restore scopes its query to that article so a repeated control on another
+// Turn never receives focus.
+export function storyFocusLocatorIsScoped(locator: StoryFocusLocator): boolean {
+  return locator.turnId !== null && locator.testId !== null;
+}
+
+export function connectionModelLabel(lookup: ConnectionLookup, connectionId: string | null): string | null {
   if (typeof connectionId !== "string" || connectionId.length === 0) return null;
-  if (response === null) return CONNECTION_LOADING_LABEL;
-  if (response.available === true && typeof response.model === "string" && response.model.trim().length > 0) {
-    return response.model;
+  if (lookup.status === "loading") return CONNECTION_LOADING_LABEL;
+  if (lookup.status === "error") return CONNECTION_LOOKUP_ERROR_LABEL;
+  if (lookup.available && typeof lookup.model === "string" && lookup.model.trim().length > 0) {
+    return lookup.model;
   }
   return connectionId;
 }
 
-export function connectionValueLabel(
-  response: { model?: unknown; available?: unknown } | null,
-  connectionId: string | null,
-): string {
-  return connectionModelLabel(response, connectionId) ?? "No Narrator connection selected.";
+export function connectionValueLabel(lookup: ConnectionLookup, connectionId: string | null): string {
+  return connectionModelLabel(lookup, connectionId) ?? "No Narrator connection selected.";
 }
 
 export type OptionalModelRole = "planning" | "records";
@@ -4147,10 +4187,10 @@ export const SPEAKER_OFF_LABEL = "Off";
 // Display label for the Speaker labels connection row. Null shows Off, never
 // Same as Narrator.
 export function speakerConnectionDisplayLabel(
-  response: { model?: unknown; available?: unknown } | null,
+  lookup: ConnectionLookup,
   speakerConnectionId: string | null,
 ): string {
-  return connectionModelLabel(response, speakerConnectionId) ?? SPEAKER_OFF_LABEL;
+  return connectionModelLabel(lookup, speakerConnectionId) ?? SPEAKER_OFF_LABEL;
 }
 
 export function optionalModelSameAsNarratorLabel(role: OptionalModelRole): string {
@@ -4170,11 +4210,11 @@ export function optionalModelFieldLabel(role: OptionalModelRole): string {
 }
 
 export function recordsModelDisplayLabel(
-  response: { model?: unknown; available?: unknown } | null,
+  lookup: ConnectionLookup,
   recordsConnectionId: string | null,
   role: OptionalModelRole = "records",
 ): string {
-  return connectionModelLabel(response, recordsConnectionId) ?? optionalModelSameAsNarratorLabel(role);
+  return connectionModelLabel(lookup, recordsConnectionId) ?? optionalModelSameAsNarratorLabel(role);
 }
 
 export function gmNotesStorageKey(campaignId: string): string {

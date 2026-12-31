@@ -15,6 +15,7 @@ import {
   STORE_RAW_MODEL_OUTPUT_LABEL,
   TAVOLA_SETTING_ROLES,
   clientError,
+  connectionConfirmedUnavailable,
   connectionModelLabel,
   tavaRoleDefault,
   tavaSettingsDirty,
@@ -27,6 +28,7 @@ import {
   tavaSettingsEditSetDebug,
   tavaSettingsEditSetRole,
   tavaSettingsSaveBody,
+  type ConnectionLookup,
   type MappedError,
   type TavolaSettingsEditState,
   type TavolaSettingsRole,
@@ -69,17 +71,13 @@ const ROLE_CLEAR_LABEL: Readonly<Record<TavolaSettingsRole, string>> = Object.fr
 // The value line for one role row. Null keeps the role's own meaning: Same as
 // Narrator for Planning and Records, Off for Speaker labels, and no default
 // for Narrator and Image.
-function roleValueLabel(
-  role: TavolaSettingsRole,
-  response: { model?: unknown; available?: unknown } | null,
-  value: string | null,
-): string {
+function roleValueLabel(role: TavolaSettingsRole, lookup: ConnectionLookup, value: string | null): string {
   if (value === null) {
     if (role === "planning" || role === "records") return "Same as Narrator";
     if (role === "speaker") return "Off";
     return "No default set.";
   }
-  return connectionModelLabel(response, value) ?? value;
+  return connectionModelLabel(lookup, value) ?? value;
 }
 
 function rolePickerKind(role: TavolaSettingsRole): "chat" | "image" {
@@ -105,9 +103,9 @@ function RoleRow({
   capabilityProps: TavolaCapabilityProps;
   testIdPrefix: string;
 }) {
-  const response = useConnectionModel(value);
+  const { lookup, revalidate } = useConnectionModel(value);
   const pickConnection = capabilityProps.ui?.pickConnection;
-  const unavailable = value !== null && response !== null && response.available === false;
+  const unavailable = value !== null && connectionConfirmedUnavailable(lookup);
   return (
     <div className="tavola-card" data-testid={`${testIdPrefix}-${role}-row`}>
       <h4>{ROLE_LABEL[role]}</h4>
@@ -116,12 +114,27 @@ function RoleRow({
       </p>
       <p>
         <span className="tavola-label">{ROLE_LABEL[role]} model: </span>
-        <span data-testid={`${testIdPrefix}-${role}-value`}>{roleValueLabel(role, response, value)}</span>
+        <span data-testid={`${testIdPrefix}-${role}-value`}>{roleValueLabel(role, lookup, value)}</span>
       </p>
       {unavailable ? (
         <p className="tavola-notice" data-testid={`${testIdPrefix}-${role}-unavailable`}>
           Connection unavailable. Choose another connection.
         </p>
+      ) : null}
+      {value !== null && lookup.status === "error" ? (
+        <div className="tavola-notice" data-testid={`${testIdPrefix}-${role}-lookup-error`}>
+          <p>The connection could not be checked. It may still be available.</p>
+          <div className="tavola-actions">
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-${role}-revalidate`}
+              onClick={revalidate}
+              disabled={disabled || picking}
+            >
+              Revalidate
+            </button>
+          </div>
+        </div>
       ) : null}
       {typeof pickConnection !== "function" ? (
         <p className="tavola-notice">

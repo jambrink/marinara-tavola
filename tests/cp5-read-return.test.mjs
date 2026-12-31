@@ -2146,7 +2146,10 @@ test("draft carry across no-model correction: new head slot keeps draft, old slo
   assert.deepEqual(draftMapGet(moved, LINE_B, turnId(1)), { kind: "say", text: "Other line" });
 
   const playSource = readFileSync(new URL("../src/client/views/play.tsx", import.meta.url), "utf8");
-  const campaignSource = readFileSync(new URL("../src/client/views/campaign.tsx", import.meta.url), "utf8");
+  const orchestrationSource = readFileSync(
+    new URL("../src/client/views/use-correction-orchestration.ts", import.meta.url),
+    "utf8",
+  );
   assert.ok(playSource.includes("onCorrectionCommitted={handleCorrectionCommitted}"));
   const carryStart = playSource.indexOf("const handleCorrectionCommitted = useCallback(");
   assert.ok(carryStart >= 0);
@@ -2157,14 +2160,14 @@ test("draft carry across no-model correction: new head slot keeps draft, old slo
   const clearIdx = carryBlock.indexOf("clearComposerDraftForSlot(", refreshIdx);
   assert.ok(saveIdx >= 0 && refreshIdx > saveIdx && clearIdx > refreshIdx);
 
-  assert.ok(
-    campaignSource.includes("if (onCorrectionCommitted) await onCorrectionCommitted(result.turnId);"),
-  );
-  const catchIdx = campaignSource.indexOf(
+  // The correction save orchestration lives in the shared hook used by both
+  // the Records forms and the point-of-use drawer.
+  assert.ok(orchestrationSource.includes("await onCorrectionCommitted(result.turnId)"));
+  const catchIdx = orchestrationSource.indexOf(
     "} catch (error: unknown) {",
-    campaignSource.indexOf("startCorrection(campaignId"),
+    orchestrationSource.indexOf("startCorrection(campaignId"),
   );
-  const committedIdx = campaignSource.indexOf("await onCorrectionCommitted(result.turnId)");
+  const committedIdx = orchestrationSource.indexOf("await onCorrectionCommitted(result.turnId)");
   assert.ok(
     committedIdx > 0 && committedIdx < catchIdx,
     "carry runs only on committed correction, never on failure/conflict",

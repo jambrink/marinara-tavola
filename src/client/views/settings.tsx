@@ -228,10 +228,10 @@ export function SettingsView({
   const storedRecordsConnectionId = campaign.recordsConnectionId ?? null;
   const storedSpeakerConnectionId = campaign.speakerConnectionId ?? null;
   const display = settingsDisplayValues(campaign, pending);
-  const connectionResponse = useConnectionModel(display.narratorConnectionId);
-  const planningResponse = useConnectionModel(display.planConnectionId);
-  const recordsResponse = useConnectionModel(display.recordsConnectionId);
-  const speakerResponse = useConnectionModel(display.speakerConnectionId);
+  const { lookup: connectionLookup } = useConnectionModel(display.narratorConnectionId);
+  const { lookup: planningLookup } = useConnectionModel(display.planConnectionId);
+  const { lookup: recordsLookup } = useConnectionModel(display.recordsConnectionId);
+  const { lookup: speakerLookup } = useConnectionModel(display.speakerConnectionId);
   const hasFieldEdits = settingsHasFieldChanges(campaign, pending);
   const hasConnectionEdit = settingsHasConnectionChange(campaign, pending);
   const hasPlanningEdit = settingsHasPlanConnectionChange(campaign, pending);
@@ -963,19 +963,19 @@ export function SettingsView({
         <h4 id="tavola-settings-connection-heading">Narrator connection</h4>
         <ConnectionModelLines
           connectionId={display.narratorConnectionId}
-          response={connectionResponse}
+          lookup={connectionLookup}
           testIdPrefix="settings"
           connectionLabel="Current connection"
           planConnectionId={display.planConnectionId}
-          planResponse={planningResponse}
+          planLookup={planningLookup}
           recordsConnectionId={display.recordsConnectionId}
-          recordsResponse={recordsResponse}
+          recordsLookup={recordsLookup}
         />
         {display.narratorConnectionId !== campaign.narratorConnectionId ? (
           <p className="tavola-muted" data-testid="settings-selected-connection">
             {display.narratorConnectionId ? (
               <>
-                Selected connection: {connectionValueLabel(connectionResponse, display.narratorConnectionId)}.
+                Selected connection: {connectionValueLabel(connectionLookup, display.narratorConnectionId)}.
                 Select Save connection to keep it.
               </>
             ) : (
@@ -1062,13 +1062,13 @@ export function SettingsView({
         <p>
           <span className="tavola-label">Planning model: </span>
           <span data-testid="settings-planning-current-model">
-            {recordsModelDisplayLabel(planningResponse, display.planConnectionId, "planning")}
+            {recordsModelDisplayLabel(planningLookup, display.planConnectionId, "planning")}
           </span>
         </p>
         {display.planConnectionId !== storedPlanningConnectionId ? (
           <p className="tavola-muted" data-testid="settings-planning-selected">
             {display.planConnectionId
-              ? `Selected connection: ${recordsModelDisplayLabel(planningResponse, display.planConnectionId, "planning")}. Select Save planning connection to keep it.`
+              ? `Selected connection: ${recordsModelDisplayLabel(planningLookup, display.planConnectionId, "planning")}. Select Save planning connection to keep it.`
               : "Same as Narrator selected. Select Save planning connection to keep it."}
           </p>
         ) : null}
@@ -1161,13 +1161,13 @@ export function SettingsView({
         <p>
           <span className="tavola-label">Records model: </span>
           <span data-testid="settings-records-current-model">
-            {recordsModelDisplayLabel(recordsResponse, display.recordsConnectionId)}
+            {recordsModelDisplayLabel(recordsLookup, display.recordsConnectionId)}
           </span>
         </p>
         {display.recordsConnectionId !== storedRecordsConnectionId ? (
           <p className="tavola-muted" data-testid="settings-records-selected">
             {display.recordsConnectionId
-              ? `Selected connection: ${recordsModelDisplayLabel(recordsResponse, display.recordsConnectionId)}. Select Save records connection to keep it.`
+              ? `Selected connection: ${recordsModelDisplayLabel(recordsLookup, display.recordsConnectionId)}. Select Save records connection to keep it.`
               : "Same as Narrator selected. Select Save records connection to keep it."}
           </p>
         ) : null}
@@ -1260,13 +1260,13 @@ export function SettingsView({
         <p>
           <span className="tavola-label">Speaker labels: </span>
           <span data-testid="settings-speaker-current">
-            {speakerConnectionDisplayLabel(speakerResponse, display.speakerConnectionId)}
+            {speakerConnectionDisplayLabel(speakerLookup, display.speakerConnectionId)}
           </span>
         </p>
         {display.speakerConnectionId !== storedSpeakerConnectionId ? (
           <p className="tavola-muted" data-testid="settings-speaker-selected">
             {display.speakerConnectionId
-              ? `Selected connection: ${speakerConnectionDisplayLabel(speakerResponse, display.speakerConnectionId)}. Select Save speaker connection to keep it.`
+              ? `Selected connection: ${speakerConnectionDisplayLabel(speakerLookup, display.speakerConnectionId)}. Select Save speaker connection to keep it.`
               : "Speaker labels Off selected. Select Save speaker connection to keep it."}
           </p>
         ) : null}

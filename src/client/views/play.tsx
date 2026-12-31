@@ -361,9 +361,9 @@ export function PlayView({
   activeDraftSlotRef.current = activeSlotRecord;
   const currentHeadRequestIdRef = useRef<string | null>(null);
   currentHeadRequestIdRef.current = detail?.progress?.headRequestId ?? null;
-  const connectionModelResponse = useConnectionModel(detail?.campaign?.narratorConnectionId ?? null);
+  const { lookup: connectionLookup } = useConnectionModel(detail?.campaign?.narratorConnectionId ?? null);
   const narratorLabel = connectionModelLabel(
-    connectionModelResponse,
+    connectionLookup,
     detail?.campaign?.narratorConnectionId ?? null,
   );
 

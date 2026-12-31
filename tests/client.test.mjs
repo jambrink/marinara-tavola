@@ -57,12 +57,16 @@ import {
   campaignFieldsOverLimit,
   campaignFieldLimitState,
   CONNECTION_LOADING_LABEL,
+  CONNECTION_LOOKUP_ERROR_LABEL,
+  connectionConfirmedUnavailable,
   connectionModelLabel,
   connectionValueLabel,
   correctionGating,
   gmNotesStorageKey,
   parseGmNotesFlag,
   pressureCorrectionBaseValues,
+  storyFocusLocator,
+  storyFocusLocatorIsScoped,
   publicCheckActionText,
   publicCheckRows,
   serializeGmNotesFlag,
@@ -227,12 +231,7 @@ import {
   recordsRecoveryRegenerateEligible,
   recordsModelDisplayLabel,
   recordsStatusLabel,
-  samePlaySubview,
   subviewForMenuDestination,
-  personCorrectionTarget,
-  sceneCorrectionTarget,
-  questCorrectionTarget,
-  factCorrectionTarget,
   settingsDisplayValues,
   settingsHasConnectionChange,
   settingsHasFieldChanges,
@@ -1030,10 +1029,13 @@ test("settings keeps a separate Records connection selection and patch", () => {
   assert.equal(clearSavedRecordsConnectionEdit(pending, OTHER_CAMPAIGN_ID, "conn-fast"), pending);
   assert.equal(clearPendingRecordsConnectionEdits(pending, OTHER_CAMPAIGN_ID), pending);
 
-  assert.equal(recordsModelDisplayLabel(null, null), RECORDS_SAME_AS_NARRATOR_LABEL);
+  assert.equal(recordsModelDisplayLabel({ status: "loading" }, null), RECORDS_SAME_AS_NARRATOR_LABEL);
   assert.equal(RECORDS_SAME_AS_NARRATOR_LABEL, "Same as Narrator");
-  assert.equal(recordsModelDisplayLabel({ model: "Fast Model", available: true }, "conn-fast"), "Fast Model");
-  assert.equal(recordsModelDisplayLabel(null, "conn-fast"), CONNECTION_LOADING_LABEL);
+  assert.equal(
+    recordsModelDisplayLabel({ status: "resolved", model: "Fast Model", available: true }, "conn-fast"),
+    "Fast Model",
+  );
+  assert.equal(recordsModelDisplayLabel({ status: "loading" }, "conn-fast"), CONNECTION_LOADING_LABEL);
   assert.equal(RECORDS_MODEL_LABEL, "Records model (optional)");
   assert.equal(
     RECORDS_MODEL_HELP,
@@ -1100,12 +1102,19 @@ test("settings keeps a separate Planning connection selection, patch, and displa
     "conn-later",
   );
 
-  assert.equal(recordsModelDisplayLabel(null, null, "planning"), "Same as Narrator");
+  assert.equal(recordsModelDisplayLabel({ status: "loading" }, null, "planning"), "Same as Narrator");
   assert.equal(
-    recordsModelDisplayLabel({ model: "Slow Model", available: true }, "conn-slow", "planning"),
+    recordsModelDisplayLabel(
+      { status: "resolved", model: "Slow Model", available: true },
+      "conn-slow",
+      "planning",
+    ),
     "Slow Model",
   );
-  assert.equal(recordsModelDisplayLabel(null, "conn-slow", "planning"), CONNECTION_LOADING_LABEL);
+  assert.equal(
+    recordsModelDisplayLabel({ status: "loading" }, "conn-slow", "planning"),
+    CONNECTION_LOADING_LABEL,
+  );
   assert.equal(PLANNING_MODEL_LABEL, "Planning model (optional)");
   assert.equal(
     PLANNING_MODEL_HELP,
@@ -1423,25 +1432,90 @@ test("job phases label waiting text and hide Cancel from recording onward", () =
 });
 
 test("connection model text shows the model name, a loading label, and falls back to the connection ID", () => {
-  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: true }, "conn-1"), "Kestrel 3");
-  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: false }, "conn-1"), "conn-1");
-  assert.equal(connectionModelLabel({ model: null, available: true }, "conn-1"), "conn-1");
-  assert.equal(connectionModelLabel({ model: null, available: false }, "conn-1"), "conn-1");
-  assert.equal(connectionModelLabel(null, "conn-1"), CONNECTION_LOADING_LABEL);
+  assert.equal(
+    connectionModelLabel({ status: "resolved", model: "Kestrel 3", available: true }, "conn-1"),
+    "Kestrel 3",
+  );
+  assert.equal(
+    connectionModelLabel({ status: "resolved", model: "Kestrel 3", available: false }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(
+    connectionModelLabel({ status: "resolved", model: null, available: true }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(
+    connectionModelLabel({ status: "resolved", model: null, available: false }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(connectionModelLabel({ status: "loading" }, "conn-1"), CONNECTION_LOADING_LABEL);
   assert.equal(CONNECTION_LOADING_LABEL.includes("conn-1"), false);
-  assert.equal(connectionModelLabel({ model: "Kestrel 3", available: true }, null), null);
+  assert.equal(connectionModelLabel({ status: "resolved", model: "Kestrel 3", available: true }, null), null);
 });
 
 test("Connection display shows the model name and uses the raw ID only as an unavailable-name fallback", () => {
-  assert.equal(connectionValueLabel({ model: "Kestrel 3", available: true }, "conn-1"), "Kestrel 3");
-  assert.equal(connectionValueLabel({ model: "Kestrel 3", available: false }, "conn-1"), "conn-1");
-  assert.equal(connectionValueLabel({ model: null, available: true }, "conn-1"), "conn-1");
-  assert.equal(connectionValueLabel({ model: null, available: false }, "conn-1"), "conn-1");
-  assert.equal(connectionValueLabel(null, "conn-1"), CONNECTION_LOADING_LABEL);
   assert.equal(
-    connectionValueLabel({ model: "Kestrel 3", available: true }, null),
+    connectionValueLabel({ status: "resolved", model: "Kestrel 3", available: true }, "conn-1"),
+    "Kestrel 3",
+  );
+  assert.equal(
+    connectionValueLabel({ status: "resolved", model: "Kestrel 3", available: false }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(
+    connectionValueLabel({ status: "resolved", model: null, available: true }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(
+    connectionValueLabel({ status: "resolved", model: null, available: false }, "conn-1"),
+    "conn-1",
+  );
+  assert.equal(connectionValueLabel({ status: "loading" }, "conn-1"), CONNECTION_LOADING_LABEL);
+  assert.equal(
+    connectionValueLabel({ status: "resolved", model: "Kestrel 3", available: true }, null),
     "No Narrator connection selected.",
   );
+});
+
+test("connection lookup error is not a confirmed unavailability and shows a distinct label", () => {
+  // Only a completed available:false response blocks a start. A lookup error
+  // or a still-loading request never does; the row offers Revalidate instead.
+  assert.equal(connectionConfirmedUnavailable({ status: "resolved", model: null, available: false }), true);
+  assert.equal(connectionConfirmedUnavailable({ status: "resolved", model: "M", available: true }), false);
+  assert.equal(connectionConfirmedUnavailable({ status: "error" }), false);
+  assert.equal(connectionConfirmedUnavailable({ status: "loading" }), false);
+
+  // The error state has its own label, distinct from loading and unavailable.
+  assert.equal(connectionModelLabel({ status: "error" }, "conn-1"), CONNECTION_LOOKUP_ERROR_LABEL);
+  assert.equal(connectionValueLabel({ status: "error" }, "conn-1"), CONNECTION_LOOKUP_ERROR_LABEL);
+  assert.notEqual(CONNECTION_LOOKUP_ERROR_LABEL, CONNECTION_LOADING_LABEL);
+
+  // A transient failure followed by a successful revalidation recovers: the
+  // resolved lookup shows the model name again without a clear/reselect.
+  const recovered = connectionModelLabel(
+    { status: "resolved", model: "Kestrel 3", available: true },
+    "conn-1",
+  );
+  assert.equal(recovered, "Kestrel 3");
+});
+
+test("story focus locator scopes a repeated control to its own Turn article", () => {
+  // A control inside a Turn article captures the Turn id plus the testid, so
+  // the restore queries within that exact article.
+  const scoped = storyFocusLocator("turn-42", "turn-notes-link");
+  assert.equal(storyFocusLocatorIsScoped(scoped), true);
+  assert.deepEqual(scoped, { turnId: "turn-42", testId: "turn-notes-link" });
+
+  // A control outside any article (the composer) has no Turn id; the restore
+  // falls back to the scroller-wide query.
+  const unscoped = storyFocusLocator(null, "composer-send");
+  assert.equal(storyFocusLocatorIsScoped(unscoped), false);
+
+  // A null testid means no control was captured; the scroller itself takes
+  // focus.
+  const none = storyFocusLocator("turn-42", null);
+  assert.equal(storyFocusLocatorIsScoped(none), false);
+  assert.deepEqual(storyFocusLocator(null, null), { turnId: null, testId: null });
 });
 
 test("History GM display formats timing, decision, records, and model metrics without extra fields", () => {
@@ -1884,27 +1958,12 @@ test("Menu destinations route to the correct subviews", () => {
   assert.equal(subviewForMenuDestination("campaigns"), null);
 });
 
-test("Records sections and subview comparison", () => {
+test("Records sections and subview constants", () => {
   assert.deepEqual(
     RECORDS_SECTIONS.map((section) => section.id),
     ["people", "quests", "world", "facts"],
   );
   assert.deepEqual(PLAY_SUBVIEW_PLAY, { kind: "play" });
-
-  // Same subview comparison: records sections compare by section.
-  assert.ok(samePlaySubview({ kind: "play" }, { kind: "play" }));
-  assert.ok(samePlaySubview({ kind: "history" }, { kind: "history" }));
-  assert.ok(samePlaySubview({ kind: "records", section: "people" }, { kind: "records", section: "people" }));
-  assert.ok(!samePlaySubview({ kind: "records", section: "people" }, { kind: "records", section: "quests" }));
-  assert.ok(!samePlaySubview({ kind: "play" }, { kind: "history" }));
-  assert.ok(!samePlaySubview({ kind: "records", section: "people" }, { kind: "settings" }));
-});
-
-test("Point-of-use correction targets name the record kind and id", () => {
-  assert.deepEqual(personCorrectionTarget("npc:1"), { kind: "npc", id: "npc:1" });
-  assert.deepEqual(sceneCorrectionTarget(), { kind: "scene", id: "" });
-  assert.deepEqual(questCorrectionTarget("quest:2"), { kind: "quest", id: "quest:2" });
-  assert.deepEqual(factCorrectionTarget("fact:3"), { kind: "fact", id: "fact:3" });
 });
 
 test("Play plan output exhaustion line shows only for an active durable flag", () => {
@@ -6006,13 +6065,16 @@ test("speaker connection settings helpers stage Off distinctly from no edit", ()
   const reselected = applyPendingSpeakerConnectionChange(pending, CAMPAIGN_ID, "conn-other");
   assert.deepEqual(clearSavedSpeakerConnectionEdit(reselected, CAMPAIGN_ID, "conn-spk"), reselected);
   // The display label shows Off, never Same as Narrator.
-  assert.equal(speakerConnectionDisplayLabel(null, null), "Off");
-  assert.equal(speakerConnectionDisplayLabel(null, null), SPEAKER_OFF_LABEL);
+  assert.equal(speakerConnectionDisplayLabel({ status: "loading" }, null), "Off");
+  assert.equal(speakerConnectionDisplayLabel({ status: "loading" }, null), SPEAKER_OFF_LABEL);
   assert.equal(
-    speakerConnectionDisplayLabel({ available: true, model: "Scripted Model" }, "conn-spk"),
+    speakerConnectionDisplayLabel(
+      { status: "resolved", available: true, model: "Scripted Model" },
+      "conn-spk",
+    ),
     "Scripted Model",
   );
-  assert.ok(!speakerConnectionDisplayLabel(null, null).includes("Same as Narrator"));
+  assert.ok(!speakerConnectionDisplayLabel({ status: "loading" }, null).includes("Same as Narrator"));
   assert.equal(typeof SPEAKER_MODEL_LABEL, "string");
   assert.ok(SPEAKER_MODEL_HELP.length > 0);
 });

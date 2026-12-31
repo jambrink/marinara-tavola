@@ -86,6 +86,7 @@ import {
   signModel,
   signTimerHome,
   stepTurnJump,
+  storyFocusLocator,
   unreadArrivalSignEligible,
   waitingBlockAboveDockFade,
   SEND_REVEAL_MAX_RESCROLLS,
@@ -103,6 +104,7 @@ import {
   type ScrollIntentState,
   type SendFollowState,
   type SignModel,
+  type StoryFocusLocator,
   type WelcomeBackModel,
 } from "../pure.ts";
 import {
@@ -1028,11 +1030,25 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // The restore runs in the scroller's ref callback, which fires at commit
   // time before paint and before passive effects, so no read-mark or scroll
   // measurement ever observes the re-mounted scroller at offset 0.
-  const subviewReturnRef = useRef<{ scrollTop: number; focusTestId: string | null } | null>(null);
+  // The focus locator captures the Turn id plus the control key, not only the
+  // data-testid: repeated controls such as turn-notes-link render on every
+  // earlier Turn, so the restore must scope its query to the exact article.
+  const subviewReturnRef = useRef<{
+    scrollTop: number;
+    focusLocator: StoryFocusLocator;
+  } | null>(null);
   // The last story control that held focus. Opening the Menu moves focus into
   // the drawer before the subview change runs, so the capture falls back to
   // this remembered control instead of losing the player's place.
-  const storyFocusTestIdRef = useRef<string | null>(null);
+  const storyFocusLocatorRef = useRef<StoryFocusLocator>({ turnId: null, testId: null });
+
+  // The Turn id of the article that contains an element, or null when the
+  // element sits outside any Turn article (for example the composer).
+  const turnIdForElement = (element: HTMLElement, scroller: HTMLElement): string | null => {
+    const article = element.closest("article[data-turn-id]");
+    if (article === null || !scroller.contains(article)) return null;
+    return article.getAttribute("data-turn-id");
+  };
 
   const handleSubviewChange = (next: PlaySubview) => {
     if (subview.kind === "play" && next.kind !== "play") {
@@ -1041,11 +1057,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
       const focusInsideStory =
         active instanceof HTMLElement && scroller !== null && scroller.contains(active);
-      const activeTestId =
-        focusInsideStory && active instanceof HTMLElement ? active.getAttribute("data-testid") : null;
+      const activeLocator =
+        focusInsideStory && active instanceof HTMLElement && scroller !== null
+          ? storyFocusLocator(turnIdForElement(active, scroller), active.getAttribute("data-testid"))
+          : storyFocusLocatorRef.current;
       subviewReturnRef.current = {
         scrollTop: scroller?.scrollTop ?? 0,
-        focusTestId: activeTestId ?? storyFocusTestIdRef.current,
+        focusLocator: activeLocator.testId !== null ? activeLocator : storyFocusLocatorRef.current,
       };
     }
     onSubviewChange(next);
@@ -1057,9 +1075,21 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (node === null || !captured) return;
     subviewReturnRef.current = null;
     node.scrollTop = captured.scrollTop;
-    const focusTarget = captured.focusTestId
-      ? node.querySelector<HTMLElement>(`[data-testid="${CSS.escape(captured.focusTestId)}"]`)
-      : null;
+    const { turnId, testId } = captured.focusLocator;
+    let focusTarget: HTMLElement | null = null;
+    if (testId !== null) {
+      if (turnId !== null) {
+        // Scope the query to the exact Turn article so a repeated control on
+        // another Turn never receives focus.
+        const article = node.querySelector<HTMLElement>(`article[data-turn-id="${CSS.escape(turnId)}"]`);
+        focusTarget = article?.querySelector<HTMLElement>(`[data-testid="${CSS.escape(testId)}"]`) ?? null;
+      }
+      if (focusTarget === null) {
+        // Fall back to the scroller-wide query when the article or control is
+        // gone (the Turn was regenerated or the control unmounted).
+        focusTarget = node.querySelector<HTMLElement>(`[data-testid="${CSS.escape(testId)}"]`);
+      }
+    }
     (focusTarget ?? node).focus({ preventScroll: true });
   }, []);
   // The dock's traded regions, attached once so the phone-bar measure/layout
@@ -5150,8 +5180,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   data-testid="story-scroll"
                   onFocusCapture={(event) => {
                     const target = event.target;
-                    if (target instanceof HTMLElement) {
-                      storyFocusTestIdRef.current = target.getAttribute("data-testid");
+                    if (target instanceof HTMLElement && scrollRef.current !== null) {
+                      storyFocusLocatorRef.current = storyFocusLocator(
+                        turnIdForElement(target, scrollRef.current),
+                        target.getAttribute("data-testid"),
+                      );
                     }
                   }}
                 >

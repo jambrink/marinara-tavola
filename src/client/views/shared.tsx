@@ -1,14 +1,8 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { SpeakerFace } from "../art/portrait.tsx";
 import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/speaker-face.ts";
 import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
-import {
-  exportCampaignBackup,
-  exportCampaignBackupZip,
-  getConnection,
-  toMappedError,
-  type ConnectionModelResponse,
-} from "../api.ts";
+import { exportCampaignBackup, exportCampaignBackupZip, getConnection, toMappedError } from "../api.ts";
 import {
   backupFileName,
   backupZipFileName,
@@ -29,6 +23,7 @@ import {
   recordsModelDisplayLabel,
   storyParagraphs,
   type CampaignTextField,
+  type ConnectionLookup,
   type MappedError,
   type ServerIssue,
   type SpeakerCorrectionChoice,
@@ -114,59 +109,72 @@ export function CampaignFieldInput({
   );
 }
 
-export function useConnectionModel(connectionId: string | null): ConnectionModelResponse | null {
-  const [response, setResponse] = useState<ConnectionModelResponse | null>(null);
+export function useConnectionModel(connectionId: string | null): {
+  lookup: ConnectionLookup;
+  revalidate: () => void;
+} {
+  const [lookup, setLookup] = useState<ConnectionLookup>(
+    connectionId ? { status: "loading" } : { status: "resolved", model: null, available: false },
+  );
+  const [revalidateKey, setRevalidateKey] = useState(0);
   useEffect(() => {
     if (!connectionId) {
-      setResponse(null);
+      setLookup({ status: "resolved", model: null, available: false });
       return;
     }
     let cancelled = false;
     const controller = new AbortController();
-    setResponse(null);
+    setLookup({ status: "loading" });
     getConnection(connectionId, controller.signal)
       .then((result) => {
         if (cancelled) return;
-        setResponse({
+        setLookup({
+          status: "resolved",
           model: typeof result?.model === "string" ? result.model : null,
           available: result?.available === true,
         });
       })
       .catch(() => {
         if (cancelled) return;
-        setResponse({ model: null, available: false });
+        // A lookup error is not a confirmed unavailability. The row shows a
+        // lookup-failed state with an explicit Revalidate action instead of
+        // latching available: false.
+        setLookup({ status: "error" });
       });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [connectionId]);
-  return response;
+  }, [connectionId, revalidateKey]);
+  const revalidate = useCallback(() => {
+    setRevalidateKey((value) => value + 1);
+  }, []);
+  return { lookup, revalidate };
 }
 
 export function ConnectionModelLines({
   connectionId,
-  response,
+  lookup,
   testIdPrefix,
   connectionLabel = "Connection",
   planConnectionId = null,
-  planResponse = null,
+  planLookup = { status: "resolved", model: null, available: false },
   recordsConnectionId = null,
-  recordsResponse = null,
+  recordsLookup = { status: "resolved", model: null, available: false },
 }: {
   connectionId: string | null;
-  response: ConnectionModelResponse | null;
+  lookup: ConnectionLookup;
   testIdPrefix: string;
   connectionLabel?: string;
   planConnectionId?: string | null;
-  planResponse?: ConnectionModelResponse | null;
+  planLookup?: ConnectionLookup;
   recordsConnectionId?: string | null;
-  recordsResponse?: ConnectionModelResponse | null;
+  recordsLookup?: ConnectionLookup;
 }) {
-  const narrator = connectionModelLabel(response, connectionId) ?? "No connection selected.";
-  const connectionValue = connectionValueLabel(response, connectionId);
-  const planning = recordsModelDisplayLabel(planResponse, planConnectionId, "planning");
-  const records = recordsModelDisplayLabel(recordsResponse, recordsConnectionId);
+  const narrator = connectionModelLabel(lookup, connectionId) ?? "No connection selected.";
+  const connectionValue = connectionValueLabel(lookup, connectionId);
+  const planning = recordsModelDisplayLabel(planLookup, planConnectionId, "planning");
+  const records = recordsModelDisplayLabel(recordsLookup, recordsConnectionId);
   return (
     <div data-testid={`${testIdPrefix}-models`}>
       <p>

@@ -1,62 +1,36 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { type FormEvent } from "react";
 import {
-  getPlans,
-  startCorrection,
-  toMappedError,
-  type CampaignDetailResponse,
-  type TurnPlansView,
-  type TurnView,
-} from "../api.ts";
-import { readSessionValue, writeSessionValue } from "../storage.ts";
-import {
-  applyCorrectionFieldChange,
-  buildCorrectionEdit,
   checkTierLabel,
-  clipText,
-  clientError,
-  correctionDraftKey,
-  correctionDraftsStorageKey,
   correctionGating,
   correctionRecordKey,
   correctionRecordTestId,
-  correctionSaveBlockReason,
   carryingSummary,
   dueTimeLabel,
   formatPressureClock,
   sceneTimeLabel,
   worldDueLine,
   worldStoryLine,
-  generateRequestId,
-  getCorrectionDraft,
   groupQuestsByStatus,
-  keepsPendingCorrectionRequest,
-  nextCorrectionRequestId,
   npcDisplayLabel,
-  parseCorrectionDrafts,
-  plansForHead,
   playerPresentLabel,
   playerQuestStatusLabel,
   playerTraitsLine,
   pressureCorrectionBaseValues,
   pressureDisplayName,
   recentCauseEntries,
-  serializeCorrectionDrafts,
   storyPlanCastLine,
   storyPlanThreadStartedLabel,
   turnMoveLine,
-  withoutPlanFields,
   type CorrectionDraft,
   type CorrectionRecordKind,
-  type MappedError,
-  type PendingCorrectionSave,
 } from "../pure.ts";
 import type { CampaignTraits } from "../../core/traits.ts";
+import type { CampaignDetailResponse, TurnView } from "../api.ts";
 import { ErrorBox, PitchHistorySection } from "./shared.tsx";
 import {
   CorrectionFieldInputs,
   CorrectionFormFooter,
   CorrectionStaleNotice,
-  EMPTY_CORRECTION_FORM_STATE,
   createCorrectionFieldOptions,
   factCorrectionBaseValues,
   npcCorrectionBaseValues,
@@ -65,12 +39,11 @@ import {
   type CorrectionFieldOptionsFn,
   type CorrectionFormState,
 } from "./correction-form.tsx";
+import { useCorrectionOrchestration } from "./use-correction-orchestration.ts";
 
 export type CampaignTab = "people" | "quests" | "world" | "facts";
 
 type FormState = CorrectionFormState;
-
-const EMPTY_FORM_STATE: FormState = EMPTY_CORRECTION_FORM_STATE;
 
 function display(value: string | undefined): string {
   return value && value.length > 0 ? value : "Not recorded.";
@@ -157,14 +130,6 @@ function CorrectionForm({
   );
 }
 
-// Stale drafts keep their non-plan values. Plan values are dropped as soon as
-// plans are hidden or the head changes, so they never stay on screen.
-function withoutStalePlanFields(drafts: Record<string, CorrectionDraft>): Record<string, CorrectionDraft> {
-  const next: Record<string, CorrectionDraft> = {};
-  for (const [key, draft] of Object.entries(drafts)) next[key] = withoutPlanFields(draft);
-  return next;
-}
-
 export function CampaignView({
   campaignId,
   tab,
@@ -194,79 +159,37 @@ export function CampaignView({
   onCorrectionCommitted?: (nextHeadTurnId: string) => Promise<void>;
   onAnnounce: (message: string) => void;
 }) {
-  const [plans, setPlans] = useState<TurnPlansView | null>(null);
-  const [plansLoading, setPlansLoading] = useState(false);
-  const [plansError, setPlansError] = useState<MappedError | null>(null);
-  const currentHeadIdRef = useRef(headTurn.id);
-  const previousHeadIdRef = useRef(headTurn.id);
-  const plansRequestRef = useRef(0);
-  const [drafts, setDrafts] = useState<Record<string, CorrectionDraft>>(() =>
-    parseCorrectionDrafts(readSessionValue(correctionDraftsStorageKey(campaignId))),
-  );
-  const [staleDrafts, setStaleDrafts] = useState<Record<string, CorrectionDraft>>({});
-  const [pendingSaves, setPendingSaves] = useState<Record<string, PendingCorrectionSave>>({});
-  const [formStates, setFormStates] = useState<Record<string, FormState>>({});
-  const [openForms, setOpenForms] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    writeSessionValue(
-      correctionDraftsStorageKey(campaignId),
-      Object.keys(drafts).length > 0 ? serializeCorrectionDrafts(drafts) : null,
-    );
-  }, [drafts, campaignId]);
-
-  const loadPlans = async () => {
-    const requestToken = plansRequestRef.current + 1;
-    plansRequestRef.current = requestToken;
-    setPlansLoading(true);
-    setPlansError(null);
-    setPlans(null);
-    try {
-      const result = await getPlans(campaignId);
-      if (plansRequestRef.current !== requestToken) return;
-      const tied = plansForHead(result, currentHeadIdRef.current);
-      if (!tied) {
-        setPlans(null);
-        setPlansError(clientError("GM notes changed with the story. Try again."));
-      } else {
-        setPlans(tied);
-      }
-    } catch (error: unknown) {
-      if (plansRequestRef.current !== requestToken) return;
-      setPlans(null);
-      setPlansError(toMappedError(error));
-    } finally {
-      if (plansRequestRef.current === requestToken) setPlansLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    const headChanged = previousHeadIdRef.current !== headTurn.id;
-    previousHeadIdRef.current = headTurn.id;
-    currentHeadIdRef.current = headTurn.id;
-    plansRequestRef.current += 1;
-    setPlans(null);
-    setPlansLoading(false);
-    setPlansError(null);
-    if (headChanged) {
-      setPendingSaves({});
-      setOpenForms({});
-      setFormStates({});
-      setDrafts((previous) => {
-        const next: Record<string, CorrectionDraft> = {};
-        for (const draft of Object.values(previous)) {
-          if (draft.headTurnId !== headTurn.id) continue;
-          next[correctionDraftKey(draft.headTurnId, draft.kind, draft.id)] = draft;
-        }
-        return next;
-      });
-    }
-    setStaleDrafts((previous) => withoutStalePlanFields(previous));
-    if (gmNotesOn) void loadPlans();
-  }, [headTurn.id, gmNotesOn]);
-
-  const currentPlans = gmNotesOn ? plansForHead(plans, headTurn.id) : null;
-  const showPlans = currentPlans !== null;
+  // All correction draft/save/conflict orchestration lives in the shared hook
+  // so the Records forms and the point-of-use drawer never diverge.
+  const orchestration = useCorrectionOrchestration({
+    campaignId,
+    headTurnId: headTurn.id,
+    headRequestId,
+    gmNotesOn,
+    locked,
+    onCorrectionCommitted:
+      onCorrectionCommitted ??
+      (async (_nextHeadTurnId: string) => {
+        await onRefreshHead();
+      }),
+    onRefreshHead,
+    onAnnounce,
+  });
+  const {
+    plansLoading,
+    plansError,
+    loadPlans,
+    currentPlans,
+    showPlans,
+    getDraft,
+    getFormState,
+    getStaleDraft,
+    isFormOpen,
+    updateDraft,
+    saveCorrection,
+    reopenCorrection,
+    setFormOpen,
+  } = orchestration;
   const gating = correctionGating(gmNotesOn);
 
   const toggleGmNotes = () => {
@@ -302,157 +225,9 @@ export function CampaignView({
 
   const fieldOptions = createCorrectionFieldOptions(snapshot, currentPlans);
 
-  const updateDraft = (
-    kind: CorrectionRecordKind,
-    id: string,
-    baseValues: Record<string, string>,
-    field: string,
-    value: string,
-  ) => {
-    const key = correctionDraftKey(headTurn.id, kind, id);
-    setDrafts((previous) => {
-      const next = applyCorrectionFieldChange(
-        getCorrectionDraft(previous, headTurn.id, kind, id),
-        { headTurnId: headTurn.id, headRequestId: headRequestId ?? "", kind, id },
-        baseValues,
-        field,
-        value,
-      );
-      const updated = { ...previous };
-      if (next) {
-        updated[key] = next;
-      } else {
-        delete updated[key];
-      }
-      return updated;
-    });
-  };
-
-  const setFormState = (recordKey: string, state: FormState) => {
-    setFormStates((previous) => ({ ...previous, [recordKey]: state }));
-  };
-
-  const saveCorrection = async (
-    kind: CorrectionRecordKind,
-    id: string,
-    baseValues: Record<string, string>,
-  ) => {
-    const recordKey = correctionRecordKey(kind, id);
-    if (locked) {
-      setFormState(recordKey, {
-        busy: false,
-        error: clientError("Wait for the running job to finish before saving a correction."),
-        message: null,
-      });
-      return;
-    }
-    if (!headRequestId) {
-      setFormState(recordKey, {
-        busy: false,
-        error: clientError("The campaign head is not ready for a correction."),
-        message: null,
-      });
-      return;
-    }
-    const draft = getCorrectionDraft(drafts, headTurn.id, kind, id);
-    const blockReason = correctionSaveBlockReason(kind, draft, showPlans);
-    if (blockReason) {
-      setFormState(recordKey, { busy: false, error: clientError(blockReason), message: null });
-      return;
-    }
-    const currentValues = draft ? draft.values : baseValues;
-    const edit = buildCorrectionEdit(kind, id, baseValues, currentValues, { showPlans });
-    if (!edit) {
-      setFormState(recordKey, { busy: false, error: null, message: "No changes to save." });
-      return;
-    }
-    // An edit exists only when a draft holds a changed field.
-    if (!draft) return;
-    const payloadKey = JSON.stringify({ expectedHeadRequestId: headRequestId, edits: [edit] });
-    let requestId: string;
-    let pending: PendingCorrectionSave;
-    try {
-      const resolved = nextCorrectionRequestId(pendingSaves[recordKey] ?? null, payloadKey, () =>
-        generateRequestId(),
-      );
-      requestId = resolved.requestId;
-      pending = resolved.pending;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "A request id could not be created.";
-      setFormState(recordKey, { busy: false, error: clientError(message), message: null });
-      return;
-    }
-    setPendingSaves((previous) => ({ ...previous, [recordKey]: pending }));
-    setFormState(recordKey, { busy: true, error: null, message: null });
-    const failedDraft: CorrectionDraft = draft;
-    try {
-      const result = await startCorrection(campaignId, {
-        requestId,
-        expectedHeadRequestId: headRequestId,
-        edits: [edit],
-      });
-      if (result.status !== "committed") throw new Error("The correction was not saved.");
-      setPendingSaves((previous) => {
-        const next = { ...previous };
-        delete next[recordKey];
-        return next;
-      });
-      setDrafts((previous) => {
-        const next = { ...previous };
-        delete next[correctionDraftKey(headTurn.id, kind, id)];
-        return next;
-      });
-      setStaleDrafts((previous) => {
-        const next = { ...previous };
-        delete next[recordKey];
-        return next;
-      });
-      setFormState(recordKey, { busy: false, error: null, message: "Correction saved." });
-      onAnnounce("Correction saved.");
-      if (onCorrectionCommitted) await onCorrectionCommitted(result.turnId);
-      else await onRefreshHead();
-    } catch (error: unknown) {
-      const mapped = toMappedError(error);
-      // An unknown result or a network failure keeps the request id, so the next
-      // Save replays the same request instead of applying the correction again.
-      if (!keepsPendingCorrectionRequest(mapped)) {
-        setPendingSaves((previous) => {
-          const next = { ...previous };
-          delete next[recordKey];
-          return next;
-        });
-      }
-      if (mapped.kind === "head_conflict") {
-        setStaleDrafts((previous) => ({ ...previous, [recordKey]: failedDraft }));
-        setOpenForms((previous) => ({ ...previous, [recordKey]: false }));
-        setFormState(recordKey, { busy: false, error: null, message: null });
-        onAnnounce("The story moved. Re-open Correct to edit the new head.");
-        await onRefreshHead();
-      } else {
-        setFormState(recordKey, { busy: false, error: mapped, message: null });
-        onAnnounce(`The correction was not saved. ${clipText(mapped.message)}`);
-      }
-    }
-  };
-
-  const reopenCorrection = (recordKey: string) => {
-    setStaleDrafts((previous) => {
-      const next = { ...previous };
-      delete next[recordKey];
-      return next;
-    });
-    setOpenForms((previous) => ({ ...previous, [recordKey]: true }));
-    setFormStates((previous) => {
-      const next = { ...previous };
-      delete next[recordKey];
-      return next;
-    });
-  };
-
   const renderCorrection = (kind: CorrectionRecordKind, id: string, baseValues: Record<string, string>) => {
     const recordKey = correctionRecordKey(kind, id);
     const testId = correctionRecordTestId(kind, id);
-    const draft = getCorrectionDraft(drafts, headTurn.id, kind, id);
     return (
       <CorrectionForm
         key={recordKey}
@@ -460,17 +235,17 @@ export function CampaignView({
         recordKey={recordKey}
         testId={testId}
         baseValues={baseValues}
-        draft={draft}
+        draft={getDraft(kind, id)}
         showPlans={showPlans}
-        open={openForms[recordKey] === true}
-        formState={formStates[recordKey] ?? EMPTY_FORM_STATE}
-        stale={staleDrafts[recordKey] ?? null}
+        open={isFormOpen(recordKey)}
+        formState={getFormState(recordKey)}
+        stale={getStaleDraft(recordKey)}
         locked={locked}
         fieldOptions={fieldOptions}
         onChange={(field, value) => updateDraft(kind, id, baseValues, field, value)}
         onSave={() => void saveCorrection(kind, id, baseValues)}
         onReopen={() => reopenCorrection(recordKey)}
-        onOpenChange={(open) => setOpenForms((previous) => ({ ...previous, [recordKey]: open }))}
+        onOpenChange={(open) => setFormOpen(recordKey, open)}
       />
     );
   };
