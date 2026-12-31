@@ -273,12 +273,18 @@ export async function startCatalogServer({ distDir, certs, artifactName }) {
 // after a fresh Node process loads its modules, so an ephemeral probe port can
 // be taken in that window and the Engine then exits on bind. Probe a
 // registered-range port instead; outbound sockets never receive those ports.
-const REGISTERED_PORT_MIN = 20_000;
-const REGISTERED_PORT_MAX = 39_000;
+// Parallel lanes pass disjoint sub-ranges (see harness/lanes.mjs
+// lanePortRange) so two lanes never probe the same port.
+export const REGISTERED_PORT_MIN = 20_000;
+export const REGISTERED_PORT_MAX = 39_000;
 
-export async function findFreePort(host = "127.0.0.1") {
+export async function findFreePort(
+  host = "127.0.0.1",
+  portMin = REGISTERED_PORT_MIN,
+  portMax = REGISTERED_PORT_MAX,
+) {
   for (let attempt = 0; attempt < 64; attempt += 1) {
-    const candidate = randomInt(REGISTERED_PORT_MIN, REGISTERED_PORT_MAX + 1);
+    const candidate = randomInt(portMin, portMax + 1);
     const free = await new Promise((resolve) => {
       const server = createNetServer();
       server.once("error", () => resolve(false));

@@ -74,6 +74,12 @@ export function summaryMarkdown(results) {
   lines.push(`- Tavola version: ${results.tavola?.version ?? "unknown"}`);
   lines.push(`- Artifact SHA-256: ${results.tavola?.artifactSha256 ?? "unknown"}`);
   lines.push(`- Artifact bytes: ${results.tavola?.artifactBytes ?? "unknown"}`);
+  if (results.mode) {
+    lines.push(`- Mode: ${results.mode}`);
+  }
+  if (results.wallDurationMs !== undefined) {
+    lines.push(`- Wall duration: ${results.wallDurationMs} ms`);
+  }
   if (results.preparation?.durationMs !== undefined) {
     lines.push(`- Preparation: ${results.preparation.durationMs} ms`);
   }
@@ -82,12 +88,30 @@ export function summaryMarkdown(results) {
   }
   lines.push("");
 
+  if (Array.isArray(results.lanes) && results.lanes.length > 0) {
+    lines.push("## Lanes", "");
+    for (const lane of results.lanes) {
+      lines.push(
+        `- ${lane.laneId}: ${lane.status} (${lane.durationMs ?? "?"} ms; steps: ${(lane.stepIds ?? []).join(", ")})`,
+      );
+    }
+    lines.push("");
+  }
+  if (Array.isArray(results.mergeErrors) && results.mergeErrors.length > 0) {
+    lines.push("## Merge errors", "");
+    for (const error of results.mergeErrors) {
+      lines.push(`- ${error}`);
+    }
+    lines.push("");
+  }
+
   lines.push("## Steps", "");
   results.steps.forEach((step, index) => {
     lines.push(`### ${index + 1}. ${step.id}`, "");
     lines.push(`- Title: ${step.title}`);
     lines.push(`- Status: ${step.status}`);
     lines.push(`- Duration: ${step.durationMs} ms`);
+    if (step.laneId) lines.push(`- Lane: ${step.laneId}`);
     renderAssertionBlock(step.assertions, lines);
     if (step.error) lines.push(`- Error: ${step.error}`);
     renderFailureEvidence(step.failureEvidence, lines);

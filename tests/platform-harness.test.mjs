@@ -17,6 +17,17 @@ import {
   writeJsonAtomic,
 } from "../scripts/platform/harness/evidence.mjs";
 import { createBrowserRegistry, createPageTails } from "../scripts/platform/harness/failure.mjs";
+import {
+  buildLaneChildEnv,
+  DEFAULT_LANE_COUNT,
+  DEFAULT_MUST_BE_SEPARATE,
+  lanePortRange,
+  mergeLaneResults,
+  parseLaneCredentials,
+  partitionStepsIntoLanes,
+  REGISTERED_PORT_MAX,
+  REGISTERED_PORT_MIN,
+} from "../scripts/platform/harness/lanes.mjs";
 import { boundedJoin, createProgress, createStepWatchdog } from "../scripts/platform/harness/progress.mjs";
 import {
   parsePlatformTier,
@@ -991,4 +1002,379 @@ test("restoreTavolaSettings fails clearly after repeated conflicts", async () =>
     return originalApi(apiPath, options);
   };
   await assert.rejects(() => restoreTavolaSettings(ctx, snapshot), /kept conflicting/u);
+});
+
+// --- Lane port ranges ---
+
+test("lanePortRange divides the registered range into disjoint sub-ranges", () => {
+  const ranges = [0, 1, 2].map((i) => lanePortRange(i, 3));
+  // Ranges are disjoint.
+  for (let i = 0; i < ranges.length; i += 1) {
+    for (let j = i + 1; j < ranges.length; j += 1) {
+      assert.ok(
+        ranges[i].max < ranges[j].min || ranges[j].max < ranges[i].min,
+        `ranges ${i} and ${j} overlap`,
+      );
+    }
+  }
+  // Together they cover the full registered range.
+  assert.equal(ranges[0].min, REGISTERED_PORT_MIN);
+  assert.equal(ranges[2].max, REGISTERED_PORT_MAX);
+  // Each range is non-empty.
+  for (const range of ranges) {
+    assert.ok(range.max >= range.min, "range is non-empty");
+  }
+});
+
+test("lanePortRange with one lane covers the full range", () => {
+  const range = lanePortRange(0, 1);
+  assert.equal(range.min, REGISTERED_PORT_MIN);
+  assert.equal(range.max, REGISTERED_PORT_MAX);
+});
+
+test("lanePortRange rejects out-of-range indices and invalid counts", () => {
+  assert.throws(() => lanePortRange(3, 3), /out of range/u);
+  assert.throws(() => lanePortRange(-1, 3), /out of range/u);
+  assert.throws(() => lanePortRange(0, 0), /at least 1/u);
+  assert.throws(() => lanePortRange(0, -1), /at least 1/u);
+});
+
+// --- Lane step partition ---
+
+const PARTITION_STEPS = [
+  "catalog",
+  "install",
+  "setup",
+  "story",
+  "history",
+  "backup",
+  "beta9",
+  "finite_story",
+  "reader_return",
+  "roll_bands",
+  "responsive",
+  "look_follow",
+  "touch_focus",
+  "cp4_lines",
+  "cp6_look",
+  "cp6_motion",
+  "cp6_hints",
+  "cp6_integrations",
+  "cp7_art",
+  "cp8_art",
+];
+
+test("partitionStepsIntoLanes assigns every step to exactly one lane", () => {
+  const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3);
+  const allAssigned = partitions.flatMap((lane) => lane.stepIds);
+  // Every non-prerequisite step appears exactly once.
+  const nonPrereq = PARTITION_STEPS.filter((id) => id !== "catalog" && id !== "install");
+  for (const id of nonPrereq) {
+    assert.equal(allAssigned.filter((assigned) => assigned === id).length, 1, `${id} assigned exactly once`);
+  }
+  // Prerequisites appear in every non-empty lane.
+  for (const lane of partitions) {
+    if (lane.stepIds.length === 0) continue;
+    assert.ok(lane.stepIds.includes("catalog"), `lane ${lane.laneIndex} has catalog`);
+    assert.ok(lane.stepIds.includes("install"), `lane ${lane.laneIndex} has install`);
+  }
+});
+
+test("partitionStepsIntoLanes keeps serialized-together steps in one lane", () => {
+  const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3, {
+    serializedTogether: [["cp7_art", "cp8_art"]],
+    mustBeSeparate: [],
+  });
+  const laneIndices = ["cp7_art", "cp8_art"].map((id) =>
+    partitions.findIndex((lane) => lane.stepIds.includes(id)),
+  );
+  assert.ok(
+    laneIndices.every((index) => index === laneIndices[0]),
+    "cp7_art and cp8_art stay in one lane when serialized together",
+  );
+});
+
+test("partitionStepsIntoLanes separates must-be-separate steps into different lanes", () => {
+  assert.deepEqual(DEFAULT_MUST_BE_SEPARATE, [["cp7_art", "cp8_art"]]);
+  assert.equal(DEFAULT_LANE_COUNT, 3);
+  const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3);
+  const cp7Lane = partitions.findIndex((lane) => lane.stepIds.includes("cp7_art"));
+  const cp8Lane = partitions.findIndex((lane) => lane.stepIds.includes("cp8_art"));
+  assert.notEqual(cp7Lane, cp8Lane, "cp7_art and cp8_art are in different lanes by default");
+  assert.ok(cp7Lane >= 0, "cp7_art is assigned");
+  assert.ok(cp8Lane >= 0, "cp8_art is assigned");
+});
+
+test("partitionStepsIntoLanes rejects a must-be-separate group larger than the lane count", () => {
+  assert.throws(
+    () =>
+      partitionStepsIntoLanes(PARTITION_STEPS, 2, {
+        mustBeSeparate: [["cp7_art", "cp8_art", "story"]],
+      }),
+    /only 2 lanes/u,
+  );
+});
+
+test("partitionStepsIntoLanes rejects unknown must-be-separate steps", () => {
+  assert.throws(
+    () =>
+      partitionStepsIntoLanes(PARTITION_STEPS, 3, {
+        mustBeSeparate: [["cp7_art", "nonexistent"]],
+      }),
+    /not in the step list/u,
+  );
+});
+
+test("partitionStepsIntoLanes balances by estimated seconds", () => {
+  const estimated = Object.fromEntries(PARTITION_STEPS.map((id) => [id, 10]));
+  estimated.story = 100;
+  estimated.cp7_art = 90;
+  estimated.cp8_art = 80;
+  const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 3, {
+    estimatedSeconds: estimated,
+  });
+  const weights = partitions.map((lane) => lane.stepIds.reduce((sum, id) => sum + (estimated[id] ?? 0), 0));
+  const maxWeight = Math.max(...weights);
+  const minWeight = Math.min(...weights.filter((w) => w > 0));
+  // The heaviest lane should not be more than ~2x the lightest non-empty lane.
+  assert.ok(maxWeight <= minWeight * 2.5, `balanced: ${weights.join(", ")}`);
+});
+
+test("partitionStepsIntoLanes rejects unknown serialized steps", () => {
+  assert.throws(
+    () =>
+      partitionStepsIntoLanes(PARTITION_STEPS, 2, {
+        serializedTogether: [["cp7_art", "nonexistent"]],
+      }),
+    /not in the step list/u,
+  );
+});
+
+test("partitionStepsIntoLanes rejects a step in two serialized groups", () => {
+  assert.throws(
+    () =>
+      partitionStepsIntoLanes(PARTITION_STEPS, 2, {
+        serializedTogether: [
+          ["cp7_art", "cp8_art"],
+          ["cp7_art", "story"],
+        ],
+      }),
+    /two serialized groups/u,
+  );
+});
+
+test("partitionStepsIntoLanes can exclude prerequisites", () => {
+  const partitions = partitionStepsIntoLanes(PARTITION_STEPS, 2, {
+    includePrerequisites: false,
+  });
+  for (const lane of partitions) {
+    assert.ok(!lane.stepIds.includes("catalog"), "no catalog without prerequisites");
+    assert.ok(!lane.stepIds.includes("install"), "no install without prerequisites");
+  }
+});
+
+// --- Lane result merge ---
+
+function fakeLaneResult(laneId, stepIds, overrides = {}) {
+  return {
+    laneId,
+    durationMs: 60_000,
+    exitCode: 0,
+    results: {
+      status: "passed",
+      runState: "completed",
+      steps: stepIds.map((id) => ({
+        id,
+        title: `Step ${id}`,
+        status: "passed",
+        durationMs: 1000,
+        assertions: {
+          declared: true,
+          ok: true,
+          required: 1,
+          passed: 1,
+          missing: [],
+          failed: [],
+          notApplicable: [],
+          disallowedNotApplicable: [],
+          extra: [],
+        },
+        phases: [],
+      })),
+      ...overrides,
+    },
+  };
+}
+
+test("mergeLaneResults merges steps in canonical order", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story", "history"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup", "backup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story", "history", "backup"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, true);
+  assert.deepEqual(
+    merge.steps.map((step) => step.id),
+    ["catalog", "install", "setup", "story", "history", "backup"],
+  );
+  // Each step records its lane.
+  assert.equal(merge.steps.find((s) => s.id === "story").laneId, "lane-0");
+  assert.equal(merge.steps.find((s) => s.id === "setup").laneId, "lane-1");
+});
+
+test("mergeLaneResults deduplicates prerequisite steps across lanes", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup"]),
+    fakeLaneResult("lane-2", ["catalog", "install", "backup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story", "backup"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, true);
+  // catalog and install appear once each (first occurrence wins).
+  assert.equal(merge.steps.filter((s) => s.id === "catalog").length, 1);
+  assert.equal(merge.steps.filter((s) => s.id === "install").length, 1);
+});
+
+test("mergeLaneResults fails when a non-deduplicated step appears in two lanes", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "story", "setup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(merge.errors.some((e) => e.includes("story") && e.includes("more than one lane")));
+});
+
+test("mergeLaneResults fails when a required step is missing", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story", "backup"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(merge.errors.some((e) => e.includes("backup") && e.includes("missing")));
+});
+
+test("mergeLaneResults fails when a lane did not complete", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup"], { runState: "failed", status: "failed" }),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(merge.errors.some((e) => e.includes("lane-1") && e.includes("did not complete")));
+  assert.ok(merge.errors.some((e) => e.includes("lane-1") && e.includes("status failed")));
+});
+
+test("mergeLaneResults fails when a lane results file is unreadable", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    { laneId: "lane-1", durationMs: 1000, results: null, readError: "ENOENT" },
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(merge.errors.some((e) => e.includes("setup") && e.includes("missing")));
+});
+
+test("mergeLaneResults records lane metadata", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    fakeLaneResult("lane-1", ["catalog", "install", "setup"]),
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.lanes.length, 2);
+  assert.equal(merge.lanes[0].laneId, "lane-0");
+  assert.equal(merge.lanes[0].status, "passed");
+  assert.deepEqual(merge.lanes[0].stepIds, ["catalog", "install", "story"]);
+});
+
+// --- Lane child env building ---
+
+test("buildLaneChildEnv sets all lane variables", () => {
+  const env = buildLaneChildEnv({
+    laneId: "lane-0",
+    laneIndex: 0,
+    laneCount: 3,
+    stepIds: ["catalog", "install", "story"],
+    parentWorkDir: "C:/work",
+    parentEvidenceDir: "C:/evidence",
+    credentials: { username: "u", password: "p", scriptedApiKey: "k" },
+    baseEnv: { PATH: "/bin" },
+  });
+  assert.equal(env.TAVOLA_PLATFORM_LANE_ID, "lane-0");
+  assert.equal(env.TAVOLA_PLATFORM_LANE_INDEX, "0");
+  assert.equal(env.TAVOLA_PLATFORM_LANE_COUNT, "3");
+  assert.equal(env.TAVOLA_PLATFORM_LANE_STEPS, "catalog,install,story");
+  assert.equal(env.TAVOLA_PLATFORM_WORK_DIR, "C:/work/lane-0");
+  assert.equal(env.TAVOLA_PLATFORM_EVIDENCE_DIR, "C:/evidence/lane-0");
+  assert.ok(env.TAVOLA_PLATFORM_PORT_MIN);
+  assert.ok(env.TAVOLA_PLATFORM_PORT_MAX);
+  assert.equal(env.PATH, "/bin");
+  const creds = JSON.parse(env.TAVOLA_PLATFORM_LANE_CREDENTIALS_JSON);
+  assert.equal(creds.username, "u");
+  assert.equal(creds.password, "p");
+  assert.equal(creds.scriptedApiKey, "k");
+});
+
+test("buildLaneChildEnv assigns disjoint port ranges to different lanes", () => {
+  const env0 = buildLaneChildEnv({
+    laneId: "lane-0",
+    laneIndex: 0,
+    laneCount: 2,
+    stepIds: ["catalog"],
+    parentWorkDir: "W",
+    parentEvidenceDir: "E",
+    credentials: { username: "u", password: "p", scriptedApiKey: "k" },
+  });
+  const env1 = buildLaneChildEnv({
+    laneId: "lane-1",
+    laneIndex: 1,
+    laneCount: 2,
+    stepIds: ["catalog"],
+    parentWorkDir: "W",
+    parentEvidenceDir: "E",
+    credentials: { username: "u", password: "p", scriptedApiKey: "k" },
+  });
+  const min0 = Number(env0.TAVOLA_PLATFORM_PORT_MIN);
+  const max0 = Number(env0.TAVOLA_PLATFORM_PORT_MAX);
+  const min1 = Number(env1.TAVOLA_PLATFORM_PORT_MIN);
+  const max1 = Number(env1.TAVOLA_PLATFORM_PORT_MAX);
+  assert.ok(max0 < min1 || max1 < min0, "port ranges are disjoint");
+});
+
+// --- Lane credentials parsing ---
+
+test("parseLaneCredentials returns null when unset", () => {
+  assert.equal(parseLaneCredentials(undefined), null);
+  assert.equal(parseLaneCredentials(""), null);
+});
+
+test("parseLaneCredentials parses valid JSON", () => {
+  const creds = parseLaneCredentials(JSON.stringify({ username: "u", password: "p", scriptedApiKey: "k" }));
+  assert.equal(creds.username, "u");
+  assert.equal(creds.password, "p");
+  assert.equal(creds.scriptedApiKey, "k");
+});
+
+test("parseLaneCredentials rejects invalid JSON and missing fields", () => {
+  assert.throws(() => parseLaneCredentials("not json"), /not valid/u);
+  assert.throws(() => parseLaneCredentials(JSON.stringify({ username: "u" })), /not valid/u);
+  assert.throws(
+    () => parseLaneCredentials(JSON.stringify({ username: 1, password: "p", scriptedApiKey: "k" })),
+    /not valid/u,
+  );
 });

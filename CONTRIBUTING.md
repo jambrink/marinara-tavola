@@ -316,8 +316,18 @@ The custom catalog replaces the official catalog while the variable is set. To r
 
 The proof runs in two tiers. The `--tier` flag selects the tier. The `TAVOLA_PLATFORM_TIER` environment variable also selects it. The flag wins. No flag means the full tier.
 
-- Full tier (`npm run test:platform`): every registered step except the fast-only smokes. Use it before a release. Also use it when a change touches install, host APIs, or layout across flows.
+- Full tier (`npm run test:platform`): every registered step except the fast-only smokes. Use it before a release. Also use it when a change touches install, host APIs, or layout across flows. The target wall time is 8 to 10 minutes.
 - Fast tier (`npm run test:platform:fast`): the real catalog, install, and Engine startup, the three compact smokes, and the secret scan. Use it for routine checkpoints. The target wall time is 3 to 4 minutes. This includes build, catalog, install, startup, and the scan.
+
+### Parallel lanes (full tier)
+
+The full tier runs its steps in three isolated lanes by default. A parent process partitions the step list and spawns one runner child per lane. It merges the lane results into canonical step order. Each lane is a separate process with its own Engine, data directory, work directory, and evidence subdirectory. It also has its own browser, scripted provider, catalog server, credentials, and port sub-range. The Engine checkout is read-only. All lanes share it. Engine ports come from disjoint sub-ranges of the registered range (20000-39000). Two lanes never probe the same port. The catalog server, its proxy, and the scripted provider bind ephemeral ports.
+
+The parent writes `platform-results.json`, `platform-summary.md`, and `platform-artifacts.json` at the top of the evidence directory. Lane artifacts sit in `lane-0/`, `lane-1/`, and `lane-2/` subdirectories. The summary reports each lane status and duration. Each step records its lane id. The merge fails when a required step is missing, a step appears in two lanes, or a lane did not complete.
+
+The cp7_art and cp8_art steps run in separate lanes. Both create an image-model connection named "CP7 Dedicated Image Model". Running them sequentially on one Engine makes cp8_art fail. The connection picker cannot resolve the duplicate name. Separate lanes give each step a fresh Engine.
+
+The fast tier stays serial. Focused `TAVOLA_PLATFORM_STEPS` runs also stay serial. Set `TAVOLA_PLATFORM_NO_PARALLEL=1` to force a serial full run. Set `TAVOLA_PLATFORM_LANE_COUNT` to change the lane count.
 
 The fast smokes are fast-only steps. The full tier does not run them by default. The deeper flows already cover their behavior. An explicit `TAVOLA_PLATFORM_STEPS` selection can name them in either tier.
 
@@ -370,6 +380,8 @@ npm run test:platform:fast
 ```
 
 The script creates a fresh work directory under the OS temporary directory, builds Tavola into fresh directories under that work directory, starts the isolated Engine with a fresh `DATA_DIR`, and stops all processes when the run ends. It does not change the working tree `dist` directory. It fails when any step fails, when the Engine checkout status changes, when the cleanup checks fail, or when the secret scan finds a per-run credential or scripted provider key in the platform evidence directory or in repository files.
+
+The full tier runs in three isolated lanes by default (see "Parallel lanes" above). Set `TAVOLA_PLATFORM_NO_PARALLEL=1` to run it serially in one process.
 
 The full tier proof has 21 steps:
 

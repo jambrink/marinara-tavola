@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -42,6 +43,14 @@ import {
   writeJsonAtomic,
 } from "./harness/evidence.mjs";
 import { captureFailureEvidence, createBrowserRegistry, createPageTails } from "./harness/failure.mjs";
+import {
+  buildLaneChildEnv,
+  DEFAULT_LANE_COUNT,
+  lanePortRange,
+  mergeLaneResults,
+  parseLaneCredentials,
+  partitionStepsIntoLanes,
+} from "./harness/lanes.mjs";
 import {
   boundedJoin,
   createProgress,
@@ -260,6 +269,14 @@ function resolveTier() {
 }
 
 function selectedFlowSteps(tier) {
+  // A lane child reads its step selection from TAVOLA_PLATFORM_LANE_STEPS
+  // (set by the parent orchestrator). This bypasses tier resolution: the
+  // parent already resolved the full-tier step list and partitioned it.
+  const laneSteps = process.env.TAVOLA_PLATFORM_LANE_STEPS;
+  if (laneSteps) {
+    const requested = parseRequestedStepIds(laneSteps);
+    return resolveTierSteps({ tier: "full", requestedIds: requested, steps: FLOW_STEPS });
+  }
   const requested = parseRequestedStepIds(process.env.TAVOLA_PLATFORM_STEPS);
   return resolveTierSteps({ tier, requestedIds: requested, steps: FLOW_STEPS });
 }
@@ -308,7 +325,7 @@ function sanitizeText(text, replacements) {
   return output;
 }
 
-async function main() {
+async function runSingleProcess() {
   const startedAt = new Date().toISOString();
   const tier = resolveTier();
   const engineDir = process.env.TAVOLA_ENGINE_DIR ? path.resolve(process.env.TAVOLA_ENGINE_DIR) : null;
@@ -323,11 +340,25 @@ async function main() {
   // never deletes existing evidence; a fresh run needs a fresh directory.
   await ensureFreshEvidenceDir(evidenceDir);
 
-  const credentials = {
-    username: randomCredential(6, "tavola-"),
-    password: randomCredential(24),
-  };
-  const scriptedApiKey = randomCredential(12, "tavola-scripted-key-");
+  // A lane child receives its credentials from the parent orchestrator through
+  // TAVOLA_PLATFORM_LANE_CREDENTIALS_JSON. The parent generates them so it can
+  // scan the merged evidence for every lane's secrets. A serial run generates
+  // its own.
+  const laneId = process.env.TAVOLA_PLATFORM_LANE_ID ?? null;
+  const laneCredentials = parseLaneCredentials(process.env.TAVOLA_PLATFORM_LANE_CREDENTIALS_JSON);
+  const credentials = laneCredentials
+    ? { username: laneCredentials.username, password: laneCredentials.password }
+    : {
+        username: randomCredential(6, "tavola-"),
+        password: randomCredential(24),
+      };
+  const scriptedApiKey = laneCredentials
+    ? laneCredentials.scriptedApiKey
+    : randomCredential(12, "tavola-scripted-key-");
+
+  // The parent orchestrator prefixes lane child stdout with the lane id when
+  // it captures the child's pipes, so the child does not prefix its own
+  // console output. A serial run (no lane id) prints unchanged.
   const redactionSecrets = [credentials.username, credentials.password, scriptedApiKey].filter(Boolean);
   const replacements = [
     ["<work-dir>", workDir],
@@ -345,6 +376,7 @@ async function main() {
     status: "failed",
     runState: "running",
     tier,
+    ...(laneId ? { laneId } : {}),
     engine: { commit: null, version: null, capabilityApi: null },
     tavola: {
       id: PACKAGE_ID,
@@ -702,7 +734,14 @@ async function main() {
 
     const certs = await generateCertificates(path.join(workDir, "certs"));
     ctx.catalogServer = await startCatalogServer({ distDir: currentDistDir, certs, artifactName });
-    const port = await findFreePort();
+    // A lane child probes only its own disjoint sub-range (set by the parent
+    // through TAVOLA_PLATFORM_PORT_MIN/MAX), so two lanes never choose the
+    // same port. A serial run uses the full registered range.
+    const portMinRaw = process.env.TAVOLA_PLATFORM_PORT_MIN;
+    const portMaxRaw = process.env.TAVOLA_PLATFORM_PORT_MAX;
+    const portMin = portMinRaw ? Number(portMinRaw) : undefined;
+    const portMax = portMaxRaw ? Number(portMaxRaw) : undefined;
+    const port = await findFreePort("127.0.0.1", portMin, portMax);
     const engineBase = `http://127.0.0.1:${port}`;
     ctx.engineBase = engineBase;
     const env = buildEngineEnv({
@@ -920,6 +959,397 @@ async function main() {
   console.log(
     `Platform proof (${results.tier} tier) ${results.status}. Steps passed: ${results.steps.filter((step) => step.status === "passed").length}/${results.steps.length}. Evidence: ${path.relative(process.cwd(), evidenceDir) || "."}`,
   );
+}
+
+// --- Parent orchestrator for parallel full-tier runs ---
+//
+// When the full tier runs with no TAVOLA_PLATFORM_STEPS selection and no lane
+// id (TAVOLA_PLATFORM_LANE_ID unset), the runner acts as a parent orchestrator
+// instead of running steps itself. It partitions the full step list into
+// isolated lanes, spawns one child process per lane (each a normal runner
+// invocation with lane-scoped env), waits for all lanes, merges their step
+// records into canonical order, and writes the parent results, summary, and
+// artifact manifest.
+//
+// Each lane child gets its own work directory, evidence subdirectory, Engine
+// port sub-range, DATA_DIR, credentials, browser, scripted provider, and
+// catalog server. The Engine checkout is read-only and shared. Nothing mutable
+// is shared between lanes.
+//
+// Focused runs (TAVOLA_PLATFORM_STEPS set), fast-tier runs, and lane children
+// (TAVOLA_PLATFORM_LANE_ID set) all use the serial single-process path.
+
+// Estimated per-step seconds from the rank6 accepted focused timings
+// (docs/evidence/tavola-ui/platform-harness/rank6-worker6/NOTES.md). Used only
+// for lane balance; actual durations are measured and recorded per lane.
+const RANK6_ESTIMATED_SECONDS = {
+  catalog: 0.03,
+  install: 27,
+  setup: 41.4,
+  story: 119.6,
+  history: 25.2,
+  backup: 36.8,
+  beta9: 23.9,
+  finite_story: 71.4,
+  reader_return: 89.1,
+  roll_bands: 23.9,
+  responsive: 46.5,
+  look_follow: 22.6,
+  touch_focus: 12,
+  cp4_lines: 23.0,
+  cp6_look: 51.2,
+  cp6_motion: 64.1,
+  cp6_hints: 44.1,
+  cp6_integrations: 73.1,
+  cp7_art: 128.0,
+  cp8_art: 82.5,
+};
+
+async function runParentOrchestrator() {
+  const startedAt = new Date().toISOString();
+  const wallStarted = Date.now();
+  const tier = resolveTier();
+  const engineDir = process.env.TAVOLA_ENGINE_DIR ? path.resolve(process.env.TAVOLA_ENGINE_DIR) : null;
+  if (!engineDir) {
+    throw new Error(`Set TAVOLA_ENGINE_DIR to a built Engine checkout at commit ${PINNED_ENGINE_COMMIT}.`);
+  }
+  const workDir = path.resolve(
+    process.env.TAVOLA_PLATFORM_WORK_DIR || path.join(os.tmpdir(), `tavola-platform-${Date.now()}`),
+  );
+  const evidenceDir = path.resolve(
+    process.env.TAVOLA_PLATFORM_EVIDENCE_DIR || path.join(workDir, "evidence"),
+  );
+  await mkdir(workDir, { recursive: true });
+  await ensureFreshEvidenceDir(evidenceDir);
+
+  // Resolve the full step list (no selection, so every non-fastOnly step).
+  const allSteps = selectedFlowSteps(tier);
+  const stepIds = allSteps.map((step) => step.id);
+  const laneCount = Math.max(1, Number(process.env.TAVOLA_PLATFORM_LANE_COUNT) || DEFAULT_LANE_COUNT);
+  const partitions = partitionStepsIntoLanes(stepIds, laneCount, {
+    estimatedSeconds: RANK6_ESTIMATED_SECONDS,
+  });
+  // Drop empty lanes (more lanes than steps).
+  const activeLanes = partitions.filter((lane) => lane.stepIds.length > 0);
+
+  console.log(`Platform proof (full tier): ${stepIds.length} steps in ${activeLanes.length} isolated lanes.`);
+  for (const lane of activeLanes) {
+    console.log(`  lane-${lane.laneIndex}: ${lane.stepIds.join(", ")}`);
+  }
+
+  // Precheck the Engine checkout once in the parent. Lane children repeat the
+  // precheck against their own process; the parent check fails fast on a wrong
+  // HEAD or missing build before spawning any child.
+  const { statusBefore: engineStatusBefore } = precheckIsolatedEngine(engineDir, {
+    missingDirMessage: "TAVOLA_ENGINE_DIR does not exist.",
+    notBuiltMessage:
+      "The Engine checkout is not built. Run corepack pnpm install --frozen-lockfile and corepack pnpm build in the Engine directory.",
+    headMismatchMessage: (commit) =>
+      `Engine HEAD is ${commit}; expected pinned commit ${PINNED_ENGINE_COMMIT}.`,
+  });
+
+  const workingTreeDistPath = path.join(ROOT, "dist");
+  const workingTreeDistBefore = await directorySha256(workingTreeDistPath);
+
+  // Generate distinct credentials per lane. The parent keeps them all for the
+  // final secrets scan over the merged evidence.
+  const allSecrets = [];
+  // Clean parent-only variables from the base env so children do not inherit
+  // them. buildLaneChildEnv then sets the lane-specific values.
+  const baseEnv = { ...process.env };
+  for (const key of [
+    "TAVOLA_PLATFORM_STEPS",
+    "TAVOLA_PLATFORM_LANE_ID",
+    "TAVOLA_PLATFORM_LANE_INDEX",
+    "TAVOLA_PLATFORM_LANE_COUNT",
+    "TAVOLA_PLATFORM_LANE_STEPS",
+    "TAVOLA_PLATFORM_LANE_CREDENTIALS_JSON",
+    "TAVOLA_PLATFORM_WORK_DIR",
+    "TAVOLA_PLATFORM_EVIDENCE_DIR",
+    "TAVOLA_PLATFORM_PORT_MIN",
+    "TAVOLA_PLATFORM_PORT_MAX",
+    "TAVOLA_PLATFORM_NO_PARALLEL",
+  ]) {
+    delete baseEnv[key];
+  }
+  const laneChildren = activeLanes.map((lane) => {
+    const laneId = `lane-${lane.laneIndex}`;
+    const credentials = {
+      username: randomCredential(6, "tavola-"),
+      password: randomCredential(24),
+      scriptedApiKey: randomCredential(12, "tavola-scripted-key-"),
+    };
+    allSecrets.push(
+      { label: `${laneId}_basic_auth_username`, value: credentials.username },
+      { label: `${laneId}_basic_auth_password`, value: credentials.password },
+      { label: `${laneId}_scripted_provider_api_key`, value: credentials.scriptedApiKey },
+    );
+    const env = buildLaneChildEnv({
+      laneId,
+      laneIndex: lane.laneIndex,
+      laneCount: activeLanes.length,
+      stepIds: lane.stepIds,
+      parentWorkDir: workDir,
+      parentEvidenceDir: evidenceDir,
+      credentials,
+      baseEnv: {
+        ...baseEnv,
+        TAVOLA_ENGINE_DIR: engineDir,
+        TAVOLA_PLATFORM_TIER: "full",
+      },
+    });
+    return { laneId, laneIndex: lane.laneIndex, stepIds: lane.stepIds, env, credentials };
+  });
+
+  // Spawn all lane children concurrently. Each child's stdout/stderr is
+  // prefixed with its lane id. No global lock serializes Engine startup; the
+  // disjoint port sub-ranges make concurrent binds safe.
+  const scriptPath = fileURLToPath(import.meta.url);
+  const childResults = await Promise.all(
+    laneChildren.map((child) => {
+      return new Promise((resolve) => {
+        const childStarted = Date.now();
+        const proc = spawn(process.execPath, [scriptPath, "--tier", "full"], {
+          cwd: ROOT,
+          env: child.env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        });
+        const prefix = `[${child.laneId}] `;
+        proc.stdout.on("data", (chunk) => {
+          for (const line of chunk.toString("utf8").split(/\r?\n/u)) {
+            if (line) console.log(prefix + line);
+          }
+        });
+        proc.stderr.on("data", (chunk) => {
+          for (const line of chunk.toString("utf8").split(/\r?\n/u)) {
+            if (line) console.error(prefix + line);
+          }
+        });
+        proc.once("close", (code) => {
+          resolve({
+            laneId: child.laneId,
+            laneIndex: child.laneIndex,
+            exitCode: code ?? -1,
+            durationMs: Date.now() - childStarted,
+            stepIds: child.stepIds,
+          });
+        });
+        proc.once("error", (error) => {
+          resolve({
+            laneId: child.laneId,
+            laneIndex: child.laneIndex,
+            exitCode: -1,
+            durationMs: Date.now() - childStarted,
+            stepIds: child.stepIds,
+            spawnError: error.message,
+          });
+        });
+      });
+    }),
+  );
+
+  const wallMs = Date.now() - wallStarted;
+
+  // Read each lane's results file and merge.
+  const laneResultsList = [];
+  for (const child of childResults) {
+    const laneEvidenceDir = path.join(evidenceDir, child.laneId);
+    const laneResultsPath = path.join(laneEvidenceDir, "platform-results.json");
+    let laneResults = null;
+    try {
+      laneResults = JSON.parse(await readFile(laneResultsPath, "utf8"));
+    } catch (error) {
+      laneResultsList.push({
+        laneId: child.laneId,
+        durationMs: child.durationMs,
+        results: null,
+        readError: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    laneResultsList.push({
+      laneId: child.laneId,
+      durationMs: child.durationMs,
+      exitCode: child.exitCode,
+      results: laneResults,
+    });
+  }
+
+  // Catalog, install, and secrets_scan run in every lane (each lane has its
+  // own Engine and its own scan). The merge deduplicates them; the parent adds
+  // its own secrets_scan over the merged evidence below.
+  const merge = mergeLaneResults(laneResultsList, stepIds, {
+    deduplicateIds: ["catalog", "install", "secrets_scan"],
+  });
+
+  // Build the parent results document.
+  const parentResults = {
+    schemaVersion: 1,
+    generatedAt: startedAt,
+    status: merge.ok ? "passed" : "failed",
+    runState: merge.ok ? "completed" : "failed",
+    tier,
+    mode: "parallel-lanes",
+    laneCount: activeLanes.length,
+    wallDurationMs: wallMs,
+    engine: { commit: null, version: null, capabilityApi: null },
+    lanes: merge.lanes,
+    mergeErrors: merge.errors,
+    steps: merge.steps,
+    outputIsolation: {
+      workingTreeDistBeforeSha256: workingTreeDistBefore,
+    },
+    cleanup: {},
+    evidenceFiles: [],
+    secretsScan: { status: "pending" },
+  };
+
+  // Copy engine/tavola metadata from the first lane that has it.
+  for (const laneResult of laneResultsList) {
+    if (laneResult.results?.engine?.commit && !parentResults.engine.commit) {
+      parentResults.engine = laneResult.results.engine;
+    }
+    if (laneResult.results?.tavola?.version && !parentResults.tavola) {
+      parentResults.tavola = laneResult.results.tavola;
+    }
+  }
+  if (!parentResults.tavola) {
+    parentResults.tavola = { id: PACKAGE_ID, version: null };
+  }
+
+  // Verify the Engine checkout is unchanged after all lanes finish.
+  let engineStatusAfter = "";
+  let statusReadError = null;
+  if (existsSync(engineDir)) {
+    try {
+      engineStatusAfter = readGitStatus(engineDir);
+    } catch (error) {
+      statusReadError = error instanceof Error ? error.message : String(error);
+    }
+  }
+  parentResults.cleanup = {
+    engineStatusClean: engineStatusAfter === "" && !statusReadError,
+    engineStatusUnchanged: engineStatusAfter === engineStatusBefore,
+    allLanesCompleted: childResults.every((child) => child.exitCode === 0),
+    laneExitCodes: Object.fromEntries(childResults.map((child) => [child.laneId, child.exitCode])),
+  };
+  if (!parentResults.cleanup.engineStatusClean || !parentResults.cleanup.engineStatusUnchanged) {
+    parentResults.status = "failed";
+    parentResults.runState = "failed";
+  }
+
+  const workingTreeDistAfterRun = await directorySha256(workingTreeDistPath);
+  parentResults.outputIsolation = {
+    ...parentResults.outputIsolation,
+    workingTreeDistAfterRunSha256: workingTreeDistAfterRun,
+    workingTreeDistUnchangedByRun: workingTreeDistAfterRun === workingTreeDistBefore,
+  };
+  if (parentResults.status === "passed" && !parentResults.outputIsolation.workingTreeDistUnchangedByRun) {
+    parentResults.status = "failed";
+    parentResults.runState = "failed";
+  }
+
+  // Secrets scan over the merged evidence and the repo, checking every lane's
+  // credentials plus the parent's own replacements.
+  const resultsPath = path.join(evidenceDir, "platform-results.json");
+  const summaryPath = path.join(evidenceDir, "platform-summary.md");
+  const scanRoots = [
+    { label: "evidence", dir: evidenceDir, skipNames: new Set() },
+    { label: "repo", dir: ROOT, skipNames: new Set(["node_modules", ".git"]), scanAllText: false },
+  ];
+
+  await writeJsonAtomic(resultsPath, parentResults);
+  await writeFile(summaryPath, summaryMarkdown(parentResults), "utf8");
+  const discovered = await discoverEvidenceFiles(evidenceDir).catch(() => []);
+  const evidenceFiles = new Set(["platform-results.json", "platform-summary.md"]);
+  for (const entry of discovered) {
+    if (entry.kind === "file") evidenceFiles.add(entry.path);
+  }
+  parentResults.evidenceFiles = [...evidenceFiles].sort();
+  await writeJsonAtomic(resultsPath, parentResults);
+  await writeFile(summaryPath, summaryMarkdown(parentResults), "utf8");
+
+  const scanStarted = Date.now();
+  const scan = await scanForSecrets({ roots: scanRoots, secrets: allSecrets });
+  parentResults.steps.push({
+    id: "secrets_scan",
+    title: "Secret scan of platform evidence and repository files",
+    status: scan.passed ? "passed" : "failed",
+    durationMs: Date.now() - scanStarted,
+    details: {
+      passed: scan.passed,
+      scope: "platform evidence directory and repository files",
+      scannedFiles: scan.scannedFiles,
+      failures: scan.failures,
+      secretsChecked: allSecrets.map((entry) => entry.label),
+      method: scan.method,
+    },
+  });
+  parentResults.secretsScan = {
+    passed: scan.passed,
+    scope: "platform evidence directory and repository files",
+    scannedFiles: scan.scannedFiles,
+    failures: scan.failures,
+    secretsChecked: allSecrets.map((entry) => entry.label),
+    method: scan.method,
+  };
+  if (!scan.passed) {
+    parentResults.status = "failed";
+    parentResults.runState = "failed";
+  }
+  await writeJsonAtomic(resultsPath, parentResults);
+  await writeFile(summaryPath, summaryMarkdown(parentResults), "utf8");
+
+  // Atomic artifact manifest over the merged evidence.
+  try {
+    const artifactManifest = await buildArtifactManifest(evidenceDir, {
+      generatedAt: new Date().toISOString(),
+      status: parentResults.status,
+      tier: parentResults.tier,
+    });
+    await writeArtifactManifest(evidenceDir, artifactManifest);
+  } catch (error) {
+    parentResults.status = "failed";
+    parentResults.runState = "failed";
+    parentResults.artifactManifestError = error instanceof Error ? error.message : String(error);
+    await writeJsonAtomic(resultsPath, parentResults).catch(() => undefined);
+    await writeFile(summaryPath, summaryMarkdown(parentResults), "utf8").catch(() => undefined);
+  }
+
+  if (parentResults.status !== "passed") process.exitCode = 1;
+  const passedCount = parentResults.steps.filter((step) => step.status === "passed").length;
+  console.log(
+    `Platform proof (full tier, ${activeLanes.length} lanes) ${parentResults.status}. ` +
+      `Steps passed: ${passedCount}/${parentResults.steps.length}. Wall: ${Math.round(wallMs / 1000)}s. ` +
+      `Evidence: ${path.relative(process.cwd(), evidenceDir) || "."}`,
+  );
+  for (const lane of merge.lanes) {
+    console.log(
+      `  ${lane.laneId}: ${lane.status} (${Math.round((lane.durationMs ?? 0) / 1000)}s, steps: ${lane.stepIds.join(", ")})`,
+    );
+  }
+}
+
+// Entry point: decide between parent orchestrator and single-process modes.
+// Parent mode requires: full tier, no TAVOLA_PLATFORM_STEPS selection, and no
+// TAVOLA_PLATFORM_LANE_ID (which marks a lane child). Everything else runs the
+// serial single-process path unchanged.
+async function main() {
+  const laneId = process.env.TAVOLA_PLATFORM_LANE_ID;
+  const tier = resolveTier();
+  const requested = parseRequestedStepIds(process.env.TAVOLA_PLATFORM_STEPS);
+  const laneSteps = process.env.TAVOLA_PLATFORM_LANE_STEPS;
+  const isParentMode =
+    !laneId &&
+    !laneSteps &&
+    tier === "full" &&
+    requested.length === 0 &&
+    process.env.TAVOLA_PLATFORM_NO_PARALLEL !== "1";
+  if (isParentMode) {
+    return runParentOrchestrator();
+  }
+  return runSingleProcess();
 }
 
 await main().catch((error) => {
