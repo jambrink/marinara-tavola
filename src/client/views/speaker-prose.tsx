@@ -2,9 +2,11 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { SpeakerFace } from "../art/portrait.tsx";
 import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/speaker-face.ts";
 import {
+  SPEAKER_QUOTE_LINK_INSTRUCTION,
   speakerNameLinesForParagraphs,
   speakerProseParagraphs,
   speakerProseParagraphQs,
+  speakerQuoteKeyAction,
   storyParagraphs,
   type ParagraphNameLine,
   type SpeakerCorrectionChoice,
@@ -93,6 +95,11 @@ function renderPieceText(piece: SpeakerProsePiece, colorQuotes: boolean, key: nu
   );
 }
 
+// Stable unique id prefix for the hidden instruction element. The host React
+// shim does not export useId, so a module-level counter assigns one id per
+// mounted SpeakerProseView instance.
+let speakerProseInstanceCounter = 0;
+
 // Book-style speaker prose: a quiet uppercase name line above each paragraph
 // that has known speakers, the quote words themselves as silent correction
 // links (interactive) or plain text (read-only), and an optional floated
@@ -113,6 +120,12 @@ export function SpeakerProseView({
 }: SpeakerProseProps) {
   const [openQ, setOpenQ] = useState<number | null>(null);
   const activeQuotes = quotes !== null && quotes.length > 0 ? quotes : null;
+  const instructionIdRef = useRef<string | null>(null);
+  if (instructionIdRef.current === null) {
+    speakerProseInstanceCounter += 1;
+    instructionIdRef.current = `speaker-quote-instruction-${speakerProseInstanceCounter}`;
+  }
+  const instructionId = instructionIdRef.current;
 
   // Focus restore for corrections. Choosing a choice removes the focused
   // choice button, and saving disables the quote link, so focus can drop to
@@ -120,7 +133,25 @@ export function SpeakerProseView({
   // corrected quote link, but only when focus was lost; a player who
   // deliberately moved focus elsewhere keeps it.
   const quoteLinkRefs = useRef(new Map<number, HTMLSpanElement>());
+  const dialogRefs = useRef(new Map<number, HTMLSpanElement>());
   const restoreFocusQRef = useRef<number | null>(null);
+  // Pending focus move after a dialog open/close state change. Set by the key
+  // handler, consumed by the effect below after React commits the DOM.
+  const pendingFocusRef = useRef<{ q: number; target: "quote" | "first-choice" } | null>(null);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (pending === null) return;
+    pendingFocusRef.current = null;
+    if (pending.target === "quote") {
+      quoteLinkRefs.current.get(pending.q)?.focus();
+      return;
+    }
+    const dialog = dialogRefs.current.get(pending.q);
+    const firstChoice = dialog?.querySelector<HTMLButtonElement>("button.tavola-speaker-choice");
+    firstChoice?.focus();
+  });
+
   useEffect(() => {
     const q = restoreFocusQRef.current;
     if (q === null) return;
@@ -141,6 +172,17 @@ export function SpeakerProseView({
       (documentActive === null || documentActive === document.body || documentActive === host);
     if (focusLost) link.focus();
   });
+
+  // Applies one key result from the pure speakerQuoteKeyAction helper: updates
+  // the open dialog and queues the focus move for after the DOM commits.
+  const applyKeyResult = (result: ReturnType<typeof speakerQuoteKeyAction>, q: number): boolean => {
+    if (!result.handled) return false;
+    setOpenQ(result.openQ);
+    if (result.focusTarget !== null) {
+      pendingFocusRef.current = { q, target: result.focusTarget };
+    }
+    return true;
+  };
 
   // Unlabelled fast path: byte-for-byte the plain prose structure.
   if (activeQuotes === null) {
@@ -178,7 +220,17 @@ export function SpeakerProseView({
 
   const renderNameLine = (line: ParagraphNameLine, paragraphIndex: number): ReactNode => {
     if (line.names.length === 0) return null;
-    const className = line.continuing ? "speaker sr-only" : "speaker";
+    // A continuing speaker's name line is screen-reader-only text with no
+    // focusable descendants: the visible repeat is dropped but the name stays
+    // available to assistive technology. Interactive name buttons render only
+    // on visible name lines.
+    if (line.continuing) {
+      return (
+        <span className="speaker sr-only" data-testid={`speaker-nameline-p${paragraphIndex}`}>
+          {line.names.map((entry) => entry.label).join(" · ")}
+        </span>
+      );
+    }
     const content = line.names.map((entry, entryIndex) => (
       <Fragment key={entry.personId}>
         {entryIndex > 0 ? <span className="speaker-sep"> · </span> : null}
@@ -197,7 +249,7 @@ export function SpeakerProseView({
       </Fragment>
     ));
     return (
-      <span className={className} data-testid={`speaker-nameline-p${paragraphIndex}`}>
+      <span className="speaker" data-testid={`speaker-nameline-p${paragraphIndex}`}>
         {content}
       </span>
     );
@@ -216,36 +268,56 @@ export function SpeakerProseView({
     }
     const saving = correction.correction.savingQs.includes(q);
     const error = correction.correction.errors[q] ?? null;
+    const dialogOpen = openQ === q;
     return (
       <Fragment key={groupIndex}>
         <span
           role="button"
           tabIndex={saving ? -1 : 0}
           aria-haspopup="dialog"
-          aria-expanded={openQ === q}
-          aria-label={`Who said this? Quote ${q}`}
+          aria-expanded={dialogOpen}
+          aria-describedby={instructionId}
           className="speaker-quote-link"
           data-testid={`speaker-label-q${q}`}
           ref={(element) => {
             if (element !== null) quoteLinkRefs.current.set(q, element);
             else quoteLinkRefs.current.delete(q);
           }}
-          onClick={() => setOpenQ(openQ === q ? null : q)}
+          onClick={() => setOpenQ(dialogOpen ? null : q)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              setOpenQ(openQ === q ? null : q);
-            }
+            const result = speakerQuoteKeyAction({
+              key: event.key,
+              q,
+              openQ,
+              insideDialog: false,
+            });
+            if (applyKeyResult(result, q)) event.preventDefault();
           }}
         >
           {pieces}
         </span>
-        {openQ === q ? (
+        {dialogOpen ? (
           <span
             className="tavola-speaker-choices"
-            role="group"
+            role="dialog"
             aria-label="Who said this?"
             data-testid={`speaker-choices-q${q}`}
+            ref={(element) => {
+              if (element !== null) dialogRefs.current.set(q, element);
+              else dialogRefs.current.delete(q);
+            }}
+            onKeyDown={(event) => {
+              const result = speakerQuoteKeyAction({
+                key: event.key,
+                q,
+                openQ,
+                insideDialog: true,
+              });
+              if (applyKeyResult(result, q)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
           >
             {(quote.choices ?? []).map((choice) => (
               <button
@@ -277,6 +349,11 @@ export function SpeakerProseView({
 
   return (
     <div className="tavola-story" data-testid={testId}>
+      {interactive ? (
+        <span id={instructionId} className="sr-only">
+          {SPEAKER_QUOTE_LINK_INSTRUCTION}
+        </span>
+      ) : null}
       {paragraphs.map((paragraph, index) => {
         const line = nameLines[index] ?? { names: [], continuing: false };
         const paragraphQs = speakerProseParagraphQs(paragraph);

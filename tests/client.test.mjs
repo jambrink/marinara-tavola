@@ -376,6 +376,7 @@ import {
   SPEAKER_OFF_LABEL,
   SPEAKER_POLL_INTERVAL_MS,
   SPEAKER_POLL_WINDOW_MS,
+  SPEAKER_QUOTE_LINK_INSTRUCTION,
   speakerConnectionDisplayLabel,
   speakerCorrectionChoices,
   speakerCorrectionFailed,
@@ -392,6 +393,7 @@ import {
   speakerProseParagraphQs,
   speakerProseParagraphs,
   speakerQuoteDisplays,
+  speakerQuoteKeyAction,
   settingsHasSpeakerConnectionChange,
 } from "../src/client/pure.ts";
 import { parseSpeakerLabelsResponse } from "../src/client/api.ts";
@@ -6067,6 +6069,90 @@ test("speaker name lines dedup repeated speakers within one paragraph", () => {
 test("speaker choice copy uses the Who said this dialog labels", () => {
   assert.equal(SPEAKER_CHOICE_LABEL_UNKNOWN, "Someone you don't know yet");
   assert.equal(SPEAKER_CHOICE_LABEL_NARRATION, "Nobody, it's narration");
+});
+
+test("speaker quote link instruction is the hidden aria-describedby text", () => {
+  assert.equal(SPEAKER_QUOTE_LINK_INSTRUCTION, "Who said this? Activate to change the speaker.");
+});
+
+test("speaker quote key action: Enter and Space toggle the dialog with focus moves", () => {
+  // Enter on a closed quote link opens the dialog and focuses the first choice.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Enter", q: 1, openQ: null, insideDialog: false }), {
+    openQ: 1,
+    focusTarget: "first-choice",
+    handled: true,
+  });
+  // Space does the same.
+  assert.deepEqual(speakerQuoteKeyAction({ key: " ", q: 1, openQ: null, insideDialog: false }), {
+    openQ: 1,
+    focusTarget: "first-choice",
+    handled: true,
+  });
+  // Enter on an open quote link closes the dialog and keeps focus on the quote.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Enter", q: 1, openQ: 1, insideDialog: false }), {
+    openQ: null,
+    focusTarget: "quote",
+    handled: true,
+  });
+  // Enter on a different quote link opens that quote's dialog.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Enter", q: 2, openQ: 1, insideDialog: false }), {
+    openQ: 2,
+    focusTarget: "first-choice",
+    handled: true,
+  });
+});
+
+test("speaker quote key action: Escape closes the dialog and returns focus honestly", () => {
+  // Escape inside the dialog closes and returns focus to the quote link.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Escape", q: 1, openQ: 1, insideDialog: true }), {
+    openQ: null,
+    focusTarget: "quote",
+    handled: true,
+  });
+  // Escape on the quote link while its dialog is open closes without a focus move.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Escape", q: 1, openQ: 1, insideDialog: false }), {
+    openQ: null,
+    focusTarget: null,
+    handled: true,
+  });
+  // Escape when this quote's dialog is not open is not handled.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Escape", q: 1, openQ: null, insideDialog: true }), {
+    openQ: null,
+    focusTarget: null,
+    handled: false,
+  });
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Escape", q: 1, openQ: 2, insideDialog: true }), {
+    openQ: 2,
+    focusTarget: null,
+    handled: false,
+  });
+});
+
+test("speaker quote key action: other keys and dialog-internal keys are left to the browser", () => {
+  // Tab inside the dialog is not consumed: normal tab order reaches choices.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Tab", q: 1, openQ: 1, insideDialog: true }), {
+    openQ: 1,
+    focusTarget: null,
+    handled: false,
+  });
+  // Enter inside the dialog is not consumed: the focused choice button acts.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "Enter", q: 1, openQ: 1, insideDialog: true }), {
+    openQ: 1,
+    focusTarget: null,
+    handled: false,
+  });
+  // Arrow keys on the quote link are not consumed.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "ArrowDown", q: 1, openQ: null, insideDialog: false }), {
+    openQ: null,
+    focusTarget: null,
+    handled: false,
+  });
+  // A letter key on the quote link is not consumed.
+  assert.deepEqual(speakerQuoteKeyAction({ key: "a", q: 1, openQ: null, insideDialog: false }), {
+    openQ: null,
+    focusTarget: null,
+    handled: false,
+  });
 });
 
 test("speaker poll helpers bound ticks to one second and the window to 30 elapsed seconds", () => {

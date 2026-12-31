@@ -2325,6 +2325,54 @@ export function speakerNameLinesForParagraphs(
   return lines;
 }
 
+// Hidden instruction referenced by every quote correction link through
+// aria-describedby, so the quote words stay the accessible name and the
+// instruction is read as a description instead of replacing them.
+export const SPEAKER_QUOTE_LINK_INSTRUCTION = "Who said this? Activate to change the speaker.";
+
+// Result of one key event on a quote correction link or inside its "Who said
+// this?" dialog. openQ is the next open quote number (null closes). focusTarget
+// says where focus should move after the state change; null leaves focus
+// untouched. handled false means the key was not consumed.
+export interface SpeakerQuoteKeyResult {
+  openQ: number | null;
+  focusTarget: "quote" | "first-choice" | null;
+  handled: boolean;
+}
+
+// Keyboard logic for the quote correction link and its dialog. Enter and Space
+// on the quote link toggle the dialog and move focus to the first choice when
+// opening by keyboard. Escape inside the dialog closes it and returns focus to
+// the quote link; Escape on the quote link while its dialog is open closes
+// without moving focus. Every other key is left to the browser.
+export function speakerQuoteKeyAction(input: {
+  key: string;
+  q: number;
+  openQ: number | null;
+  // True when the event originated inside the choices dialog rather than on
+  // the quote link itself.
+  insideDialog: boolean;
+}): SpeakerQuoteKeyResult {
+  const { key, q, openQ, insideDialog } = input;
+  if (key === "Escape") {
+    if (openQ !== q) return { openQ, focusTarget: null, handled: false };
+    return {
+      openQ: null,
+      focusTarget: insideDialog ? "quote" : null,
+      handled: true,
+    };
+  }
+  if (!insideDialog && (key === "Enter" || key === " ")) {
+    const opening = openQ !== q;
+    return {
+      openQ: opening ? q : null,
+      focusTarget: opening ? "first-choice" : "quote",
+      handled: true,
+    };
+  }
+  return { openQ, focusTarget: null, handled: false };
+}
+
 export const SPEAKER_POLL_INTERVAL_MS = 1_000;
 export const SPEAKER_POLL_WINDOW_MS = 30_000;
 

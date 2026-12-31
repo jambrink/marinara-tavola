@@ -349,14 +349,6 @@ export const PLAY_STYLES = `
   .play-ui .prose p:last-child { margin-bottom: 0; }
   .play-ui .tavola-story { font: inherit; color: inherit; }
   .play-ui .q { color: var(--speech); }
-  .play-ui .tavola-speaker-static {
-    font: 600 0.5882rem/1.2 var(--sans); color: var(--muted); letter-spacing: .08em; white-space: nowrap;
-  }
-  .play-ui .tavola button.tavola-speaker-label {
-    min-height: 24px; min-width: 0; padding: 0 4px; font-size: .78em; color: var(--muted);
-    text-decoration: underline dotted; text-underline-offset: 2px;
-  }
-  .play-ui .tavola button.tavola-speaker-label:hover { color: var(--amber-bright); }
   .play-ui .tavola-speaker-choices { font-family: var(--sans); }
 
   /* Book-style speaker prose (UX items 7 and 8). The quote words are a silent
