@@ -43,6 +43,13 @@ import {
   validateTavolaSettingsFields,
   type TavolaSettings,
 } from "../core/settings.ts";
+import {
+  emptyArtAuto,
+  validateArtAutoEditableFields,
+  type ArtAutoStopReason,
+  type ArtAutoStopped,
+  type TavolaArtAuto,
+} from "../core/art-auto.ts";
 import type {
   CapabilityDocumentRecord,
   CapabilityDocumentStore,
@@ -139,6 +146,9 @@ export const CORRECTION_BODY_MAX_BYTES = 32 * 1024;
 // Five 200-code-point connection ids plus two booleans and one enum, with
 // headroom for JSON escaping; far below the Engine's own request body limit.
 export const SETTINGS_BODY_MAX_BYTES = 16 * 1024;
+// The editable automatic-painting shape (one boolean plus a nullable stopped
+// record) with headroom; far below the Engine's own request body limit.
+export const ART_AUTO_BODY_MAX_BYTES = 16 * 1024;
 
 const CAMPAIGN_SUMMARY_LIMIT = 200;
 const CAMPAIGN_SUMMARY_TITLE_MAX = 120;
@@ -355,6 +365,16 @@ function storedSettingsInvalid(): RouteResult {
   };
 }
 
+function storedArtAutoInvalid(): RouteResult {
+  return {
+    status: 500,
+    body: {
+      error: ROUTE_ERROR_CODES.storedInvalid,
+      message: "The stored automatic painting document is not valid.",
+    },
+  };
+}
+
 function campaignNotReady(): RouteResult {
   return {
     status: 409,
@@ -463,6 +483,45 @@ export function validateTavolaSettingsPutBody(body: unknown): TavolaSettingsPutB
   validateTavolaSettingsFields(input, issues);
   if (issues.length > 0) return bodyValidationFailure(issues);
   return { ok: true, value: { expectedRevision, settings: tavolaSettingsFromInput(input) } };
+}
+
+export type ArtAutoPutBodyValidation =
+  | {
+      ok: true;
+      value: { expectedRevision: number; paintAutomatically: boolean; stopped: ArtAutoStopped | null };
+    }
+  | { ok: false; issues: ValidationIssue[] };
+
+// PUT /campaigns/:id/art-auto replaces the editable automatic-painting state
+// (the enabled switch and the stopped record) under expectedRevision CAS.
+// Claims are not part of this shape: the server reserve path appends them
+// under the campaign queue, and claims are never removed.
+export function validateArtAutoPutBody(body: unknown): ArtAutoPutBodyValidation {
+  const checked = plainBodyValidator(body, ["expectedRevision", "paintAutomatically", "stopped"]);
+  if (!checked.ok) return checked;
+  const input = checked.body;
+  const { issues } = checked;
+  if (!isPositiveInteger(input.expectedRevision)) {
+    issues.push(issue("expectedRevision", "expectedRevision.invalid"));
+  }
+  validateArtAutoEditableFields(input, issues);
+  if (issues.length > 0) return bodyValidationFailure(issues);
+  const rawStopped = input.stopped;
+  const stopped: ArtAutoStopped | null =
+    rawStopped === null || rawStopped === undefined
+      ? null
+      : {
+          reason: (rawStopped as Record<string, unknown>).reason as ArtAutoStopReason,
+          at: (rawStopped as Record<string, unknown>).at as string,
+        };
+  return {
+    ok: true,
+    value: {
+      expectedRevision: input.expectedRevision as number,
+      paintAutomatically: input.paintAutomatically as boolean,
+      stopped,
+    },
+  };
 }
 
 function isDuplicateError(error: unknown): boolean {
@@ -816,6 +875,108 @@ export class TavolaService {
     });
   }
 
+  // Create-if-absent initialization of the per-campaign automatic-painting
+  // document for a current-save campaign that predates it. Runs under the
+  // campaign queue, so concurrent loads converge on one create with no
+  // duplicate or clobber. The Tavola default is copied once at
+  // initialization; later default changes never touch the document. An
+  // existing malformed document fails honestly instead of being defaulted
+  // over. Returns an error result, or null when the document is present.
+  private async ensureArtAutoDocument(campaignId: string): Promise<RouteResult | null> {
+    const read = await this.store.readArtAutoRecord(campaignId);
+    if (!read.ok) return storedArtAutoInvalid();
+    if (read.record !== null) return null;
+    const settingsRead = await this.store.readTavolaSettingsRecord();
+    const paintAutomatically = settingsRead.ok
+      ? (settingsRead.settings ?? DEFAULT_TAVOLA_SETTINGS).paintAutomatically
+      : DEFAULT_TAVOLA_SETTINGS.paintAutomatically;
+    try {
+      await this.store.createArtAuto(emptyArtAuto(paintAutomatically), campaignId, this.nowIso());
+    } catch (error) {
+      if (!isDuplicateError(error)) throw error;
+      // A concurrent create won the race; confirm the stored document reads
+      // valid instead of assuming its shape.
+      const again = await this.store.readArtAutoRecord(campaignId);
+      if (!again.ok) return storedArtAutoInvalid();
+    }
+    return null;
+  }
+
+  // GET /campaigns/:id/art-auto reads the per-campaign automatic-painting
+  // document under the campaign queue after the campaign read. It makes no
+  // model calls and starts no automatic work.
+  async handleGetArtAuto(campaignId: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    return this.queue.run(campaignId, async () => {
+      const loaded = await this.loadCampaignForRead(campaignId);
+      if (!loaded.ok) return loaded.result;
+      const ensured = await this.ensureArtAutoDocument(campaignId);
+      if (ensured) return ensured;
+      const read = await this.store.readArtAutoRecord(campaignId);
+      if (!read.ok) return storedArtAutoInvalid();
+      if (read.record === null || read.artAuto === null) {
+        return {
+          status: 404,
+          body: { error: ROUTE_ERROR_CODES.notFound, message: "Automatic painting state not found." },
+        };
+      }
+      return { status: 200, body: { artAuto: read.artAuto, revision: read.record.revision } };
+    });
+  }
+
+  // PUT /campaigns/:id/art-auto replaces the editable automatic-painting
+  // state (the enabled switch and the stopped record) under expectedRevision
+  // CAS, preserving the stored claims. Resume clears stopped; the switch sets
+  // paintAutomatically. Claims are never client-writable.
+  async handlePutArtAuto(campaignId: unknown, body: unknown): Promise<RouteResult> {
+    if (typeof campaignId !== "string" || !isValidCampaignId(campaignId)) {
+      return invalidInput([issue("id", "id.invalid")]);
+    }
+    if (jsonByteLength(body) > ART_AUTO_BODY_MAX_BYTES) return bodyTooLarge();
+    const validation = validateArtAutoPutBody(body);
+    if (!validation.ok) return invalidInput(validation.issues);
+    const { expectedRevision, paintAutomatically, stopped } = validation.value;
+    return this.queue.run(campaignId, async () => {
+      const loaded = await this.loadCampaignForRead(campaignId);
+      if (!loaded.ok) return loaded.result;
+      const ensured = await this.ensureArtAutoDocument(campaignId);
+      if (ensured) return ensured;
+      const read = await this.store.readArtAutoRecord(campaignId);
+      if (!read.ok) return storedArtAutoInvalid();
+      if (read.record === null || read.artAuto === null) {
+        return {
+          status: 404,
+          body: { error: ROUTE_ERROR_CODES.notFound, message: "Automatic painting state not found." },
+        };
+      }
+      if (read.record.revision !== expectedRevision) {
+        return {
+          status: 409,
+          body: { error: ROUTE_ERROR_CODES.conflict, currentRevision: read.record.revision },
+        };
+      }
+      const next: TavolaArtAuto = {
+        paintAutomatically,
+        claims: read.artAuto.claims,
+        stopped,
+      };
+      const saved = await this.store.updateArtAuto(next, campaignId, read.record.revision, this.nowIso());
+      if (!saved) {
+        const latest = await this.store.readArtAutoRecord(campaignId);
+        return {
+          status: 409,
+          body: {
+            error: ROUTE_ERROR_CODES.conflict,
+            currentRevision: latest.ok && latest.record !== null ? latest.record.revision : null,
+          },
+        };
+      }
+      return { status: 200, body: { artAuto: next, revision: saved.revision } };
+    });
+  }
+
   private chapterSavePointSkipped(campaign: Campaign, turn: TurnDocument): boolean {
     if (turn.chapterEnd === null) return false;
     if (campaign.savePoints.some((entry) => entry.turnId === turn.id)) return false;
@@ -880,6 +1041,30 @@ export class TavolaService {
       }
       throw error;
     }
+    // The per-campaign automatic-painting document is created with the
+    // campaign, copying the current Tavola paintAutomatically default once.
+    // Later default changes never touch it. An unreadable settings document
+    // falls back to the built-in default, the same value GET /settings returns
+    // when no settings document exists.
+    const settingsRead = await this.store.readTavolaSettingsRecord();
+    const paintAutomatically = settingsRead.ok
+      ? (settingsRead.settings ?? DEFAULT_TAVOLA_SETTINGS).paintAutomatically
+      : DEFAULT_TAVOLA_SETTINGS.paintAutomatically;
+    try {
+      await this.store.createArtAuto(emptyArtAuto(paintAutomatically), id, now);
+    } catch (error) {
+      if (!isDuplicateError(error)) {
+        // Keep creation atomic: a campaign without its document must not
+        // exist. The removal is best effort; a leftover campaign is
+        // initialized on its first detail load instead.
+        try {
+          await this.store.removeCampaignIfPresent(id);
+        } catch {
+          // The detail-load initialization covers a leftover campaign.
+        }
+        throw error;
+      }
+    }
     return { status: 201, body: { campaign: campaignView(campaign), revision: record.revision } };
   }
 
@@ -899,6 +1084,11 @@ export class TavolaService {
       if (campaign.lifecycle === "importing") {
         return { status: 404, body: { error: ROUTE_ERROR_CODES.notFound, message: "Campaign not found." } };
       }
+      // A current-save campaign that predates the automatic-painting document
+      // is initialized once here, on its first detail load, under the campaign
+      // queue.
+      const artAutoFailure = await this.ensureArtAutoDocument(id);
+      if (artAutoFailure) return artAutoFailure;
       const recovered = await this.recoverFirstTouchWithCampaign(campaign);
       if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(id);

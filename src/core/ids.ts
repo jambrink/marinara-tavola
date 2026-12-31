@@ -1,6 +1,7 @@
 export const TURN_ID_PREFIX = "tavola:turn:";
 export const PROGRESS_ID_PREFIX = "tavola:progress:";
 export const CAMPAIGN_ID_PREFIX = "tavola:campaign:";
+export const ART_AUTO_ID_PREFIX = "tavola:art-auto:";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const TURN_ID_PATTERN = /^tavola:turn:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -24,6 +25,11 @@ export function isValidCampaignDocumentId(value: unknown): value is string {
 export function progressDocumentIdForCampaign(campaignId: string): string {
   if (!isValidCampaignDocumentId(campaignId)) throw new Error("Campaign id is not valid.");
   return `${PROGRESS_ID_PREFIX}${campaignId.slice(CAMPAIGN_ID_PREFIX.length)}`;
+}
+
+export function artAutoDocumentIdForCampaign(campaignId: string): string {
+  if (!isValidCampaignDocumentId(campaignId)) throw new Error("Campaign id is not valid.");
+  return `${ART_AUTO_ID_PREFIX}${campaignId.slice(CAMPAIGN_ID_PREFIX.length)}`;
 }
 
 export function campaignIdFromProgressId(progressId: string): string | null {

@@ -22,6 +22,7 @@ import {
 import { TURN_ID_PREFIX } from "../core/ids.ts";
 import { isPlainObject } from "../core/issues.ts";
 import { DEFAULT_TAVOLA_SETTINGS } from "../core/settings.ts";
+import { emptyArtAuto } from "../core/art-auto.ts";
 import type { CheckSha256 } from "../core/check.ts";
 import type { Progress } from "../core/progress.ts";
 import { readTurn, type TurnDocument } from "../core/turn.ts";
@@ -651,6 +652,12 @@ export class BackupManager {
     }
 
     try {
+      // Import creates the per-campaign automatic-painting document with
+      // painting Off and no claims, regardless of the source or the current
+      // Tavola default: backups never carry this document or its claims and
+      // stopped state, so a claimed unpainted target imports Off with no
+      // claims.
+      await this.store.createArtAuto(emptyArtAuto(false), newCampaignId, now);
       if (remapped.progress !== null) {
         await this.store.createProgress(remapped.progress, now);
       }
@@ -818,6 +825,14 @@ export class BackupManager {
       if (!progressRemoved) return "kept";
     }
 
+    let artAutoRemoved;
+    try {
+      artAutoRemoved = await this.store.removeArtAutoIfPresent(campaignId);
+    } catch {
+      return "kept";
+    }
+    if (!artAutoRemoved) return "kept";
+
     if (!(await removeCampaignArtFiles(this.files, campaignId))) return "kept";
 
     let campaignRemoved;
@@ -863,6 +878,13 @@ export class BackupManager {
       return removeFailed();
     }
     if (record === null) {
+      let artAutoRemoved;
+      try {
+        artAutoRemoved = await this.store.removeArtAutoIfPresent(campaignId);
+      } catch {
+        return removeFailed();
+      }
+      if (!artAutoRemoved) return removeFailed();
       if (!(await removeCampaignArtFiles(this.files, campaignId))) return removeFailed();
       return { status: 200, body: { removed: true } };
     }
@@ -948,6 +970,13 @@ export class BackupManager {
       return removeFailed();
     }
     if (!progressRemoved) return removeFailed();
+    let artAutoRemoved;
+    try {
+      artAutoRemoved = await this.store.removeArtAutoIfPresent(campaignId);
+    } catch {
+      return removeFailed();
+    }
+    if (!artAutoRemoved) return removeFailed();
     if (!(await removeCampaignArtFiles(this.files, campaignId))) return removeFailed();
     let campaignRemoved;
     try {

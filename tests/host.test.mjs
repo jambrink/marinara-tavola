@@ -61,6 +61,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "GET /campaigns",
       "GET /campaigns/:id",
       "GET /campaigns/:id/art",
+      "GET /campaigns/:id/art-auto",
       "GET /campaigns/:id/art/:assetId",
       "GET /campaigns/:id/art/pool",
       "GET /campaigns/:id/backup",
@@ -104,6 +105,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /setup-jobs/:jobId/cancel",
       "POST /setup-jobs/guided",
       "POST /setup-jobs/pitch",
+      "PUT /campaigns/:id/art-auto",
       "PUT /settings",
     ],
   );
@@ -181,7 +183,9 @@ test("duplicate create does not overwrite the existing document", async (t) => {
   const second = await host.invoke("POST", "/campaigns", campaignBody({ title: "Overwrite" }));
   assert.equal(second.status, 409);
   assert.equal(second.body.error, "conflict");
-  assert.equal(host.documents.calls.create, 1);
+  // The first create wrote the Campaign and its automatic-painting document;
+  // the duplicate refused before any write.
+  assert.equal(host.documents.calls.create, 2);
   const detail = await host.invoke("GET", `/campaigns/${first.body.campaign.id}`);
   assert.equal(detail.status, 200);
   assert.equal(detail.body.campaign.title, "Original");

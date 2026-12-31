@@ -1493,7 +1493,7 @@ test("import reports a landed ready update instead of deleting the campaign", as
   assert.equal(imported.body.revision, stored.revision, "the response uses the re-read revision");
   assert.equal(target.documents.calls.remove, 0, "cleanup never runs against a ready campaign");
   const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
-  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+  assert.deepEqual(kinds, ["campaign", "progress", "tavola-art-auto", "turn"]);
   const progress = target.documents.peek(progressIdFor(campaignId));
   assert.equal(progress.data.nodes.length, 1);
 });
@@ -1506,7 +1506,7 @@ test("import never deletes a landed ready campaign when cleanup faults fire", as
     when: (input) => input.data?.lifecycle === "ready",
     mode: "error_after_write",
   });
-  for (const prefix of ["tavola:turn:", "tavola:progress:", "tavola:campaign:"]) {
+  for (const prefix of ["tavola:turn:", "tavola:progress:", "tavola:art-auto:", "tavola:campaign:"]) {
     target.documents.faults.add({
       op: "remove",
       when: (input) => input.id.startsWith(prefix),
@@ -1517,7 +1517,7 @@ test("import never deletes a landed ready campaign when cleanup faults fire", as
   assert.equal(imported.status, 201, JSON.stringify(imported.body));
   assert.equal(target.documents.calls.remove, 0, "no removal was attempted against the ready campaign");
   const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
-  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+  assert.deepEqual(kinds, ["campaign", "progress", "tavola-art-auto", "turn"]);
 });
 
 test("import keeps a landed ready campaign when the reconcile read also fails", async (t) => {
@@ -1544,7 +1544,7 @@ test("import keeps a landed ready campaign when the reconcile read also fails", 
   const campaignRecord = [...target.documents.records.values()].find((record) => record.kind === "campaign");
   assert.equal(campaignRecord.data.lifecycle, "ready", "the landed ready campaign survives");
   const kinds = [...target.documents.records.values()].map((record) => record.kind).sort();
-  assert.deepEqual(kinds, ["campaign", "progress", "turn"]);
+  assert.deepEqual(kinds, ["campaign", "progress", "tavola-art-auto", "turn"]);
 });
 
 test("import cleans importing residue when a turn write fails before the ready update", async (t) => {

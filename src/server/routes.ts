@@ -219,6 +219,16 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     },
     {
       method: "GET",
+      path: "/campaigns/:id/art-auto",
+      handler: wrap((context) => service.handleGetArtAuto(context.params.id)),
+    },
+    {
+      method: "PUT",
+      path: "/campaigns/:id/art-auto",
+      handler: wrap((context) => service.handlePutArtAuto(context.params.id, context.body)),
+    },
+    {
+      method: "GET",
       path: "/campaigns/:id/art/:assetId",
       media: true,
       handler: wrapRaw((request, context) =>

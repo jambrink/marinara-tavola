@@ -7,7 +7,7 @@ import {
   type Campaign,
   type CampaignView,
 } from "../core/campaign.ts";
-import { progressDocumentIdForCampaign } from "../core/ids.ts";
+import { artAutoDocumentIdForCampaign, progressDocumentIdForCampaign } from "../core/ids.ts";
 import { isPlainObject, issue, type ValidationIssue } from "../core/issues.ts";
 import {
   PROGRESS_DOCUMENT_KIND,
@@ -27,6 +27,7 @@ import {
   validateTavolaSettingsDocument,
   type TavolaSettings,
 } from "../core/settings.ts";
+import { ART_AUTO_DOCUMENT_KIND, validateArtAutoDocument, type TavolaArtAuto } from "../core/art-auto.ts";
 import type { CapabilityDocumentRecord, CapabilityDocumentStore } from "./host-types.ts";
 import {
   TurnClassificationCache,
@@ -81,6 +82,15 @@ export type TurnRecordRead =
 
 export type TavolaSettingsRecordRead =
   | { ok: true; record: CapabilityDocumentRecord | null; settings: TavolaSettings | null }
+  | {
+      ok: false;
+      reason: "invalid";
+      record: CapabilityDocumentRecord;
+      errors: ValidationIssue[];
+    };
+
+export type ArtAutoRecordRead =
+  | { ok: true; record: CapabilityDocumentRecord | null; artAuto: TavolaArtAuto | null }
   | {
       ok: false;
       reason: "invalid";
@@ -421,6 +431,64 @@ export class TavolaDocumentStore {
       data: validation.value,
       updatedAt: now,
     });
+  }
+
+  // The per-campaign automatic-painting document. It is read and written by
+  // the document id derived from the campaign id, never listed, and it is not
+  // part of any campaign backup.
+  async readArtAutoRecord(campaignId: string): Promise<ArtAutoRecordRead> {
+    const id = artAutoDocumentIdForCampaign(campaignId);
+    const record = await this.documents.getById(PACKAGE_ID, id);
+    if (!record) return { ok: true, record: null, artAuto: null };
+    const validation = validateArtAutoDocument(record.data);
+    if (!validation.ok) {
+      return { ok: false, reason: "invalid", record, errors: validation.errors };
+    }
+    return { ok: true, record, artAuto: validation.value };
+  }
+
+  async createArtAuto(
+    artAuto: TavolaArtAuto,
+    campaignId: string,
+    now: string,
+  ): Promise<CapabilityDocumentRecord> {
+    const validation = validateArtAutoDocument(artAuto);
+    if (!validation.ok) throw new StoreValidationError("Automatic painting document is invalid.");
+    const id = artAutoDocumentIdForCampaign(campaignId);
+    return this.documents.create({
+      id,
+      packageId: PACKAGE_ID,
+      kind: ART_AUTO_DOCUMENT_KIND,
+      name: "Automatic painting",
+      description: "",
+      data: validation.value,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  async updateArtAuto(
+    artAuto: TavolaArtAuto,
+    campaignId: string,
+    expectedRevision: number,
+    now: string,
+  ): Promise<CapabilityDocumentRecord | null> {
+    const validation = validateArtAutoDocument(artAuto);
+    if (!validation.ok) throw new StoreValidationError("Automatic painting document is invalid.");
+    const id = artAutoDocumentIdForCampaign(campaignId);
+    return this.documents.update({
+      id,
+      packageId: PACKAGE_ID,
+      expectedRevision,
+      name: "Automatic painting",
+      description: "",
+      data: validation.value,
+      updatedAt: now,
+    });
+  }
+
+  async removeArtAutoIfPresent(campaignId: string): Promise<boolean> {
+    return this.removeIfPresent(artAutoDocumentIdForCampaign(campaignId));
   }
 
   // Turn documents are read by known id. Listing the turn kind is allowed only
