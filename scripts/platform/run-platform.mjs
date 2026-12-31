@@ -868,11 +868,12 @@ async function runSingleProcess() {
     // 3. Write results + summary again with the discovered file list.
     // 4. Run the secrets scan over the complete evidence set.
     // 5. Record scan results, write final results + summary.
-    // 6. Build and write the atomic artifact manifest. This MUST succeed; a
+    // 6. Re-scan to confirm the final file set is clean. The manifest is not
+    //    written yet; it contains only paths, sizes, and hashes, so it cannot
+    //    introduce new secret values.
+    // 7. Build and write the atomic artifact manifest LAST, so it always
+    //    reflects the final state of every other file. This MUST succeed; a
     //    green run without its manifest is a failed run.
-    // 7. Re-scan after the manifest write to confirm the final file set is
-    //    clean. The manifest contains only paths, sizes, and hashes, so it
-    //    cannot introduce new secret values.
 
     const secrets = [
       { label: "basic_auth_username", value: credentials.username },
@@ -926,7 +927,23 @@ async function runSingleProcess() {
     await writeJsonAtomic(resultsPath, results);
     await writeFile(summaryPath, summaryMarkdown(results), "utf8");
 
-    // Step 6: atomic artifact manifest. Failure here fails the run.
+    // Step 6: confirm the final file set is clean before the manifest write.
+    // Binary trace ZIPs are handled by the scanner's raw-byte search for long
+    // secrets; they are not decoded as text. The manifest is written after
+    // this scan (step 7) and contains only paths, sizes, and hashes.
+    if (results.status === "passed") {
+      const finalScan = await scanForSecrets({ roots: scanRoots, secrets }).catch(() => null);
+      if (finalScan && !finalScan.passed) {
+        results.status = "failed";
+        results.runState = "failed";
+        results.finalScanFailures = finalScan.failures;
+        await writeJsonAtomic(resultsPath, results).catch(() => undefined);
+        await writeFile(summaryPath, summaryMarkdown(results), "utf8").catch(() => undefined);
+      }
+    }
+
+    // Step 7: atomic artifact manifest, written last so it always reflects
+    // the final state of every other file. Failure here fails the run.
     try {
       const artifactManifest = await buildArtifactManifest(evidenceDir, {
         generatedAt: new Date().toISOString(),
@@ -940,19 +957,6 @@ async function runSingleProcess() {
       results.artifactManifestError = sanitize(error instanceof Error ? error.message : String(error));
       await writeJsonAtomic(resultsPath, results).catch(() => undefined);
       await writeFile(summaryPath, summaryMarkdown(results), "utf8").catch(() => undefined);
-    }
-
-    // Step 7: confirm the final file set (now including the artifact manifest)
-    // is clean. Binary trace ZIPs are handled by the scanner's raw-byte search
-    // for long secrets; they are not decoded as text.
-    if (results.status === "passed") {
-      const finalScan = await scanForSecrets({ roots: scanRoots, secrets }).catch(() => null);
-      if (finalScan && !finalScan.passed) {
-        results.status = "failed";
-        results.runState = "failed";
-        results.finalScanFailures = finalScan.failures;
-        await writeJsonAtomic(resultsPath, results).catch(() => undefined);
-      }
     }
   }
   if (results.status !== "passed") process.exitCode = 1;

@@ -583,44 +583,53 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       "corrected exact place has no assigned painting",
     );
     const correctionDetail = await readCampaignDetail(ctx, campaignId);
-    const correctionDom = await element.evaluate((host) => {
-      const root = host.shadowRoot;
-      return {
-        readerReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
-        sceneHeads: [...(root?.querySelectorAll(".scene-head") ?? [])].map((node) => ({
-          turnId: node.getAttribute("data-turn-id"),
-          location: node.querySelector(".scene-title")?.textContent ?? "",
-          hasArt: Boolean(node.querySelector('[data-testid="scene-art-feature"]')),
-        })),
-        playSubview: Boolean(root?.querySelector('[data-testid="play-subview"]')),
-        errorText: root?.querySelector(".tavola-error-text")?.textContent ?? null,
-      };
-    });
-    await writeFile(
-      path.join(ctx.evidenceDir, "cp8-exact-place-dom.json"),
-      JSON.stringify(
-        {
-          head: {
-            id: correctionDetail.headTurn?.id ?? null,
-            kind: correctionDetail.headTurn?.kind ?? null,
-            parentId: correctionDetail.headTurn?.parentId ?? null,
-            location: correctionDetail.headTurn?.stateAfter?.scene?.location ?? null,
-          },
-          progressHeadTurnId: correctionDetail.progress?.headTurnId ?? null,
-          dom: correctionDom,
-        },
-        null,
-        2,
-      ) + "\n",
-      "utf8",
-    );
     const correctedScene = element.locator(".scene-head").filter({ hasText: "Lantern Annex" }).first();
     await correctedScene.waitFor({ state: "visible", timeout: 15_000 });
-    await waitForCondition(
-      async () => (await correctedScene.locator('[data-testid="scene-art-feature"]').count()) === 0,
-      15_000,
-      "corrected scene art view clears the previous place painting",
-    );
+    try {
+      await waitForCondition(
+        async () => (await correctedScene.locator('[data-testid="scene-art-feature"]').count()) === 0,
+        15_000,
+        "corrected scene art view clears the previous place painting",
+      );
+    } catch (error) {
+      // Failure-only diagnostic: capture the head and DOM state when the
+      // corrected scene art does not clear, so the failure stays diagnosable
+      // without a success-path evidence file.
+      const failDom = await element
+        .evaluate((host) => {
+          const root = host.shadowRoot;
+          return {
+            readerReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+            sceneHeads: [...(root?.querySelectorAll(".scene-head") ?? [])].map((node) => ({
+              turnId: node.getAttribute("data-turn-id"),
+              location: node.querySelector(".scene-title")?.textContent ?? "",
+              hasArt: Boolean(node.querySelector('[data-testid="scene-art-feature"]')),
+            })),
+            playSubview: Boolean(root?.querySelector('[data-testid="play-subview"]')),
+            errorText: root?.querySelector(".tavola-error-text")?.textContent ?? null,
+          };
+        })
+        .catch(() => null);
+      await writeFile(
+        path.join(ctx.evidenceDir, "cp8-exact-place-dom.json"),
+        JSON.stringify(
+          {
+            head: {
+              id: correctionDetail.headTurn?.id ?? null,
+              kind: correctionDetail.headTurn?.kind ?? null,
+              parentId: correctionDetail.headTurn?.parentId ?? null,
+              location: correctionDetail.headTurn?.stateAfter?.scene?.location ?? null,
+            },
+            progressHeadTurnId: correctionDetail.progress?.headTurnId ?? null,
+            dom: failDom,
+          },
+          null,
+          2,
+        ) + "\n",
+        "utf8",
+      ).catch(() => undefined);
+      throw error;
+    }
     await openPlacePaint(element, "Lantern Annex");
     await element.locator('[data-testid="paint-place-pool"]').waitFor({ state: "visible", timeout: 10_000 });
     const callsBeforeReuse = await callSummary(page);
@@ -646,37 +655,46 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         state: "visible",
         timeout: 20_000,
       });
-    // Diagnostic: capture the art DOM state before waiting for the background layer.
-    const preLayerDom = await element.evaluate((host, assetId) => {
-      const root = host.shadowRoot;
-      const ui = root?.querySelector(".play-ui");
-      return {
-        expectedAssetId: assetId,
-        dataArt: ui?.getAttribute("data-art") ?? null,
-        dataPaint: ui?.getAttribute("data-paint") ?? null,
-        allLayers: [...(ui?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map(
-          (n) => ({
-            assetId: n.getAttribute("data-asset-id"),
-            opacity: getComputedStyle(n).opacity,
-            display: getComputedStyle(n).display,
-            visibility: getComputedStyle(n).visibility,
-            rect: n.getBoundingClientRect().toJSON(),
-          }),
-        ),
-        allSceneArt: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((n) =>
-          n.getAttribute("data-asset-id"),
-        ),
-        dockReaderReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
-      };
-    }, generatedPlaceAsset);
-    await writeFile(
-      path.join(ctx.evidenceDir, "cp8-pre-layer-dom.json"),
-      JSON.stringify(preLayerDom, null, 2) + "\n",
-      "utf8",
-    );
-    await element
-      .locator(`[data-testid="painting-background-layer"][data-asset-id="${generatedPlaceAsset}"]`)
-      .waitFor({ state: "visible", timeout: 20_000 });
+    // The background-layer wait is the intermittent CP8 timeout site. Capture
+    // the art-layer DOM state only on failure, so the timeout stays
+    // diagnosable without a success-path evidence file. The generic failure
+    // capture also preserves the actual-page DOM snapshot and trace.
+    try {
+      await element
+        .locator(`[data-testid="painting-background-layer"][data-asset-id="${generatedPlaceAsset}"]`)
+        .waitFor({ state: "visible", timeout: 20_000 });
+    } catch (error) {
+      const preLayerDom = await element
+        .evaluate((host, assetId) => {
+          const root = host.shadowRoot;
+          const ui = root?.querySelector(".play-ui");
+          return {
+            expectedAssetId: assetId,
+            dataArt: ui?.getAttribute("data-art") ?? null,
+            dataPaint: ui?.getAttribute("data-paint") ?? null,
+            allLayers: [...(ui?.querySelectorAll('[data-testid="painting-background-layer"]') ?? [])].map(
+              (n) => ({
+                assetId: n.getAttribute("data-asset-id"),
+                opacity: getComputedStyle(n).opacity,
+                display: getComputedStyle(n).display,
+                visibility: getComputedStyle(n).visibility,
+                rect: n.getBoundingClientRect().toJSON(),
+              }),
+            ),
+            allSceneArt: [...(ui?.querySelectorAll('[data-testid="scene-art-feature"]') ?? [])].map((n) =>
+              n.getAttribute("data-asset-id"),
+            ),
+            dockReaderReady: root?.querySelector(".play-ui .dock")?.getAttribute("data-reader-ready") ?? null,
+          };
+        }, generatedPlaceAsset)
+        .catch(() => null);
+      await writeFile(
+        path.join(ctx.evidenceDir, "cp8-pre-layer-dom.json"),
+        JSON.stringify(preLayerDom, null, 2) + "\n",
+        "utf8",
+      ).catch(() => undefined);
+      throw error;
+    }
     results.exactPlaceReuse = { assetId: generatedPlaceAsset, paidCalls: 0, beforeGenerationChoices: true };
     await capture("cp8-exact-place-reuse.png");
 

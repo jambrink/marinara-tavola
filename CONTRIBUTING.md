@@ -441,6 +441,16 @@ The script writes `platform-results.json`, `platform-summary.md`, and PNG screen
 
 The evidence directory defaults to `<work>/evidence` in the platform work directory. Set `TAVOLA_PLATFORM_EVIDENCE_DIR` to write the results and screenshots to another directory.
 
+### Evidence policy
+
+Each run uses a fresh evidence directory. The runner refuses a non-empty evidence directory. It never deletes existing evidence. Use a new directory for each run.
+
+The runner writes `platform-results.json`, `platform-summary.md`, and `platform-artifacts.json`. The artifact manifest lists every file in the evidence directory with its size and SHA-256 hash. The runner writes the manifest last, after all other files are final. The manifest excludes only itself. A missing manifest or a manifest write failure fails the run.
+
+The fast tier keeps a small evidence set. It writes the results, the summary, the artifact manifest, and three canonical screenshots. Full failure traces, DOM snapshots, console tails, and request tails are written only when a step fails.
+
+The full tier keeps the broader release visual set and all computed assertion results. Success-only debug dumps are not written. Failure-only diagnostics are written when a step fails. The parent manifest and the lane manifests each count the physical files under their own directory. They do not double-count files.
+
 The flow modules are `scripts/platform/flows/install.mjs`, `setup.mjs`, `story.mjs`, `history.mjs`, `backup.mjs`, `due-knows.mjs`, `story-end.mjs`, `reader-return.mjs`, `cp3-bands.mjs`, `roll-bands-fixture.mjs`, `responsive.mjs`, `responsive-helpers.mjs`, `phone-bar.mjs`, `look-follow.mjs`, `touch-focus.mjs`, `cp4-story-lines.mjs`, `cp6-harness.mjs`, `cp6-look.mjs`, `cp6-motion.mjs`, `cp6-hints.mjs`, `cp6-integrations.mjs`, `cp7-art.mjs`, `cp8-art-generation.mjs`, `fast-smoke.mjs`, `fast-layout.mjs`, `fast-reader.mjs`, `fixture-kit.mjs`, `fixtures.mjs`, and `shared.mjs`. The runner is `scripts/platform/run-platform.mjs`. `scripts/platform/support.mjs` holds the certificate, catalog, proxy, Engine process, and API helpers. `scripts/platform/browser-proof.mjs` holds the Playwright helpers. `scripts/platform/scripted-provider.mjs` is the deterministic loopback OpenAI-compatible provider.
 
 The runner gives the isolated Engine a port from the registered range, so no local outbound socket takes it during the Engine start. It waits for the health route and fails fast with the Engine log tail when the Engine exits first.

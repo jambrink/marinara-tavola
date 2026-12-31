@@ -483,6 +483,56 @@ test("writeArtifactManifest writes platform-artifacts.json atomically", async ()
   }
 });
 
+test("manifest written last matches the final state of every other file", async () => {
+  // The runner writes the artifact manifest after all other evidence files are
+  // final. This test proves that ordering produces a manifest whose sizes and
+  // hashes match the files on disk, and that rebuilding after a later mutation
+  // picks up the new state (the property the runner relies on when it writes
+  // the manifest last).
+  const base = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-test-"));
+  const { readFile } = await import("node:fs/promises");
+  const { createHash } = await import("node:crypto");
+  try {
+    await writeFile(path.join(base, "platform-results.json"), '{"status":"passed"}');
+    await writeFile(path.join(base, "platform-summary.md"), "# summary\n");
+    await writeFile(path.join(base, "shot.png"), "png-bytes");
+
+    // Write the manifest last, after every other file is final.
+    const manifest = await buildArtifactManifest(base, {
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      status: "passed",
+      tier: "fast",
+    });
+    await writeArtifactManifest(base, manifest);
+
+    // Every recorded hash matches the actual file on disk.
+    const written = JSON.parse(await readFile(path.join(base, "platform-artifacts.json"), "utf8"));
+    for (const entry of written.files) {
+      const data = await readFile(path.join(base, entry.path));
+      assert.equal(entry.size, data.length, `size for ${entry.path}`);
+      assert.equal(entry.sha256, createHash("sha256").update(data).digest("hex"), `sha256 for ${entry.path}`);
+    }
+
+    // If a later mutation changes a file, rebuilding the manifest picks up the
+    // new hash. The runner avoids stale hashes by writing the manifest last.
+    await writeFile(path.join(base, "platform-results.json"), '{"status":"failed"}');
+    const rebuilt = await buildArtifactManifest(base, {
+      generatedAt: "2026-01-01T00:00:01.000Z",
+      status: "failed",
+      tier: "fast",
+    });
+    const resultsEntry = rebuilt.files.find((entry) => entry.path === "platform-results.json");
+    const mutated = await readFile(path.join(base, "platform-results.json"));
+    assert.equal(
+      resultsEntry.sha256,
+      createHash("sha256").update(mutated).digest("hex"),
+      "rebuilt manifest picks up the mutated results hash",
+    );
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
 // --- Browser registry ---
 
 test("browser registry registers entries with tails", () => {
