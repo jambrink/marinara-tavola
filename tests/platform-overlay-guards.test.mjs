@@ -117,3 +117,44 @@ test("overlay guards: captureTavolaScreenshot uses rAF, not fixed delay", async 
   assert.ok(fn.includes("requestAnimationFrame"), "captureTavolaScreenshot waits for stable frames");
   assert.equal(/await delay\(/u.test(fn), false, "captureTavolaScreenshot must not use a fixed delay settle");
 });
+
+test("overlay guards: dismissReleaseAnnouncement is strict and centralized", async () => {
+  const src = await readBrowserProof();
+  const fnStart = src.indexOf("export async function dismissReleaseAnnouncement");
+  assert.ok(fnStart >= 0, "dismissReleaseAnnouncement exists in browser-proof.mjs");
+  const fnEnd = src.indexOf("export async function", fnStart + 1);
+  const fn = src.slice(fnStart, fnEnd > 0 ? fnEnd : src.length);
+  assert.equal(
+    fn.includes('keyboard.press("Escape")'),
+    false,
+    "dismissReleaseAnnouncement must not press Escape as a silent fallback",
+  );
+  assert.ok(fn.includes("waitForDetachedOrFail"), "dismissReleaseAnnouncement confirms detach or fails");
+  assert.equal(
+    /waitFor\(\{[^}]*state:\s*"detached"[^}]*\}\)\s*\.catch/u.test(fn),
+    false,
+    "dismissReleaseAnnouncement must not swallow a detach wait",
+  );
+});
+
+test("overlay guards: no flow keeps a local release-announcement copy", async () => {
+  // Every flow must use the one strict centralized helper
+  // (browserProof.dismissReleaseAnnouncement) instead of a local copy that
+  // can drift back to an Escape fallback or a swallowed detach.
+  const flowsDir = path.join(ROOT, "scripts", "platform", "flows");
+  const { readdir } = await import("node:fs/promises");
+  const names = (await readdir(flowsDir)).filter((name) => name.endsWith(".mjs"));
+  for (const name of names) {
+    const src = await readFile(path.join(flowsDir, name), "utf8");
+    assert.equal(
+      /function closeReleaseAnnouncement/u.test(src),
+      false,
+      `${name} must not define a local closeReleaseAnnouncement copy`,
+    );
+    assert.equal(
+      /aria-label="What\?'s New\?"/u.test(src),
+      false,
+      `${name} must not locate the release dialog itself; use browserProof.dismissReleaseAnnouncement`,
+    );
+  }
+});

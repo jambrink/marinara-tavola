@@ -492,11 +492,11 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
   });
 
   // One modal: Look drawer opens, focus stays visible inside, Escape closes.
-  // Wait for the 0.18s opening animation (translateX(14px) to none) to finish
-  // before measuring bounds.
+  // Wait for the drawer's actual settled state (identity transform, fully
+  // opaque, stable geometry) before measuring bounds — never a fixed sleep.
   await element.locator('[data-testid="look-button"]').click();
   await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
-  await page.waitForTimeout(250);
+  await browserProof.waitForDrawerSettled(page, "play-drawer");
   const drawerBounds = await element.locator('[data-testid="play-drawer"]').evaluate((node) => {
     const rect = node.getBoundingClientRect();
     return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };

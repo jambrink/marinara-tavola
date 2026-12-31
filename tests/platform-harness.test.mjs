@@ -34,7 +34,12 @@ import {
   resolveStepSelection,
   resolveTierSteps,
 } from "../scripts/platform/harness/steps.mjs";
-import { restoreTavolaSettings, snapshotTavolaSettings } from "../scripts/platform/flows/shared.mjs";
+import {
+  phoneBarGeometryProblems,
+  restoreTavolaSettings,
+  snapshotTavolaSettings,
+  waitingBlockAboveFade,
+} from "../scripts/platform/flows/shared.mjs";
 import { summaryMarkdown } from "../scripts/platform/harness/summary.mjs";
 
 // --- Assertion recorder ---
@@ -1020,8 +1025,12 @@ test("restoreTavolaSettings returns the exact prior values after the flow wrote 
   });
   assert.equal(state.settings.narratorConnectionId, "conn-1");
   // The finally-block restore returns the exact prior values.
-  await restoreTavolaSettings(ctx, snapshot);
+  const restored = await restoreTavolaSettings(ctx, snapshot);
   assert.deepEqual(state.settings, NULL_DEFAULTS);
+  // A clean first-try restore records its attempt and conflict counts.
+  assert.equal(restored.attempts, 1);
+  assert.equal(restored.conflicts, 0);
+  assert.deepEqual(restored.settings, NULL_DEFAULTS);
 });
 
 test("restoreTavolaSettings retries the CAS write when another writer conflicts", async () => {
@@ -1037,9 +1046,12 @@ test("restoreTavolaSettings retries the CAS write when another writer conflicts"
     }
     return originalApi(apiPath, options);
   };
-  await restoreTavolaSettings(ctx, snapshot);
+  const restored = await restoreTavolaSettings(ctx, snapshot);
   assert.deepEqual(state.settings, snapshot.settings);
   assert.ok(state.conflicts >= 1, "a conflict occurred and was retried");
+  // The retry is visible in the returned counts.
+  assert.equal(restored.attempts, 2);
+  assert.equal(restored.conflicts, 1);
 });
 
 test("restoreTavolaSettings fails clearly after repeated conflicts", async () => {
@@ -1050,7 +1062,115 @@ test("restoreTavolaSettings fails clearly after repeated conflicts", async () =>
     if (options?.method === "PUT") state.revision += 1;
     return originalApi(apiPath, options);
   };
-  await assert.rejects(() => restoreTavolaSettings(ctx, snapshot), /kept conflicting/u);
+  await assert.rejects(
+    () => restoreTavolaSettings(ctx, snapshot),
+    (error) => {
+      assert.match(error.message, /kept conflicting/u);
+      // The failure records the attempt and conflict counts too.
+      assert.equal(error.attempts, 3);
+      assert.equal(error.conflicts, 3);
+      return true;
+    },
+  );
+});
+
+// --- Required-geometry predicates (non-vacuous proof gates) ---
+
+function goodWaitingGeometry(overrides = {}) {
+  return {
+    blockPresent: true,
+    blockVisible: true,
+    blockWidth: 320,
+    blockHeight: 24,
+    blockTop: 10,
+    blockBottom: 34,
+    fadeTop: 100,
+    ...overrides,
+  };
+}
+
+test("waitingBlockAboveFade accepts a visible, positively sized block above the fade", () => {
+  assert.equal(waitingBlockAboveFade(goodWaitingGeometry()), true);
+});
+
+test("waitingBlockAboveFade rejects a hidden block that keeps its layout rectangle", () => {
+  // visibility:hidden keeps the rectangle; the old position-only check passed it.
+  assert.equal(waitingBlockAboveFade(goodWaitingGeometry({ blockVisible: false })), false);
+});
+
+test("waitingBlockAboveFade rejects zero-sized geometry at the scroller origin", () => {
+  assert.equal(
+    waitingBlockAboveFade(
+      goodWaitingGeometry({ blockWidth: 0, blockHeight: 0, blockTop: 0, blockBottom: 0 }),
+    ),
+    false,
+  );
+  assert.equal(waitingBlockAboveFade(goodWaitingGeometry({ blockHeight: 0 })), false);
+});
+
+test("waitingBlockAboveFade rejects a block below the fade or absent", () => {
+  assert.equal(waitingBlockAboveFade(goodWaitingGeometry({ blockBottom: 102 })), false);
+  assert.equal(waitingBlockAboveFade(goodWaitingGeometry({ blockPresent: false })), false);
+  assert.equal(waitingBlockAboveFade(null), false);
+});
+
+function goodPhoneBarState(overrides = {}) {
+  return {
+    scrollerHeight: 162,
+    proseVisiblePx: 20,
+    sendReachable: true,
+    dockTop: 425,
+    dockPAtProse: 1,
+    ...overrides,
+  };
+}
+
+test("phoneBarGeometryProblems accepts the accepted normal and keyboard states", () => {
+  assert.deepEqual(phoneBarGeometryProblems(goodPhoneBarState()), []);
+  assert.deepEqual(
+    phoneBarGeometryProblems(goodPhoneBarState({ scrollerHeight: 48, dockTop: 311 }), {
+      width: 390,
+      height: 450,
+    }),
+    [],
+  );
+});
+
+test("phoneBarGeometryProblems fails a collapsed scroller instead of skipping", () => {
+  const problems = phoneBarGeometryProblems(goodPhoneBarState({ scrollerHeight: 0, proseVisiblePx: 0 }));
+  assert.ok(
+    problems.some((p) => p.includes("scroller")),
+    JSON.stringify(problems),
+  );
+  assert.ok(
+    problems.some((p) => p.includes("prose")),
+    JSON.stringify(problems),
+  );
+});
+
+test("phoneBarGeometryProblems fails an unreachable dock and Send at keyboard height", () => {
+  const keyboardVp = { width: 390, height: 450 };
+  const dockBelow = phoneBarGeometryProblems(goodPhoneBarState({ dockTop: 460 }), keyboardVp);
+  assert.ok(
+    dockBelow.some((p) => p.includes("dock top")),
+    JSON.stringify(dockBelow),
+  );
+  const sendUnreachable = phoneBarGeometryProblems(goodPhoneBarState({ sendReachable: false }), keyboardVp);
+  assert.ok(
+    sendUnreachable.some((p) => p.includes("Send")),
+    JSON.stringify(sendUnreachable),
+  );
+  const barCollapsed = phoneBarGeometryProblems(goodPhoneBarState({ dockPAtProse: 0.2 }), keyboardVp);
+  assert.ok(
+    barCollapsed.some((p) => p.includes("pinned")),
+    JSON.stringify(barCollapsed),
+  );
+  // The normal-height case does not require the keyboard-only checks.
+  assert.deepEqual(phoneBarGeometryProblems(goodPhoneBarState({ dockTop: 460, sendReachable: false })), []);
+});
+
+test("phoneBarGeometryProblems fails a missing state", () => {
+  assert.ok(phoneBarGeometryProblems(null).length > 0);
 });
 
 // --- Lane port ranges ---
@@ -1306,13 +1426,48 @@ test("mergeLaneResults fails when a lane did not complete", () => {
 test("mergeLaneResults fails when a lane results file is unreadable", () => {
   const laneResults = [
     fakeLaneResult("lane-0", ["catalog", "install", "story"]),
-    { laneId: "lane-1", durationMs: 1000, results: null, readError: "ENOENT" },
+    { laneId: "lane-1", durationMs: 1000, exitCode: 1, results: null, readError: "ENOENT" },
   ];
   const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
     deduplicateIds: ["catalog", "install"],
   });
   assert.equal(merge.ok, false);
   assert.ok(merge.errors.some((e) => e.includes("setup") && e.includes("missing")));
+});
+
+test("mergeLaneResults fails when a lane child exits nonzero with passing/completed JSON", () => {
+  // Regression: a lane that writes passing/completed results and then exits
+  // nonzero (crash after the last write) must fail the merge, with the lane
+  // id and exit code in the errors.
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    { ...fakeLaneResult("lane-1", ["catalog", "install", "setup"]), exitCode: 1 },
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(
+    merge.errors.some((e) => e.includes("lane-1") && e.includes("exit code 1")),
+    `errors name the lane and exit code: ${JSON.stringify(merge.errors)}`,
+  );
+  // The lane metadata records the exit code too.
+  assert.equal(merge.lanes.find((lane) => lane.laneId === "lane-1").exitCode, 1);
+});
+
+test("mergeLaneResults fails when a lane child exit code is null with passing/completed JSON", () => {
+  const laneResults = [
+    fakeLaneResult("lane-0", ["catalog", "install", "story"]),
+    { ...fakeLaneResult("lane-1", ["catalog", "install", "setup"]), exitCode: null },
+  ];
+  const merge = mergeLaneResults(laneResults, ["catalog", "install", "setup", "story"], {
+    deduplicateIds: ["catalog", "install"],
+  });
+  assert.equal(merge.ok, false);
+  assert.ok(
+    merge.errors.some((e) => e.includes("lane-1") && e.includes("null")),
+    `errors name the lane and the null exit code: ${JSON.stringify(merge.errors)}`,
+  );
 });
 
 test("mergeLaneResults records lane metadata", () => {

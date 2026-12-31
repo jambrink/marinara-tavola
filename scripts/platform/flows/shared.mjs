@@ -23,6 +23,62 @@ export async function waitForCondition(check, timeoutMs, message) {
   });
 }
 
+// --- Required-geometry predicates (non-vacuous proof gates) ---
+//
+// These pure predicates decide whether a recorded geometry state proves the
+// required behavior. Flows assert on them unconditionally, so a collapsed,
+// hidden, or unreachable element fails the proof instead of silently skipping
+// the assertion, and unit tests exercise the negative cases directly.
+
+// Waiting-status block above the dock fade (reader followed-send proof).
+// Requires the block to be present, actually visible (not display:none or
+// visibility:hidden), positively sized, and fully above the fade. A hidden
+// block keeps its layout rectangle, and a zero-sized block can satisfy a
+// pure position check, so visibility and positive geometry are required.
+export function waitingBlockAboveFade(geometry) {
+  return Boolean(
+    geometry &&
+    geometry.blockPresent === true &&
+    geometry.blockVisible === true &&
+    geometry.blockWidth > 0 &&
+    geometry.blockHeight > 0 &&
+    geometry.blockTop >= -1 &&
+    geometry.blockBottom <= geometry.fadeTop + 1,
+  );
+}
+
+// Problems with a 200% phone-bar reachability state; an empty list means the
+// state proves its required geometry. Every case requires the story scroller
+// to keep its supported 40px minimum height and story prose to be visible.
+// With keyboardViewport set (the reduced software-keyboard height), the dock
+// must also stay inside that viewport, Send must be reachable by real
+// scrolling and hit testing, and the bar must stay pinned open while prose is
+// visible. Pass null for the normal-height case.
+export function phoneBarGeometryProblems(state, keyboardViewport = null) {
+  if (!state) return ["no geometry state recorded"];
+  const problems = [];
+  if (!(state.scrollerHeight >= 40)) {
+    problems.push(`story scroller height ${state.scrollerHeight} is below the 40px supported minimum`);
+  }
+  if (!(state.proseVisiblePx > 0)) {
+    problems.push(`no story prose visible (proseVisiblePx ${state.proseVisiblePx})`);
+  }
+  if (keyboardViewport) {
+    if (state.dockTop === null || state.dockTop === undefined || !(state.dockTop < keyboardViewport.height)) {
+      problems.push(
+        `dock top ${state.dockTop} is not inside the reduced viewport height ${keyboardViewport.height}`,
+      );
+    }
+    if (state.sendReachable !== true) {
+      problems.push("Send is not reachable by real scrolling and hit testing");
+    }
+    if (!(state.dockPAtProse >= 0.99)) {
+      problems.push(`bar not pinned open while prose is visible (dockPAtProse ${state.dockPAtProse})`);
+    }
+  }
+  return problems;
+}
+
 export async function readStoredDocument(ctx, kind, id) {
   const names = (await readdir(ctx.storedDocumentsDir).catch(() => [])).filter((name) =>
     /^[^.].*\.json$/u.test(name),
@@ -84,9 +140,16 @@ export async function snapshotTavolaSettings(ctx) {
 // against the current revision: the values return to the exact prior state
 // even though the revision itself moves forward. Retries the CAS write when
 // another writer moved the revision between read and write.
+//
+// Returns the after-restore settings payload plus `attempts` (CAS write
+// attempts used) and `conflicts` (409 responses retried), so a green step
+// shows whether recovery was needed. On repeated conflict the thrown error
+// carries the same counts on `error.attempts` / `error.conflicts`.
 export async function restoreTavolaSettings(ctx, snapshot) {
+  const maxAttempts = 3;
   let lastStatus = 0;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  let conflicts = 0;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const read = await ctx.api("/api/tavola/settings");
     assert.equal(read.status, 200, `settings read before restore: ${read.status}`);
     const write = await ctx.api("/api/tavola/settings", {
@@ -102,11 +165,17 @@ export async function restoreTavolaSettings(ctx, snapshot) {
         snapshot.settings,
         "restored settings match the snapshot values",
       );
-      return after.json;
+      return { ...after.json, attempts: attempt, conflicts };
     }
     assert.equal(write.status, 409, `settings restore write: ${write.status} ${JSON.stringify(write.json)}`);
+    conflicts += 1;
   }
-  throw new Error(`settings restore kept conflicting after retries (last status ${lastStatus})`);
+  const error = new Error(
+    `settings restore kept conflicting after ${maxAttempts} attempts (${conflicts} conflicts, last status ${lastStatus})`,
+  );
+  error.attempts = maxAttempts;
+  error.conflicts = conflicts;
+  throw error;
 }
 
 export async function readCampaignPlans(ctx, campaignId) {

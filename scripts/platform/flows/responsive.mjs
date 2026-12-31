@@ -16,7 +16,6 @@ import {
 } from "./shared.mjs";
 import {
   assertShellFit,
-  closeReleaseAnnouncement,
   ensureIdeasClosed,
   ensureLiveInstantRevealed,
   ensurePhoneDockExpanded,
@@ -965,6 +964,14 @@ export async function runResponsiveStep(ctx) {
       viewport: { width: 390, height: 844 },
     });
     const zoomPage = zoomContext.pages()[0] ?? (await zoomContext.newPage());
+    // Register the persistent zoom context with the browser registry so
+    // failure capture (DOM, tails, trace) and the watchdog force-close cover
+    // it. It is a separate chromium.launchPersistentContext browser, not a
+    // context of ctx.browser; closing the registered context closes that
+    // browser, so a watchdog timeout leaves no orphan zoom browser behind.
+    // Pages the context opens later are registered via its page event.
+    const zoomEntry = ctx.browserRegistry.register(zoomContext, zoomPage, "responsive-zoom-200pct");
+    await ctx.browserRegistry.startTracing(zoomEntry);
     await zoomPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(zoomPage);
     await zoomPage.evaluate(
@@ -973,7 +980,7 @@ export async function runResponsiveStep(ctx) {
           requestAnimationFrame(() => requestAnimationFrame(r));
         }),
     );
-    await closeReleaseAnnouncement(zoomPage);
+    await browserProof.dismissReleaseAnnouncement(zoomPage);
     await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(zoomPage);
     await browserProof.waitForList(zoomPage);

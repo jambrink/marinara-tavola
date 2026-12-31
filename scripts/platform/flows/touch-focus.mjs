@@ -8,7 +8,6 @@ import {
   readCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
-import { closeReleaseAnnouncement } from "./responsive-helpers.mjs";
 import { buildFiniteLinesFixture } from "./fixtures.mjs";
 import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
@@ -65,7 +64,7 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
           requestAnimationFrame(() => requestAnimationFrame(r));
         }),
     );
-    await closeReleaseAnnouncement(touchPage);
+    await browserProof.dismissReleaseAnnouncement(touchPage);
     await openTavolaByKeyboard();
     await browserProof.waitForTavolaScreen(touchPage);
     await browserProof.closeMobileSidebar(touchPage);

@@ -18,23 +18,6 @@ export const PREFS_KEY = "tavola:prefs:v1";
 export const THEME_KEY = "tavola:look-theme";
 export const HINTS_KEY = "tavola:hints:v1";
 
-export async function closeReleaseAnnouncement(page) {
-  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await dialog.count()) === 0) return false;
-  if (!(await dialog.isVisible().catch(() => false))) return false;
-  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
-    throw new Error("The Engine release dialog shows no visible Got it control.");
-  }
-  await gotIt.click();
-  try {
-    await dialog.waitFor({ state: "detached", timeout: 5_000 });
-  } catch (error) {
-    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
-  }
-  return true;
-}
-
 export async function readStorageJson(page, key) {
   return page.evaluate((storageKey) => {
     const raw = window.localStorage.getItem(storageKey);
@@ -345,7 +328,7 @@ export async function createCp6Harness(ctx, label, title) {
           requestAnimationFrame(() => requestAnimationFrame(r));
         }),
     );
-    await closeReleaseAnnouncement(page);
+    await browserProof.dismissReleaseAnnouncement(page);
     await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);

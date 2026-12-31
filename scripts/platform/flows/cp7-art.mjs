@@ -8,6 +8,7 @@ import { validateCampaignDocument } from "../../../src/core/campaign.ts";
 import { makeTestPng, makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
 import { ownerOptionValue } from "../../../src/client/art/owner-draft.ts";
 import * as browserProof from "../browser-proof.mjs";
+import { captureFlowFailure } from "../harness/failure.mjs";
 import { createEngineProcess, delay, randomCredential, stopEngine, waitForHealth } from "../support.mjs";
 import {
   ensureBrowserPage,
@@ -159,23 +160,6 @@ export async function respawnEngine(ctx, envOverrides = null) {
   await waitForHealth(ctx.engineBase, 180_000, { engineProcess: proc, logPath: proc.logPath });
 }
 
-async function closeReleaseAnnouncement(page) {
-  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await dialog.count()) === 0) return false;
-  if (!(await dialog.isVisible().catch(() => false))) return false;
-  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
-    throw new Error("The Engine release dialog shows no visible Got it control.");
-  }
-  await gotIt.click();
-  try {
-    await dialog.waitFor({ state: "detached", timeout: 5_000 });
-  } catch (error) {
-    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
-  }
-  return true;
-}
-
 async function openFreshEngineTavola(page, baseUrl) {
   await page.goto(baseUrl + "/", { waitUntil: "domcontentloaded", timeout: 60_000 });
   await browserProof.dismissOnboarding(page);
@@ -185,7 +169,7 @@ async function openFreshEngineTavola(page, baseUrl) {
         requestAnimationFrame(() => requestAnimationFrame(r));
       }),
   );
-  await closeReleaseAnnouncement(page);
+  await browserProof.dismissReleaseAnnouncement(page);
   await browserProof.ensureTavolaOpen(page);
   await browserProof.waitForTavolaScreen(page);
 }
@@ -2634,6 +2618,13 @@ export async function runCp7ArtProof(ctx) {
     results.pageErrors = pageErrors.length;
     results.consoleErrors = consoleErrors.length;
     return results;
+  } catch (error) {
+    // Capture failure evidence while the CP7 contexts are still open; the
+    // finally below closes them before the runner's step-level capture, which
+    // would otherwise see only closed pages. The runner reuses this evidence
+    // instead of capturing again.
+    await captureFlowFailure(ctx, "cp7-art proof", error);
+    throw error;
   } finally {
     provider.clearReplyOverride();
     provider.clearSpeakerReply();
@@ -2834,6 +2825,11 @@ export async function setupCp8ArtFoundation(ctx) {
       },
       imageConnectionName: imageRowName,
     };
+  } catch (error) {
+    // Capture while the foundation context is still open; the finally below
+    // closes it before the enclosing phase or step capture would run.
+    await captureFlowFailure(ctx, "cp8-foundation setup", error);
+    throw error;
   } finally {
     await context.close().catch(() => undefined);
   }

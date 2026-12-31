@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
 import { delay } from "../support.mjs";
-import { waitForCondition } from "./shared.mjs";
+import { phoneBarGeometryProblems, waitForCondition } from "./shared.mjs";
 import { inspectPlayScreen } from "./responsive-helpers.mjs";
 
 // Phone action bar (A2) gradual proof, factored out of the former
@@ -626,15 +626,16 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       `no horizontal overflow at 200% text p=1 normal height ${tag}: ${JSON.stringify(normalState.overflow)}`,
     );
     // At 200% host text on a 390px-wide phone the masthead and tabbar wrap
-    // tall; combined with the open bar the story scroller can be very short
-    // or collapsed. Record the geometry; assert prose reachability only when
-    // the scroller has real height.
-    if (normalState.scrollerHeight >= 40) {
-      assert.ok(
-        normalState.proseVisiblePx > 0,
-        `story prose reachable by scrolling at 200% text ${tag}: ${JSON.stringify(normalState)}`,
-      );
-    }
+    // tall; combined with the open bar the story scroller can be short. The
+    // supported minimum geometry and prose reachability are asserted
+    // unconditionally: a collapsed scroller or unreachable prose fails here
+    // instead of skipping the assertion.
+    assert.deepEqual(
+      phoneBarGeometryProblems(normalState),
+      [],
+      `200% text normal-height required geometry at ${tag}: ${JSON.stringify(normalState)}`,
+    );
+    ctx.assertions?.record(`responsive.phone_bar_200pct_normal_${tag}`, "pass");
     evidence.checks.push({ name: `200pct-normal-${tag}`, value: normalState });
 
     // State B: reduced height simulating the software keyboard. Focus the
@@ -679,15 +680,16 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
     );
 
     const keyboardState = await measureReachability(`200pct-keyboard-${tag}`);
-    // Send reachability is asserted only when the reduced viewport still
-    // leaves room for the dock; at 200% host text the chrome can exceed the
-    // reduced height, which is recorded as geometry evidence.
-    if (keyboardState.dockTop !== null && keyboardState.dockTop < keyboardVp.height) {
-      assert.ok(
-        keyboardState.sendReachable,
-        `Send reachable by real scrolling/hit testing at 200% text keyboard height ${tag} (${keyboardVp.width}x${keyboardVp.height}): ${JSON.stringify(keyboardState)}`,
-      );
-    }
+    // Send reachability, dock reachability inside the reduced viewport, the
+    // scroller minimum, prose visibility, and the pinned-open bar are all
+    // asserted unconditionally: an unreachable dock or collapsed scroller
+    // fails here instead of skipping the assertion.
+    assert.deepEqual(
+      phoneBarGeometryProblems(keyboardState, keyboardVp),
+      [],
+      `200% text keyboard-height required geometry at ${tag} (${keyboardVp.width}x${keyboardVp.height}): ${JSON.stringify(keyboardState)}`,
+    );
+    ctx.assertions?.record(`responsive.phone_bar_200pct_keyboard_${tag}`, "pass");
     assert.ok(
       keyboardState.dockPAtSend >= 0.99,
       `bar open at p=1 with textarea focused at keyboard height ${tag} (p=${keyboardState.dockPAtSend})`,
@@ -697,18 +699,6 @@ async function runPhoneBarGradualProof(ctx, page, element, captureOn) {
       true,
       `no horizontal overflow at 200% text p=1 keyboard height ${tag}: ${JSON.stringify(keyboardState.overflow)}`,
     );
-    if (keyboardState.scrollerHeight >= 40) {
-      assert.ok(
-        keyboardState.proseVisiblePx > 0,
-        `story prose reachable by scrolling at keyboard height ${tag}: ${JSON.stringify(keyboardState)}`,
-      );
-      // With the textarea focused the bar is pinned at p=1, so prose must be
-      // visible while the bar stays fully open.
-      assert.ok(
-        keyboardState.dockPAtProse !== null && keyboardState.dockPAtProse >= 0.99,
-        `bar stays pinned at p=1 while prose is visible at keyboard height ${tag} (p=${keyboardState.dockPAtProse})`,
-      );
-    }
     evidence.checks.push({
       name: `200pct-keyboard-${tag}`,
       value: { ...keyboardState, keyboardViewport: keyboardVp },

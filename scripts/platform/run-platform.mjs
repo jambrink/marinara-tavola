@@ -454,6 +454,12 @@ async function runSingleProcess() {
     progress,
     assertions: null,
     currentPhaseRecord: null,
+    currentStepRecord: null,
+    // Set by captureFlowFailure when a flow captures failure evidence inside
+    // its own catch, before its finally closes its contexts. Reset per step.
+    flowFailureCaptured: false,
+    flowFailureEvidence: null,
+    sanitize,
     setWait(label) {
       progress.setWait(label);
     },
@@ -505,13 +511,17 @@ async function runSingleProcess() {
       phaseRecord.durationMs = Date.now() - started;
       phaseRecord.error = sanitize(error instanceof Error ? error.message : String(error));
       // Capture failure evidence NOW, while the phase scope is still active on
-      // the progress stack and contexts are still open.
+      // the progress stack and contexts are still open. When the flow already
+      // captured evidence inside its own catch (before its finally closed its
+      // contexts), reuse that evidence instead of recapturing closed pages.
       try {
-        phaseRecord.failureEvidence = await captureFailureEvidence(ctx, {
-          label,
-          error,
-          sanitize,
-        });
+        phaseRecord.failureEvidence = ctx.flowFailureCaptured
+          ? (ctx.flowFailureEvidence ?? null)
+          : await captureFailureEvidence(ctx, {
+              label,
+              error,
+              sanitize,
+            });
       } catch {
         // Failure capture is best-effort; the original error is authoritative.
       }
@@ -538,6 +548,9 @@ async function runSingleProcess() {
     };
     results.steps.push(stepRecord);
     currentStep = stepRecord;
+    ctx.currentStepRecord = stepRecord;
+    ctx.flowFailureCaptured = false;
+    ctx.flowFailureEvidence = null;
     const label = `step ${id}`;
     const recorder = createAssertionRecorder();
     ctx.assertions = recorder;
@@ -625,17 +638,23 @@ async function runSingleProcess() {
       // Capture step-level failure evidence only when no phase already captured
       // it. A phase-level capture is more precise (it identifies the exact
       // failed phase); a step-level capture fills in for failures outside any
-      // phase.
+      // phase. When the flow captured evidence inside its own catch (before
+      // its finally closed its contexts), reuse that evidence: capturing now
+      // would only see closed pages.
       const phaseAlreadyCaptured = (stepRecord.phases ?? []).some((phase) => phase.failureEvidence != null);
       if (!phaseAlreadyCaptured) {
-        try {
-          stepRecord.failureEvidence = await captureFailureEvidence(ctx, {
-            label,
-            error,
-            sanitize,
-          });
-        } catch {
-          // Failure capture is best-effort; the original error is authoritative.
+        if (ctx.flowFailureCaptured) {
+          stepRecord.failureEvidence = ctx.flowFailureEvidence ?? null;
+        } else {
+          try {
+            stepRecord.failureEvidence = await captureFailureEvidence(ctx, {
+              label,
+              error,
+              sanitize,
+            });
+          } catch {
+            // Failure capture is best-effort; the original error is authoritative.
+          }
         }
       }
       progress.fail(label, error, { durationMs: stepRecord.durationMs });
@@ -644,6 +663,7 @@ async function runSingleProcess() {
     } finally {
       ctx.assertions = null;
       ctx.currentPhaseRecord = null;
+      ctx.currentStepRecord = null;
     }
   }
 
@@ -1166,6 +1186,7 @@ async function runParentOrchestrator() {
       laneResultsList.push({
         laneId: child.laneId,
         durationMs: child.durationMs,
+        exitCode: child.exitCode,
         results: null,
         readError: error instanceof Error ? error.message : String(error),
       });
@@ -1187,6 +1208,12 @@ async function runParentOrchestrator() {
     deduplicateIds: ["catalog", "install"],
     excludeStepIds: ["secrets_scan"],
   });
+
+  // Every lane child must exit cleanly. The merge already fails on any
+  // nonzero/null child exit code (it receives every child's exitCode above),
+  // and this guard makes the parent status unable to disagree with
+  // allLanesCompleted even if the merge inputs ever change shape.
+  const allLanesCompleted = childResults.every((child) => child.exitCode === 0);
 
   // Build the parent results document. Per-lane secrets_scan records are
   // attached to their lane entries under `excludedSteps` rather than merged
@@ -1244,9 +1271,13 @@ async function runParentOrchestrator() {
   parentResults.cleanup = {
     engineStatusClean: engineStatusAfter === "" && !statusReadError,
     engineStatusUnchanged: engineStatusAfter === engineStatusBefore,
-    allLanesCompleted: childResults.every((child) => child.exitCode === 0),
+    allLanesCompleted,
     laneExitCodes: Object.fromEntries(childResults.map((child) => [child.laneId, child.exitCode])),
   };
+  if (!allLanesCompleted) {
+    parentResults.status = "failed";
+    parentResults.runState = "failed";
+  }
   if (!parentResults.cleanup.engineStatusClean || !parentResults.cleanup.engineStatusUnchanged) {
     parentResults.status = "failed";
     parentResults.runState = "failed";

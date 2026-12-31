@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
+import { captureFlowFailure } from "../harness/failure.mjs";
 import { SCRIPTED_MARKERS } from "../scripted-provider.mjs";
 import { delay, restartEngine } from "../support.mjs";
 import {
@@ -14,27 +15,11 @@ import {
   readCampaignPlans,
   waitForCampaignDetail,
   waitForCondition,
+  waitingBlockAboveFade,
 } from "./shared.mjs";
 
 const CAMPAIGN_TITLE = "The Copper Ledger Archive";
 const MAIN_LINE_NAME = "Main line";
-
-async function closeReleaseAnnouncement(page) {
-  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await dialog.count()) === 0) return false;
-  if (!(await dialog.isVisible().catch(() => false))) return false;
-  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
-    throw new Error("The Engine release dialog shows no visible Got it control.");
-  }
-  await gotIt.click();
-  try {
-    await dialog.waitFor({ state: "detached", timeout: 5_000 });
-  } catch (error) {
-    throw new Error("Engine release dialog did not detach after Got it", { cause: error });
-  }
-  return true;
-}
 
 async function sendActApi(ctx, campaignId, action) {
   const detail = await readCampaignDetail(ctx, campaignId);
@@ -633,7 +618,7 @@ export async function runReaderReturnStep(ctx) {
           requestAnimationFrame(() => requestAnimationFrame(r));
         }),
     );
-    await closeReleaseAnnouncement(page);
+    await browserProof.dismissReleaseAnnouncement(page);
     await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
@@ -1556,7 +1541,7 @@ export async function runReaderReturnStep(ctx) {
         // 2. The followed waiting status is fully above the 30px dock fade and
         // focus moved to the story, never the text box. The geometry sample
         // carries full scroll state so a failure record identifies whether the
-        // block was absent, offscreen, or mid-scroll.
+        // block was absent, hidden, zero-sized, offscreen, or mid-scroll.
         let lastWaitingGeometry = null;
         const waitingGeometry = () =>
           element.evaluate((host) => {
@@ -1573,6 +1558,8 @@ export async function runReaderReturnStep(ctx) {
               blockPresent: block !== null,
               blockTop: br ? Math.round(br.top - sr.top) : null,
               blockBottom: br ? Math.round(br.bottom - sr.top) : null,
+              blockWidth: br ? Math.round(br.width) : null,
+              blockHeight: br ? Math.round(br.height) : null,
               fadeTop: Math.round(dr.top - 30 - sr.top),
               scrollerHeight: Math.round(sr.height),
               scrollTop: Math.round(sc.scrollTop),
@@ -1591,10 +1578,7 @@ export async function runReaderReturnStep(ctx) {
           return g;
         };
         await waitForCondition(
-          async () => {
-            const g = await sampleWaitingGeometry();
-            return Boolean(g && g.blockPresent && g.blockTop >= -1 && g.blockBottom <= g.fadeTop + 1);
-          },
+          async () => waitingBlockAboveFade(await sampleWaitingGeometry()),
           10_000,
           "followed waiting status scrolls fully above the dock fade",
         ).catch((error) => {
@@ -1604,10 +1588,8 @@ export async function runReaderReturnStep(ctx) {
         });
         const settledGeometry = await sampleWaitingGeometry();
         assert.ok(
-          settledGeometry &&
-            settledGeometry.blockPresent &&
-            settledGeometry.blockBottom <= settledGeometry.fadeTop + 1,
-          `waiting status fully above the fade: ${JSON.stringify(settledGeometry)}`,
+          waitingBlockAboveFade(settledGeometry),
+          `waiting status visible, positively sized, and fully above the fade: ${JSON.stringify(settledGeometry)}`,
         );
         assert.equal(
           settledGeometry.activeTestId,
@@ -1954,7 +1936,7 @@ export async function runReaderReturnStep(ctx) {
               requestAnimationFrame(() => requestAnimationFrame(r));
             }),
         );
-        await closeReleaseAnnouncement(touchPage);
+        await browserProof.dismissReleaseAnnouncement(touchPage);
         await openTavolaByKeyboard();
         await browserProof.waitForTavolaScreen(touchPage);
         await browserProof.closeMobileSidebar(touchPage);
@@ -3169,6 +3151,15 @@ export async function runReaderReturnStep(ctx) {
         },
       },
     };
+  } catch (error) {
+    // Capture failure evidence while the reader-return contexts are still
+    // open; the finally below closes cp5Context before the runner's
+    // step-level capture, which would otherwise see only closed pages. The
+    // runner reuses this evidence instead of capturing again. Failures inside
+    // a ctx.phase (for example send-follow-find) already captured at phase
+    // level, and the helper skips those.
+    await captureFlowFailure(ctx, "reader-return proof", error);
+    throw error;
   } finally {
     provider.releaseNarratorCalls();
     provider.clearReplyOverride();

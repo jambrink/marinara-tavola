@@ -150,11 +150,15 @@ export function partitionStepsIntoLanes(stepIds, laneCount, options = {}) {
 }
 
 // Merges per-lane results into canonical full-step order. Each lane result is
-// the parsed platform-results.json of one lane child. The merge fails when:
+// the parsed platform-results.json of one lane child plus the child process
+// exit code the parent observed. The merge fails when:
 // - a required step is missing from every lane,
 // - a step appears in more than one lane (unless it is in `deduplicateIds`),
 // - a lane did not complete (runState !== "completed"),
-// - a lane reports a failed status.
+// - a lane reports a failed status,
+// - a lane child process exited nonzero or with a null/missing exit code,
+//   even when its results JSON says passed/completed. A lane that crashes
+//   after its last results write must never produce a green merged proof.
 //
 // Prerequisite steps (catalog, install) run in every lane against that lane's
 // own Engine. Pass them in `deduplicateIds` so the merge keeps the first
@@ -184,13 +188,24 @@ export function mergeLaneResults(laneResultsList, expectedStepIds, options = {})
     const laneStatus = laneResult.results?.status ?? "unknown";
     const laneRunState = laneResult.results?.runState ?? "unknown";
     const laneSteps = laneResult.results?.steps ?? [];
+    // The parent always records the observed child exit code (0 on clean
+    // exit, -1 on spawn error, or the process code). Null/missing means the
+    // parent never observed a clean exit, which is a failure regardless of
+    // what the results JSON claims.
+    const laneExitCode = laneResult.exitCode ?? null;
     lanes.push({
       laneId,
       status: laneStatus,
       runState: laneRunState,
+      exitCode: laneExitCode,
       durationMs: laneResult.durationMs ?? null,
       stepIds: laneSteps.map((step) => step.id),
     });
+    if (laneExitCode !== 0) {
+      errors.push(
+        `Lane ${laneId} child process exit code ${laneExitCode === null ? "null" : laneExitCode}; expected 0.`,
+      );
+    }
     if (laneRunState !== "completed") {
       errors.push(`Lane ${laneId} did not complete (runState: ${laneRunState}).`);
     }

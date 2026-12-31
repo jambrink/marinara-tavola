@@ -47,6 +47,8 @@ export async function runSetupStep(ctx) {
         restoredRevision: restored?.revision ?? null,
         restoredValues: restored?.settings ?? null,
         matchesPrior: true,
+        attempts: restored?.attempts ?? null,
+        conflicts: restored?.conflicts ?? null,
       };
       ctx.assertions?.record("setup.defaults_restored", "pass");
     }

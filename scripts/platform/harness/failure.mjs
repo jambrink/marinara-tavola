@@ -65,34 +65,104 @@ export function createPageTails() {
 // which contexts have tracing started, holds each page's console/request
 // tails, and provides capture/discard/close lifecycle helpers so failure
 // evidence can be gathered from every live context, not only the shared one.
+//
+// Registering a context also wires its `page` event: every page the context
+// opens later (two-tab proofs, secondary tabs) is registered automatically,
+// deduplicated by page, so DOM snapshots and console/request tails cover
+// those pages too. Context tracing already covers every page. Tracing state
+// is tracked per context, so several registered pages of one context never
+// double-start or double-stop a trace. closeAll closes each registered
+// context once; closing a persistent context (chromium.launchPersistentContext)
+// closes its independent browser, so the watchdog force-close leaves no
+// orphan browser behind.
 
 export function createBrowserRegistry() {
   const entries = [];
+  const seenPages = new Set();
+  // context -> { label, tracingStarted }. One state per context, however many
+  // pages of that context are registered.
+  const contextStates = new Map();
   let traceCounter = 0;
+  let autoPageCounter = 0;
+
+  const addPageEntry = (context, page, label) => {
+    if (!page || seenPages.has(page)) return null;
+    seenPages.add(page);
+    const tails = createPageTails();
+    attachPageTails(page, tails);
+    const entry = {
+      context,
+      page,
+      tails,
+      label,
+      tracingStarted: contextStates.get(context)?.tracingStarted ?? false,
+    };
+    entries.push(entry);
+    return entry;
+  };
+
+  const stateFor = (context, label) => {
+    let state = contextStates.get(context);
+    if (!state) {
+      state = { label: String(label ?? `context-${contextStates.size}`), tracingStarted: false };
+      contextStates.set(context, state);
+      // Register pages this context opens later for DOM/tail capture.
+      if (context && typeof context.on === "function") {
+        context.on("page", (page) => {
+          autoPageCounter += 1;
+          addPageEntry(context, page, `${state.label}-page-${autoPageCounter}`);
+        });
+      }
+    }
+    return state;
+  };
+
+  // Mirrors the context's tracing state onto every entry of that context so
+  // entry.tracingStarted stays truthful for callers holding an entry.
+  const syncTracing = (context) => {
+    const started = contextStates.get(context)?.tracingStarted ?? false;
+    for (const entry of entries) {
+      if (entry.context === context) entry.tracingStarted = started;
+    }
+  };
 
   return {
     // Registers a context+page pair. Returns the entry so callers can start
     // tracing and reference it later. Attaching tails here means every
-    // registered page contributes console/request evidence on failure.
+    // registered page contributes console/request evidence on failure. Pages
+    // the context opens later are registered automatically via its page event.
     register(context, page, label) {
-      const tails = createPageTails();
-      if (page) attachPageTails(page, tails);
-      const entry = {
+      const state = stateFor(context, label);
+      const entry = addPageEntry(context, page, state.label);
+      if (entry) return entry;
+      // No new page to attach (null page, or the page was already
+      // registered): keep a context-level entry so tracing lifecycle calls
+      // still track this context's state.
+      const contextEntry = {
         context,
-        page,
-        tails,
-        label: String(label ?? `context-${entries.length}`),
-        tracingStarted: false,
+        page: page ?? null,
+        tails: createPageTails(),
+        label: state.label,
+        tracingStarted: state.tracingStarted,
       };
-      entries.push(entry);
-      return entry;
+      entries.push(contextEntry);
+      return contextEntry;
     },
     // Starts a lightweight trace (no screenshots or DOM snapshots) on a
-    // registered context. Idempotent per entry.
+    // registered context. Idempotent per context.
     async startTracing(entry) {
-      if (entry.tracingStarted || !entry.context) return;
-      await entry.context.tracing.start({ screenshots: false, snapshots: false });
+      const context = entry?.context;
+      if (!context) return;
+      const state = stateFor(context, entry.label);
+      if (state.tracingStarted) {
+        entry.tracingStarted = true;
+        syncTracing(context);
+        return;
+      }
+      await context.tracing.start({ screenshots: false, snapshots: false });
+      state.tracingStarted = true;
       entry.tracingStarted = true;
+      syncTracing(context);
     },
     entries() {
       return entries.map((entry) => ({ ...entry }));
@@ -103,8 +173,8 @@ export function createBrowserRegistry() {
     // collide.
     async saveTraces(evidenceDir, labelPrefix) {
       const saved = [];
-      for (const entry of entries) {
-        if (!entry.tracingStarted || !entry.context) continue;
+      for (const [context, state] of contextStates) {
+        if (!state.tracingStarted || !context) continue;
         try {
           traceCounter += 1;
           const safeLabel = String(labelPrefix)
@@ -112,8 +182,9 @@ export function createBrowserRegistry() {
             .replace(/^-+|-+$/gu, "");
           const traceName = `trace-${safeLabel || "failure"}-${traceCounter}.zip`;
           const tracePath = path.join(evidenceDir, traceName);
-          await entry.context.tracing.stop({ path: tracePath });
-          entry.tracingStarted = false;
+          await context.tracing.stop({ path: tracePath });
+          state.tracingStarted = false;
+          syncTracing(context);
           saved.push(traceName);
         } catch {
           // A context that already closed cannot save a trace; skip it.
@@ -124,22 +195,24 @@ export function createBrowserRegistry() {
     // Stops and discards traces on all registered contexts. Used on success so
     // green runs carry no trace files.
     async discardTraces() {
-      for (const entry of entries) {
-        if (!entry.tracingStarted || !entry.context) continue;
+      for (const [context, state] of contextStates) {
+        if (!state.tracingStarted || !context) continue;
         try {
-          await entry.context.tracing.stop();
+          await context.tracing.stop();
         } catch {
           // Already stopped or never started.
         }
-        entry.tracingStarted = false;
+        state.tracingStarted = false;
+        syncTracing(context);
       }
     },
-    // Closes all registered contexts. Used during cleanup and when the
-    // watchdog force-closes resources.
+    // Closes all registered contexts, each exactly once. Used during cleanup
+    // and when the watchdog force-closes resources. Closing a persistent
+    // context closes the browser it owns.
     async closeAll() {
-      for (const entry of entries) {
+      for (const context of contextStates.keys()) {
         try {
-          await entry.context?.close();
+          await context?.close();
         } catch {
           // Already closed.
         }
@@ -324,4 +397,42 @@ export async function captureFailureEvidence(
   evidence.traceFile = evidence.traceFiles[0] ?? null;
 
   return evidence;
+}
+
+// True when the step record or any of its nested phases already carries
+// failure evidence.
+function hasFailureEvidence(record) {
+  if (!record) return false;
+  if (record.failureEvidence != null) return true;
+  return (record.phases ?? []).some((phase) => hasFailureEvidence(phase));
+}
+
+// Captures failure evidence from inside a flow's own catch block, BEFORE the
+// flow's finally closes its custom contexts. Flows whose try/finally closes a
+// registered context (CP7, CP8, reader_return) call this in their catch so the
+// actual page DOM, tails, and trace are saved while the pages are still open.
+//
+// The runner's step-level capture reuses this evidence instead of capturing
+// again after cleanup (which would only see closed pages and about:blank), so
+// evidence is never duplicated on rethrow. The call is a no-op when a phase of
+// the current step already captured the failure.
+//
+// Stores the result on ctx.flowFailureEvidence and marks
+// ctx.flowFailureCaptured; the runner resets both per step and reads them in
+// runStep's catch. Never throws: capture is best-effort and the original error
+// stays authoritative.
+export async function captureFlowFailure(ctx, label, error) {
+  if (!ctx || ctx.flowFailureCaptured) return ctx?.flowFailureEvidence ?? null;
+  ctx.flowFailureCaptured = true;
+  if (hasFailureEvidence(ctx.currentStepRecord)) return null;
+  try {
+    ctx.flowFailureEvidence = await captureFailureEvidence(ctx, {
+      label,
+      error,
+      sanitize: typeof ctx.sanitize === "function" ? ctx.sanitize : (value) => String(value),
+    });
+  } catch {
+    ctx.flowFailureEvidence = null;
+  }
+  return ctx.flowFailureEvidence;
 }

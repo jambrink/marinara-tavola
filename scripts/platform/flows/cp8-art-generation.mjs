@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { TAVOLA_SCENE_NEGATIVE_PROMPT } from "../../../src/core/art-generation.ts";
 import { makeTestPngDataUrl } from "../../lib/png-fixture.mjs";
 import * as browserProof from "../browser-proof.mjs";
+import { captureFlowFailure } from "../harness/failure.mjs";
 import { restartEngine } from "../support.mjs";
 import {
   ensureBrowserPage,
@@ -1002,6 +1003,11 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     );
     return results;
   } catch (error) {
+    // Capture the runner failure evidence while the CP8 context and page are
+    // still open; the finally below closes the context before the runner's
+    // step-level capture, which would otherwise see only closed pages. The
+    // local diagnostic JSON below does not replace the trace/DOM capture.
+    await captureFlowFailure(ctx, "cp8-art generation proof", error);
     await Promise.allSettled(paintNetwork.map((entry) => entry.done));
     const dialogError = await element
       .locator('[data-testid="paint-error"]')

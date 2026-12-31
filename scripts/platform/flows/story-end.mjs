@@ -25,17 +25,6 @@ import {
 const CAMPAIGN_TITLE = "The Lantern Ledger Ending";
 const MAX_ACTS = 90;
 
-async function closeReleaseAnnouncement(page) {
-  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await dialog.count()) === 0) return false;
-  if (!(await dialog.isVisible().catch(() => false))) return false;
-  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) > 0) await gotIt.click();
-  else await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
-  return true;
-}
-
 async function readGmTurn(ctx, campaignId, turnId, label) {
   const response = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(turnId)}?gm=1`,
@@ -370,7 +359,7 @@ export async function runStoryEndStep(ctx) {
       await touchPage.evaluate(
         () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
       );
-      await closeReleaseAnnouncement(touchPage);
+      await browserProof.dismissReleaseAnnouncement(touchPage);
       await openTavolaByKeyboard();
       await browserProof.waitForTavolaScreen(touchPage);
       await browserProof.closeMobileSidebar(touchPage);

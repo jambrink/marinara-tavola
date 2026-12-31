@@ -14,7 +14,6 @@ import {
   createCp6Harness,
   assertCp6HarnessClean,
   closeCp6Harness,
-  closeReleaseAnnouncement,
   readStorageJson,
   readStorageRaw,
   ensurePhoneDockExpandedLocal,
@@ -72,7 +71,7 @@ export async function runCp6IntegrationsStep(ctx) {
                 requestAnimationFrame(() => requestAnimationFrame(r));
               }),
           );
-          await closeReleaseAnnouncement(pPage);
+          await browserProof.dismissReleaseAnnouncement(pPage);
           await pPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
           await browserProof.ensureTavolaOpen(pPage);
           await browserProof.waitForTavolaScreen(pPage);
@@ -801,7 +800,7 @@ export async function runCp6IntegrationsStep(ctx) {
               requestAnimationFrame(() => requestAnimationFrame(r));
             }),
         );
-        await closeReleaseAnnouncement(tab2);
+        await browserProof.dismissReleaseAnnouncement(tab2);
         await browserProof.ensureTavolaOpen(tab2);
         await browserProof.waitForTavolaScreen(tab2);
         await openActiveCampaign(tab2, campaignId);
@@ -1049,7 +1048,7 @@ export async function runCp6IntegrationsStep(ctx) {
                 requestAnimationFrame(() => requestAnimationFrame(r));
               }),
           );
-          await closeReleaseAnnouncement(cPage);
+          await browserProof.dismissReleaseAnnouncement(cPage);
           await browserProof.ensureTavolaOpen(cPage);
           await browserProof.waitForTavolaScreen(cPage);
           await openActiveCampaign(cPage, campaignId);

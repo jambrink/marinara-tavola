@@ -8,17 +8,6 @@ import { shellFitSnapshot, waitForCondition } from "./shared.mjs";
 // layout step (responsive, phone bar, look-turn follow, touch focus, CP4
 // lines) imports only the helpers it uses.
 
-async function closeReleaseAnnouncement(page) {
-  const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-  if ((await dialog.count()) === 0) return false;
-  if (!(await dialog.isVisible().catch(() => false))) return false;
-  const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
-  if ((await gotIt.count()) > 0) await gotIt.click();
-  else await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
-  return true;
-}
-
 async function ensurePhoneDockExpanded(page) {
   const compact = await page.evaluate(() => {
     const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
@@ -392,7 +381,6 @@ async function clickLiveLineChip(element, chip, expectedName, label) {
 export {
   assertShellFit,
   clickLiveLineChip,
-  closeReleaseAnnouncement,
   ensureIdeasClosed,
   ensureLiveInstantRevealed,
   ensurePhoneDockExpanded,

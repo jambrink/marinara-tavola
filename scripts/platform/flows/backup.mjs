@@ -95,6 +95,8 @@ export async function runBackupStep(ctx) {
         restoredRevision: restored?.revision ?? null,
         restoredValues: restored?.settings ?? null,
         matchesPrior: true,
+        attempts: restored?.attempts ?? null,
+        conflicts: restored?.conflicts ?? null,
       };
       ctx.assertions?.record("backup.defaults_restored", "pass");
     }

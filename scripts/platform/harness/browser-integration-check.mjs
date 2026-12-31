@@ -9,6 +9,13 @@
 // Playwright trace are retained and sanitized, and that a successful custom
 // context discards its trace.
 //
+// It also proves the flow-lifecycle contract the platform flows rely on: a
+// realistic try/catch/finally where the catch calls captureFlowFailure before
+// the finally closes the context retains the actual page DOM and a non-empty
+// trace (not about:blank), secondary context.newPage() pages are registered
+// automatically, and a registered chromium.launchPersistentContext browser is
+// closed by the registry closeAll watchdog path.
+//
 // The deliberate fault is explicit, bounded, and impossible in normal runs: it
 // lives only in this script and throws a fixed error after a fixed navigation.
 //
@@ -330,6 +337,172 @@ async function main() {
     });
     check("ctx unbound after runWithCtx", getCurrentCtx() === null);
     labelProgress.pass("step labels", { durationMs: 1 });
+
+    // --- Scenario 6: flow-style try/catch/finally lifecycle capture ---
+    // Mirrors the CP7/CP8/reader_return lifecycle: a custom context
+    // registered with the registry, a try body that fails, a catch that calls
+    // captureFlowFailure while the context is still open, and a finally that
+    // closes the context. The captured evidence must carry the actual page
+    // DOM and a non-empty trace — not about:blank from a closed context. A
+    // secondary page opened through context.newPage() must be registered
+    // automatically via the context page event and appear in the capture.
+    const { captureFlowFailure } = await import("./failure.mjs");
+    const registry3 = createBrowserRegistry();
+    const progress3 = createProgress({ log: () => undefined, sanitize });
+    const makeFlowCtx = (registry, stepRecord) => ({
+      progress: progress3,
+      evidenceDir,
+      browserRegistry: registry,
+      sanitize,
+      currentStepRecord: stepRecord,
+      flowFailureCaptured: false,
+      flowFailureEvidence: null,
+      page: null,
+      scriptedProvider: null,
+      engineProcess: null,
+    });
+    const flowCtx = makeFlowCtx(registry3, { id: "integration-flow", phases: [] });
+    const flowContext = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    const flowPage = await flowContext.newPage();
+    const flowEntry = registry3.register(flowContext, flowPage, "flow-lifecycle");
+    await registry3.startTracing(flowEntry);
+    // Secondary tab: registered automatically through the context page event.
+    const secondPage = await flowContext.newPage();
+    await secondPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+    const registeredPages = registry3.entries().filter((entry) => entry.page);
+    check(
+      "secondary context.newPage() page auto-registered with tails",
+      registeredPages.length === 2 &&
+        registeredPages.some((entry) => entry.page === secondPage && entry.tails),
+      `registered pages: ${registeredPages.length}`,
+    );
+    progress3.start("step integration-flow");
+    progress3.setWait("flow body");
+    let flowError = null;
+    try {
+      try {
+        await flowPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+        await flowPage.waitForSelector("marinara-capability-tavola");
+        throw new Error("deliberate flow-lifecycle fault");
+      } catch (error) {
+        await captureFlowFailure(flowCtx, "flow-lifecycle proof", error);
+        throw error;
+      } finally {
+        await flowContext.close().catch(() => undefined);
+      }
+    } catch (error) {
+      flowError = error;
+    }
+    check(
+      "flow lifecycle rethrows the original error",
+      flowError?.message === "deliberate flow-lifecycle fault",
+    );
+    check("flow capture marked on ctx", flowCtx.flowFailureCaptured === true);
+    const flowEvidence = flowCtx.flowFailureEvidence;
+    check("flow evidence captured before context closure", flowEvidence != null);
+    const flowFirstPage = flowEvidence?.pages?.[0];
+    check(
+      "flow evidence page URL is the real page, not about:blank",
+      typeof flowFirstPage?.url === "string" && flowFirstPage.url.includes("127.0.0.1"),
+      `got: ${flowFirstPage?.url}`,
+    );
+    check(
+      "flow evidence DOM snapshot is the actual page DOM",
+      flowFirstPage?.dom?.domSnapshot?.includes("play-ui") ?? false,
+    );
+    check(
+      "flow evidence includes the secondary page DOM too",
+      (flowEvidence?.pages?.length ?? 0) >= 2 &&
+        flowEvidence.pages.some((page) => page.dom?.domSnapshot?.includes("play-ui")),
+      `pages: ${flowEvidence?.pages?.length}`,
+    );
+    check(
+      "flow evidence trace saved and non-empty",
+      (flowEvidence?.traceFiles?.length ?? 0) > 0 &&
+        (await stat(path.join(evidenceDir, flowEvidence.traceFiles[0])).catch(() => null))?.size > 0,
+      `files: ${flowEvidence?.traceFiles?.join(", ")}`,
+    );
+    // A second capture call must not duplicate evidence on rethrow.
+    const againEvidence = await captureFlowFailure(flowCtx, "flow-lifecycle proof again", new Error("again"));
+    check("repeated captureFlowFailure does not recapture", againEvidence === flowEvidence);
+    // A phase that already captured must suppress the flow-level capture.
+    const phaseCtx = makeFlowCtx(createBrowserRegistry(), {
+      id: "integration-phase",
+      phases: [{ id: "p", failureEvidence: { label: "phase" }, phases: [] }],
+    });
+    const phaseSkipped = await captureFlowFailure(phaseCtx, "flow after phase", new Error("phase fail"));
+    check(
+      "flow capture skipped when a phase already captured",
+      phaseSkipped === null && phaseCtx.flowFailureEvidence === null && phaseCtx.flowFailureCaptured === true,
+    );
+
+    // --- Scenario 7: persistent context capture and watchdog force-close ---
+    // chromium.launchPersistentContext owns an independent browser. Once
+    // registered, captureFlowFailure must save its actual page DOM and trace,
+    // and the registry closeAll (the watchdog force-close path) must close
+    // that browser so no orphan process survives.
+    const profileDir = await mkdtemp(path.join(os.tmpdir(), "tavola-harness-persistent-"));
+    let persistentContext = null;
+    try {
+      const attempts = process.env.TAVOLA_PLATFORM_BROWSER_CHANNEL
+        ? [{ channel: process.env.TAVOLA_PLATFORM_BROWSER_CHANNEL }]
+        : [{ channel: "chrome" }, { channel: "msedge" }];
+      let lastError = null;
+      for (const attempt of attempts) {
+        try {
+          persistentContext = await chromium.launchPersistentContext(profileDir, {
+            headless: true,
+            ...attempt,
+          });
+          break;
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      if (!persistentContext) throw lastError ?? new Error("no persistent browser available");
+      const persistentPage = persistentContext.pages()[0] ?? (await persistentContext.newPage());
+      const registry4 = createBrowserRegistry();
+      const persistentEntry = registry4.register(persistentContext, persistentPage, "persistent-zoom");
+      await registry4.startTracing(persistentEntry);
+      const persistentCtx = makeFlowCtx(registry4, { id: "integration-persistent", phases: [] });
+      await persistentPage.goto(baseUrl, { waitUntil: "domcontentloaded" });
+      await persistentPage.waitForSelector("marinara-capability-tavola");
+      await captureFlowFailure(persistentCtx, "persistent proof", new Error("deliberate persistent fault"));
+      const persistentEvidence = persistentCtx.flowFailureEvidence;
+      check(
+        "persistent evidence page URL is the real page",
+        typeof persistentEvidence?.pages?.[0]?.url === "string" &&
+          persistentEvidence.pages[0].url.includes("127.0.0.1"),
+        `got: ${persistentEvidence?.pages?.[0]?.url}`,
+      );
+      check(
+        "persistent evidence DOM snapshot is the actual page DOM",
+        persistentEvidence?.pages?.[0]?.dom?.domSnapshot?.includes("play-ui") ?? false,
+      );
+      check(
+        "persistent evidence trace saved and non-empty",
+        (persistentEvidence?.traceFiles?.length ?? 0) > 0 &&
+          (await stat(path.join(evidenceDir, persistentEvidence.traceFiles[0])).catch(() => null))?.size > 0,
+        `files: ${persistentEvidence?.traceFiles?.join(", ")}`,
+      );
+      // Watchdog simulation: force-close every registered resource.
+      await registry4.closeAll();
+      let closedError = null;
+      try {
+        await persistentContext.newPage();
+      } catch (error) {
+        closedError = error;
+      }
+      check(
+        "registry closeAll closes the persistent context browser",
+        closedError !== null && /closed/iu.test(String(closedError.message)),
+        closedError ? String(closedError.message).slice(0, 120) : "newPage still worked after closeAll",
+      );
+      persistentContext = null;
+    } finally {
+      if (persistentContext) await persistentContext.close().catch(() => undefined);
+      await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   } finally {
     await browser.close().catch(() => undefined);
     await new Promise((resolve) => server.close(resolve));

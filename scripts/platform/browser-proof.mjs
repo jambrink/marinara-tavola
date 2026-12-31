@@ -192,6 +192,28 @@ async function waitForDetachedOrFail(locator, timeoutMs, label) {
   }
 }
 
+// Dismisses the Engine's release announcement ("What's New?") dialog through
+// its Got it control. This is the one strict centralized helper for the
+// release dialog: a visible dialog with no Got it control fails, and a dialog
+// that does not detach after Got it fails at the dismissal. There is no
+// silent Escape fallback and no swallowed detach wait. Returns true when a
+// dialog was dismissed, false when none was present (the dialog only exists
+// on version upgrades, so a missing dialog is not a failure).
+export async function dismissReleaseAnnouncement(page) {
+  return withWait("dismissing Engine release announcement", async () => {
+    const dialog = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
+    if ((await dialog.count()) === 0) return false;
+    if (!(await dialog.isVisible().catch(() => false))) return false;
+    const gotIt = dialog.getByRole("button", { name: /got it/iu }).first();
+    if ((await gotIt.count()) === 0 || !(await gotIt.isVisible().catch(() => false))) {
+      throw new Error("The Engine release dialog shows no visible Got it control.");
+    }
+    await gotIt.click();
+    await waitForDetachedOrFail(dialog, 5_000, "Engine release dialog dismissal");
+    return true;
+  });
+}
+
 // Dismiss Engine app banners through their accessible Dismiss control. A banner
 // without a Dismiss control is a real blocker and must fail the proof. Each
 // dismissal is confirmed by the banner detaching; a banner that stays after
@@ -199,18 +221,8 @@ async function waitForDetachedOrFail(locator, timeoutMs, label) {
 export async function dismissAppBanners(page) {
   return withWait("dismissing Engine app banners", async () => {
     // The Engine's release dialog sits above app banners. Close it before trying
-    // to click a banner control that it would otherwise intercept. The dialog
-    // only exists on version upgrades; a missing dialog is not a failure.
-    const release = page.locator('[role="dialog"][aria-label="What\'s New?"]').first();
-    if ((await release.count()) > 0 && (await release.isVisible().catch(() => false))) {
-      const gotIt = release.getByRole("button", { name: /got it/iu }).first();
-      if ((await gotIt.count()) > 0 && (await gotIt.isVisible().catch(() => false))) {
-        await gotIt.click();
-      } else {
-        throw new Error("The Engine release dialog shows no Got it control.");
-      }
-      await waitForDetachedOrFail(release, 5_000, "Engine release dialog dismissal");
-    }
+    // to click a banner control that it would otherwise intercept.
+    await dismissReleaseAnnouncement(page);
     const host = page.locator(APP_BANNER_HOST_SELECTOR).first();
     let dismissed = 0;
     for (let attempt = 0; attempt < 8; attempt += 1) {
@@ -904,12 +916,24 @@ export async function selectSetupImageConnectionViaUi(page, connectionName, acco
       return false;
     }
   };
+  // Waits for the picker list to change after a navigation click: the target
+  // row becomes visible, or the clicked control leaves the list. This is a
+  // bounded row-state condition, not a fixed settle sleep.
+  const waitForListChange = async (clicked, timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await row.isVisible().catch(() => false)) return true;
+      if (!(await clicked.isVisible().catch(() => false))) return true;
+      await delay(100);
+    }
+    return false;
+  };
   if (!(await rowVisible(6000))) {
     stages.push(await dump("initial"));
     const back = dialog.getByRole("button", { name: "All connections" }).first();
     if (await back.isVisible().catch(() => false)) {
       await back.click();
-      await page.waitForTimeout(400);
+      await waitForListChange(back, 5000);
       stages.push(await dump("after-back"));
     }
     if (!(await rowVisible(4000))) {
@@ -918,7 +942,7 @@ export async function selectSetupImageConnectionViaUi(page, connectionName, acco
         : null;
       if (account && (await account.isVisible().catch(() => false))) {
         await account.click();
-        await page.waitForTimeout(400);
+        await waitForListChange(account, 5000);
         stages.push(await dump("after-account"));
       }
       if (!(await rowVisible(4000))) {
@@ -1697,19 +1721,62 @@ export async function captureTavolaScreenshot(page, filePath, selector, options 
   return check;
 }
 
-// Waits until a drawer's opening slide-in animation has finished, so overflow
+// Waits until a drawer's opening animation has finished, so overflow
 // measurements see the drawer at its resting position instead of mid-animation.
+// The condition is the actual settled state — identity transform, fully opaque,
+// and geometry stable across consecutive animation frames — never a fixed
+// sleep.
 export async function waitForDrawerSettled(page, testId) {
   await page.waitForFunction(
     (id) => {
       const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
       const element = root?.querySelector(`[data-testid="${id}"]`);
       if (!element) return false;
-      const transform = getComputedStyle(element).transform;
-      return transform === "none" || transform === "matrix(1, 0, 0, 1, 0, 0)";
+      const style = getComputedStyle(element);
+      const transform = style.transform;
+      const transformSettled = transform === "none" || transform === "matrix(1, 0, 0, 1, 0, 0)";
+      return transformSettled && style.opacity === "1";
     },
     testId,
     { timeout: 5_000 },
+  );
+  // Confirm the resting geometry is stable across consecutive animation
+  // frames, bounded so a perpetually moving drawer fails instead of hanging.
+  await page.evaluate(
+    (id) =>
+      new Promise((resolve, reject) => {
+        const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+        const element = root?.querySelector(`[data-testid="${id}"]`);
+        if (!element) {
+          reject(new Error(`drawer ${id} missing for the settle check`));
+          return;
+        }
+        let previous = element.getBoundingClientRect();
+        let stableFrames = 0;
+        let frames = 0;
+        const check = () => {
+          frames += 1;
+          const rect = element.getBoundingClientRect();
+          const stable =
+            Math.abs(rect.top - previous.top) < 0.5 &&
+            Math.abs(rect.left - previous.left) < 0.5 &&
+            Math.abs(rect.width - previous.width) < 0.5 &&
+            Math.abs(rect.height - previous.height) < 0.5;
+          stableFrames = stable ? stableFrames + 1 : 0;
+          previous = rect;
+          if (stableFrames >= 2) {
+            resolve();
+            return;
+          }
+          if (frames >= 60) {
+            reject(new Error(`drawer ${id} geometry still moving after its transform settled`));
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }),
+    testId,
   );
 }
 

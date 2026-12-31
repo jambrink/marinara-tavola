@@ -1,5 +1,13 @@
 {
   "flow": "responsive",
-  "required": ["responsive.fixture_import", "responsive.phone_bar", "responsive.visual_shell"],
+  "required": [
+    "responsive.fixture_import",
+    "responsive.phone_bar",
+    "responsive.phone_bar_200pct_normal_390x700",
+    "responsive.phone_bar_200pct_normal_390x600",
+    "responsive.phone_bar_200pct_keyboard_390x700",
+    "responsive.phone_bar_200pct_keyboard_390x600",
+    "responsive.visual_shell"
+  ],
   "allowNotApplicable": []
 }
