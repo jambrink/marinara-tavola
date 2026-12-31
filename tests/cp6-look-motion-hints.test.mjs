@@ -7,12 +7,19 @@ import { manifestMeta } from "../src/manifest-meta.mjs";
 import { THEME_STORAGE_KEY, deriveHourTone } from "../src/client/reader/tone.ts";
 import { placeArtForSafeSceneTurn } from "../src/client/art/turn-art-source.ts";
 import {
+  LOOK_BOUNDARY_RATIO,
+  LOOK_FADE_MS,
   LOOK_TURN_SETTLE_MS,
   STAGE_READING_LINE_RATIO,
   captureOrdinarySendFollow,
   initialSendFollowState,
+  interpolateToneVars,
+  lookBoundaryIndexes,
+  lookFadePaintingOpacities,
+  lookFadeProgress,
   lookTurnChangeAppliesInstantly,
   noteSendFollowScroll,
+  selectLookBoundaryTurnId,
   selectLookTurn,
   shouldFrameArrival,
 } from "../src/client/pure.ts";
@@ -1350,6 +1357,8 @@ test("hour tone and painting follow the look turn across morning, evening, and p
 test("look turn changes settle, but load, jumps, and reduced motion apply instantly", () => {
   assert.equal(LOOK_TURN_SETTLE_MS, 180);
   assert.equal(STAGE_READING_LINE_RATIO, 0.35);
+  assert.equal(LOOK_BOUNDARY_RATIO, 0.55);
+  assert.equal(LOOK_FADE_MS, 1400);
   assert.equal(
     lookTurnChangeAppliesInstantly({ reducedMotion: false, isInitialLoad: false, isAfterJump: false }),
     false,
@@ -1369,8 +1378,9 @@ test("look turn changes settle, but load, jumps, and reduced motion apply instan
   );
 
   // Component wiring: the hour tone and painting layer use the settled look
-  // turn, masthead and dock keep the scene bar Turn, and the reading line is
-  // measured against the stage.
+  // turn, masthead and dock keep the scene bar Turn, the activeTurnId reading
+  // line stays on the 35% stage line, and the look Turn uses the 55% visible
+  // viewport boundary rule with a 1.4s cross-fade.
   const readerSource = readSource("../src/client/views/play-reader.tsx");
   assert.ok(readerSource.includes("selectLookTurn({"), "play-reader selects the look Turn purely");
   assert.ok(
@@ -1385,12 +1395,180 @@ test("look turn changes settle, but load, jumps, and reduced motion apply instan
   assert.ok(readerSource.includes("window.setTimeout(apply, LOOK_TURN_SETTLE_MS)"));
   assert.ok(
     readerSource.includes("stageRect.top + stageRect.height * STAGE_READING_LINE_RATIO"),
-    "reading line measured against the stage",
+    "activeTurnId reading line stays on the stage",
   );
+  assert.ok(readerSource.includes("selectLookBoundaryTurnId({"), "look Turn uses the boundary selection");
+  assert.ok(readerSource.includes("lookBoundaryIndexes("), "scene/time boundaries are detected purely");
+  assert.ok(readerSource.includes("interpolateToneVars("), "tone vars interpolate during the cross-fade");
+  assert.ok(readerSource.includes("lookFadeProgress("), "fade progress drives the tone interpolation");
   assert.ok(
     readerSource.includes("preferredTurn: currentLiveForUi ?? ambientTurn ?? latestReaderTurn"),
     "masthead and dock keep the scene bar Turn",
   );
+});
+
+test("look boundary selection: 55% visible viewport rule with location and time-only boundaries", () => {
+  // Boundary detection: index 0 always; location changes and time-only
+  // changes (same place, new hour part) both count.
+  const turns = [
+    { scene: { location: "Quay", time: { part: "morning" } } },
+    { scene: { location: "Quay", time: { part: "morning" } } }, // same scene+time: not a boundary
+    { scene: { location: "Quay", time: { part: "evening" } } }, // time-only boundary
+    { scene: { location: "Quay", time: { part: "evening" } } }, // same: not a boundary
+    { scene: { location: "Tower", time: { part: "evening" } } }, // location boundary
+    { scene: { location: "Tower", time: { part: "night" } } }, // time-only boundary
+  ];
+  assert.deepEqual(lookBoundaryIndexes(turns), [0, 2, 4, 5]);
+
+  // Selection: the look Turn is the last boundary whose top has passed 55% of
+  // the visible viewport. Viewport 0..900, line at 0 + 900 * 0.55 = 495.
+  const boundaries = [
+    { turnId: "t1", top: 100 }, // above line: passed
+    { turnId: "t2", top: 300 }, // above line: passed
+    { turnId: "t3", top: 490 }, // above line (490 <= 495): passed
+    { turnId: "t4", top: 500 }, // below line: not yet passed
+    { turnId: "t5", top: 800 }, // below line: not yet passed
+  ];
+  assert.equal(
+    selectLookBoundaryTurnId({ boundaries, visibleTop: 0, visibleHeight: 900 }),
+    "t3",
+    "last boundary above the 55% line wins",
+  );
+
+  // No boundary has passed the line yet: the first boundary applies.
+  assert.equal(
+    selectLookBoundaryTurnId({
+      boundaries: [
+        { turnId: "t1", top: 600 },
+        { turnId: "t2", top: 800 },
+      ],
+      visibleTop: 0,
+      visibleHeight: 900,
+    }),
+    "t1",
+    "first boundary applies when none has passed the line",
+  );
+
+  // Empty boundaries: null.
+  assert.equal(selectLookBoundaryTurnId({ boundaries: [], visibleTop: 0, visibleHeight: 900 }), null);
+
+  // The line tracks the visible viewport, not the stage: a scroller clipped
+  // by host chrome shifts the line with visibleTop. Line at 100 + 800*0.55 =
+  // 540: t1 (200) has passed, t2 (600) has not.
+  assert.equal(
+    selectLookBoundaryTurnId({
+      boundaries: [
+        { turnId: "t1", top: 200 },
+        { turnId: "t2", top: 600 },
+      ],
+      visibleTop: 100,
+      visibleHeight: 800,
+    }),
+    "t1",
+    "line at 540: t1 (200) passed, t2 (600) not yet",
+  );
+
+  // Scrolling down moves boundary tops up; the look Turn advances when a
+  // boundary crosses the line from below.
+  const scrollBoundaries = (scrollDelta) => boundaries.map((b) => ({ ...b, top: b.top - scrollDelta }));
+  assert.equal(
+    selectLookBoundaryTurnId({
+      boundaries: scrollBoundaries(0),
+      visibleTop: 0,
+      visibleHeight: 900,
+    }),
+    "t3",
+  );
+  assert.equal(
+    selectLookBoundaryTurnId({
+      boundaries: scrollBoundaries(10),
+      visibleTop: 0,
+      visibleHeight: 900,
+    }),
+    "t4",
+    "after scrolling 10px, t4 (490) crosses the 495 line",
+  );
+});
+
+test("look fade math: progress, tone interpolation, painting opacities, interruption", () => {
+  // Progress is clamped to [0, 1] over LOOK_FADE_MS.
+  assert.equal(lookFadeProgress(1000, 1000), 0);
+  assert.equal(lookFadeProgress(1000, 1000 + LOOK_FADE_MS / 2), 0.5);
+  assert.equal(lookFadeProgress(1000, 1000 + LOOK_FADE_MS), 1);
+  assert.equal(lookFadeProgress(1000, 1000 + LOOK_FADE_MS * 2), 1, "clamped at 1");
+  assert.equal(lookFadeProgress(1000, 500), 0, "clamped at 0");
+  assert.equal(lookFadeProgress(1000, 5000, 0), 1, "zero duration is instant");
+
+  // Tone var interpolation: hex colours interpolate per channel.
+  const from = { "--bg": "#000000", "--ink": "#ffffff", "--wash-x1": "0%" };
+  const to = { "--bg": "#ffffff", "--ink": "#000000", "--wash-x1": "100%" };
+  const mid = interpolateToneVars(from, to, 0.5);
+  assert.equal(mid["--bg"], "#808080", "hex midpoint rounds");
+  assert.equal(mid["--ink"], "#808080");
+  assert.equal(mid["--wash-x1"], "50%", "percentages interpolate");
+  assert.deepEqual(interpolateToneVars(from, to, 0), from, "t=0 is the from state");
+  assert.deepEqual(interpolateToneVars(from, to, 1), to, "t=1 is the to state");
+
+  // rgba() colours interpolate including alpha.
+  const rgbaMid = interpolateToneVars(
+    { "--wash-a": "rgba(0,0,0,0)" },
+    { "--wash-a": "rgba(255,255,255,1)" },
+    0.5,
+  );
+  assert.equal(rgbaMid["--wash-a"], "rgba(128,128,128,0.5)");
+
+  // Unparseable values switch at t >= 1.
+  const unparseable = interpolateToneVars({ "--x": "solid" }, { "--x": "dashed" }, 0.5);
+  assert.equal(unparseable["--x"], "solid", "unparseable keeps from below t=1");
+  assert.equal(interpolateToneVars({ "--x": "solid" }, { "--x": "dashed" }, 1)["--x"], "dashed");
+
+  // Keys present in only one map take that map's value.
+  assert.deepEqual(interpolateToneVars({ "--a": "#000000" }, { "--b": "#ffffff" }, 0.5), {
+    "--a": "#000000",
+    "--b": "#ffffff",
+  });
+
+  // Painting cross-fade opacities: outgoing fades to 0, incoming fades from 0
+  // to its target. A neutral destination (hasIncoming false) fades out only.
+  assert.deepEqual(
+    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 0 }),
+    {
+      outgoing: 0.38,
+      incoming: 0,
+    },
+  );
+  assert.deepEqual(
+    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 0.5 }),
+    {
+      outgoing: 0.19,
+      incoming: 0.18,
+    },
+  );
+  assert.deepEqual(
+    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 1 }),
+    {
+      outgoing: 0,
+      incoming: 0.36,
+    },
+  );
+  assert.deepEqual(
+    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0, hasIncoming: false, t: 0.5 }),
+    {
+      outgoing: 0.19,
+      incoming: 0,
+    },
+  );
+
+  // Interruption: a new target mid-fade starts from the currently visible
+  // interpolated state, not from the old fade's endpoints.
+  const interruptAt = 1000 + LOOK_FADE_MS * 0.25; // 25% through the first fade
+  const visibleAtInterrupt = interpolateToneVars(from, to, lookFadeProgress(1000, interruptAt));
+  // The visible state at 25% is a quarter of the way from -> to.
+  assert.equal(visibleAtInterrupt["--bg"], "#404040");
+  // A new fade from this visible state toward a third target starts here.
+  const third = { "--bg": "#ff0000", "--ink": "#00ff00", "--wash-x1": "50%" };
+  const restarted = interpolateToneVars(visibleAtInterrupt, third, 0);
+  assert.deepEqual(restarted, visibleAtInterrupt, "interrupted fade starts from visible state");
 });
 
 test("send-follow behavior: capture, reveal, cancellation, and arrival classification compose as pure rules", () => {

@@ -1,13 +1,4 @@
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PROBE_LIMITS } from "../../core/limits.ts";
 import { CHAPTER_CARD_STORY_CONTINUE_TEXT, CHAPTER_CARD_STORY_END_LABEL } from "../../core/arcs.ts";
 import {
@@ -27,6 +18,7 @@ import {
 import {
   EMPTY_FIND_RESULT,
   INSTANT_STAGED_ROLL_MS,
+  LOOK_BOUNDARY_RATIO,
   LOOK_TURN_SETTLE_MS,
   PHONE_BAR_ANIMATE_MS,
   READ_AT_BOTTOM_PX,
@@ -47,10 +39,13 @@ import {
   initialPhoneBarState,
   initialScrollIntentState,
   instantRollNeedsStaging,
+  interpolateToneVars,
   jobCancelAvailable,
   lastReadIndexOnChain,
   lastReadTurnExcluding,
   lineKeyForLineId,
+  lookBoundaryIndexes,
+  lookFadeProgress,
   lookTurnChangeAppliesInstantly,
   mergeReadLineMarks,
   noteLayoutScrollGuard,
@@ -77,6 +72,7 @@ import {
   RECORDS_FAILURE_NOTICE_CODE,
   decideHeadMoveError,
   searchFindPool,
+  selectLookBoundaryTurnId,
   selectLookTurn,
   selectSceneContextTurn,
   cancelSendFollowForNavigation,
@@ -462,6 +458,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [readerAttempt, setReaderAttempt] = useState(0);
   const [selectedPageKey, setSelectedPageKey] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  // Look-turn boundary selection: the last scene/time boundary whose article
+  // top has passed LOOK_BOUNDARY_RATIO of the visible viewport (beam.html's
+  // ~55% rule). Separate from activeTurnId (35% stage line, used for
+  // reading-earlier detection and the rail highlight) and from read-mark
+  // selection (50% scroller).
+  const [lookBoundaryTurnId, setLookBoundaryTurnId] = useState<string | null>(null);
+  const lookBoundaryTurnsRef = useRef<
+    readonly { id: string; scene: { location: string; time: { part: string } } }[]
+  >([]);
   const requestedCursorsRef = useRef<Set<string>>(new Set());
   const [isPhoneLayout, setIsPhoneLayout] = useState<boolean>(
     () =>
@@ -669,6 +674,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const latestReaderTurn = livePage?.turns[livePage.turns.length - 1] ?? null;
   const oldestCursor = chunks[chunks.length - 1]?.before ?? null;
   const hasOlderUnloaded = oldestCursor !== null;
+
+  // Mirror the current page's Turn scene data into a ref so measureScrollState
+  // can detect scene/time boundaries without re-subscribing scroll listeners
+  // on every page change.
+  useEffect(() => {
+    lookBoundaryTurnsRef.current = currentPage?.turns ?? [];
+  }, [currentPage]);
 
   const liveActionReady = readerHeadTipReady({
     loadedTipTurnId,
@@ -1264,6 +1276,44 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       }
       const nextId = chosen?.getAttribute("data-turn-id") ?? null;
       setActiveTurnId((previous) => (previous === nextId ? previous : nextId));
+
+      // Look-turn boundary selection: the last scene/time boundary whose
+      // article top has passed LOOK_BOUNDARY_RATIO of the VISIBLE viewport
+      // (beam.html's ~55% rule). The visible area is the scroller's client
+      // rect clipped to the visual viewport, so the masthead and host chrome
+      // never shift the line. Location and time-only boundaries both count.
+      const turns = lookBoundaryTurnsRef.current;
+      if (turns.length > 0) {
+        const boundaryIndexes = new Set(lookBoundaryIndexes(turns));
+        const vv = window.visualViewport;
+        const viewTop = Math.max(0, vv ? vv.offsetTop : 0);
+        const viewBottom = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : window.innerHeight);
+        const innerTop = sr.top + scroller.clientTop;
+        const innerBottom = innerTop + scroller.clientHeight;
+        const visibleTop = Math.max(viewTop, innerTop);
+        const visibleBottom = Math.min(viewBottom, innerBottom);
+        const visibleHeight = visibleBottom - visibleTop;
+        if (visibleHeight > 0) {
+          const boundaries: { turnId: string; top: number }[] = [];
+          for (let i = 0; i < articles.length && i < turns.length; i += 1) {
+            if (!boundaryIndexes.has(i)) continue;
+            const article = articles[i];
+            const turn = turns[i];
+            if (!article || !turn) continue;
+            boundaries.push({
+              turnId: turn.id,
+              top: article.getBoundingClientRect().top,
+            });
+          }
+          const nextLookId = selectLookBoundaryTurnId({
+            boundaries,
+            visibleTop,
+            visibleHeight,
+            ratio: LOOK_BOUNDARY_RATIO,
+          });
+          setLookBoundaryTurnId((previous) => (previous === nextLookId ? previous : nextLookId));
+        }
+      }
     }
 
     const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -2374,7 +2424,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const planOutputExhausted = planOutputExhaustedNotice(headTurnView?.stateAfter);
 
   const ambientTurn =
-    currentPage?.turns.find((turn) => turn.id === activeTurnId) ??
+    currentPage?.turns.find((turn) => turn.id === lookBoundaryTurnId) ??
     (isLiveView
       ? (currentPage?.turns[currentPage.turns.length - 1] ?? null)
       : (currentPage?.turns[0] ?? null));
@@ -3365,19 +3415,22 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [appliedLookTurn, setAppliedLookTurn] = useState<ReaderTurnView | null>(lookTurn);
   const appliedLookTurnRef = useRef<ReaderTurnView | null>(appliedLookTurn);
   const lookInitialLoadRef = useRef(appliedLookTurn === null);
+  // Tracks whether the current look change applies instantly (initial load,
+  // jump, reduced motion) or cross-fades for LOOK_FADE_MS after the settle.
+  const lookFadeInstantRef = useRef(true);
   useEffect(() => {
     if (appliedLookTurnRef.current === lookTurn) return;
+    const instant = lookTurnChangeAppliesInstantly({
+      reducedMotion,
+      isInitialLoad: lookInitialLoadRef.current,
+      isAfterJump: Date.now() < lookInstantUntilRef.current,
+    });
+    lookFadeInstantRef.current = instant;
     const apply = () => {
       appliedLookTurnRef.current = lookTurn;
       setAppliedLookTurn(lookTurn);
     };
-    if (
-      lookTurnChangeAppliesInstantly({
-        reducedMotion,
-        isInitialLoad: lookInitialLoadRef.current,
-        isAfterJump: Date.now() < lookInstantUntilRef.current,
-      })
-    ) {
+    if (instant) {
       lookInitialLoadRef.current = false;
       apply();
       return;
@@ -3427,17 +3480,122 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       }),
     [resolvedTheme, currentHourPart, measuredGrade, lookPrefs.art, lookPrefs.paint],
   );
-  const themeVars = tone.vars as unknown as CSSProperties;
-  const paintingLayerStyle =
+
+  // Cross-fade state: tone vars interpolate via rAF; the painting cross-fades
+  // across two coexisting layers with CSS opacity transitions. Both start from
+  // the currently visible state when interrupted, never from an old endpoint.
+  // Initial load, explicit jumps and reduced motion apply instantly.
+  const playUiRef = useRef<HTMLDivElement | null>(null);
+  const paintingLayerARef = useRef<HTMLDivElement | null>(null);
+  const paintingLayerBRef = useRef<HTMLDivElement | null>(null);
+  const appliedVarsRef = useRef<Record<string, string> | null>(null);
+  const toneFadeRafRef = useRef<number>(0);
+  const activePaintingLayerRef = useRef<"a" | "b">("a");
+  const appliedPaintingUrlRef = useRef<string | null>(null);
+
+  const targetPaintingStyle =
     tone.paintingLayer && ambientPlace && lookPrefs.art
-      ? ({
+      ? {
           backgroundImage: `url(${JSON.stringify(ambientPlace.url)})`,
           backgroundColor: tone.paintingLayer.bed,
           backgroundBlendMode: tone.paintingLayer.blend,
           filter: `brightness(${tone.paintingLayer.brightness}) saturate(${tone.paintingLayer.saturation}) blur(${tone.paintingLayer.blurPx}px)`,
           opacity: tone.paintingLayer.opacity,
-        } as CSSProperties)
-      : undefined;
+          assetId: ambientPlace.assetId,
+          url: ambientPlace.url,
+        }
+      : null;
+
+  // Applies the tone vars to the .play-ui element. On mount and for instant
+  // changes the target applies directly; otherwise a rAF loop interpolates
+  // from the currently applied vars to the target over LOOK_FADE_MS.
+  useEffect(() => {
+    const el = playUiRef.current;
+    if (!el) return;
+    const targetVars = tone.vars;
+    cancelAnimationFrame(toneFadeRafRef.current);
+    const instant = lookFadeInstantRef.current || reducedMotion;
+    if (instant) {
+      for (const [key, value] of Object.entries(targetVars)) el.style.setProperty(key, value);
+      appliedVarsRef.current = targetVars;
+      lookFadeInstantRef.current = false;
+      return;
+    }
+    const fromVars = appliedVarsRef.current ?? targetVars;
+    const startedAt = performance.now();
+    const tick = () => {
+      const t = lookFadeProgress(startedAt, performance.now());
+      const vars = interpolateToneVars(fromVars, targetVars, t);
+      for (const [key, value] of Object.entries(vars)) el.style.setProperty(key, value);
+      appliedVarsRef.current = vars;
+      if (t < 1) {
+        toneFadeRafRef.current = requestAnimationFrame(tick);
+      } else {
+        appliedVarsRef.current = targetVars;
+      }
+    };
+    toneFadeRafRef.current = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(toneFadeRafRef.current);
+  }, [tone.vars, reducedMotion]);
+
+  // Painting cross-fade across two coexisting layers. The incoming layer
+  // carries the new painting and fades in while the outgoing layer fades out;
+  // a neutral destination (no painting) fades the old painting out with
+  // nothing fading in. CSS opacity transitions interpolate from the current
+  // computed opacity on interruption. Reduced motion and instant changes snap.
+  useEffect(() => {
+    const targetUrl = targetPaintingStyle?.url ?? null;
+    if (appliedPaintingUrlRef.current === targetUrl && targetUrl === null) return;
+    const layerA = paintingLayerARef.current;
+    const layerB = paintingLayerBRef.current;
+    if (!layerA || !layerB) return;
+    const instant = lookFadeInstantRef.current || reducedMotion;
+    const activeLayer = activePaintingLayerRef.current === "a" ? layerA : layerB;
+    const inactiveLayer = activePaintingLayerRef.current === "a" ? layerB : layerA;
+
+    const applyStyle = (layer: HTMLDivElement, style: typeof targetPaintingStyle) => {
+      if (!style) return;
+      layer.style.backgroundImage = style.backgroundImage;
+      layer.style.backgroundColor = style.backgroundColor;
+      layer.style.backgroundBlendMode = style.backgroundBlendMode;
+      layer.style.filter = style.filter;
+      layer.setAttribute("data-asset-id", style.assetId);
+    };
+
+    if (instant) {
+      if (targetPaintingStyle) {
+        applyStyle(activeLayer, targetPaintingStyle);
+        activeLayer.style.opacity = String(targetPaintingStyle.opacity);
+        inactiveLayer.style.opacity = "0";
+        inactiveLayer.removeAttribute("data-asset-id");
+      } else {
+        activeLayer.style.opacity = "0";
+        activeLayer.removeAttribute("data-asset-id");
+        inactiveLayer.style.opacity = "0";
+        inactiveLayer.removeAttribute("data-asset-id");
+      }
+      appliedPaintingUrlRef.current = targetUrl;
+      return;
+    }
+
+    if (targetPaintingStyle) {
+      // Cross-fade: the incoming layer gets the new painting and its target
+      // opacity; the CSS transition on .bg-layer animates from the current
+      // computed opacity (0 after the neutral path, or mid-fade on
+      // interruption). The outgoing layer fades to 0. A neutral destination
+      // fades the old painting out with nothing fading in.
+      applyStyle(inactiveLayer, targetPaintingStyle);
+      inactiveLayer.style.opacity = String(targetPaintingStyle.opacity);
+      activeLayer.style.opacity = "0";
+      activePaintingLayerRef.current = activePaintingLayerRef.current === "a" ? "b" : "a";
+    } else {
+      // Neutral destination: fade the old painting out, nothing fades in.
+      activeLayer.style.opacity = "0";
+      inactiveLayer.style.opacity = "0";
+    }
+    appliedPaintingUrlRef.current = targetUrl;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetPaintingStyle?.url, targetPaintingStyle?.opacity, reducedMotion]);
 
   const openPaintDialog = (target: PaintDialogTarget, trigger: HTMLElement) => {
     lightboxTriggerRef.current = trigger;
@@ -4795,8 +4953,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   return (
     <div
+      ref={playUiRef}
       className={`play-ui themed ${inertFlags.top ? "has-overlay" : ""}${reducedMotion ? " reduce-motion" : ""}${isPhoneLayout ? " is-phone" : ""}`}
-      style={themeVars}
       data-mode={resolvedTheme}
       data-hour={currentHourPart}
       data-art={lookPrefs.art ? "on" : "off"}
@@ -4862,14 +5020,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           </a>
         ) : null}
         <div className={`bgwrap tone-bg`} aria-hidden="true">
-          {paintingLayerStyle && ambientPlace ? (
-            <div
-              className="bg-layer on"
-              data-asset-id={ambientPlace.assetId}
-              data-testid="painting-background-layer"
-              style={paintingLayerStyle}
-            />
-          ) : null}
+          <div ref={paintingLayerARef} className="bg-layer" data-testid="painting-layer-a" />
+          <div ref={paintingLayerBRef} className="bg-layer" data-testid="painting-layer-b" />
           <div className="bg-veil" />
         </div>
 

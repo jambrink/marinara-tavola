@@ -6978,7 +6978,187 @@ export function lookTurnChangeAppliesInstantly(input: {
 
 // The reading line sits at 35% of the stage (story area plus action bar), so
 // the bar growing cannot move the line that selects the reading-line Turn.
+// Used for activeTurnId (reading-earlier detection and the rail highlight);
+// the look Turn uses LOOK_BOUNDARY_RATIO against the visible viewport instead.
 export const STAGE_READING_LINE_RATIO = 0.35;
+
+// The look Turn (hour tone and painting layer) changes when a scene or
+// time-part boundary crosses this fraction of the VISIBLE viewport height,
+// matching beam.html's approximately-55% pickWorld rule. Measured against the
+// visible screen, not the stage, so bar growth cannot move it and the look
+// changes as the boundary reaches mid-screen rather than after it has scrolled
+// past.
+export const LOOK_BOUNDARY_RATIO = 0.55;
+
+// Indexes of Turns that start a new scene or time-part boundary. Index 0 is
+// always a boundary; any Turn whose location OR time part differs from the
+// previous Turn is a boundary, so time-only changes (same place, new hour)
+// count alongside location changes.
+export function lookBoundaryIndexes(
+  turns: readonly { scene: { location: string; time: { part: string } } }[],
+): number[] {
+  const indexes: number[] = [];
+  for (let i = 0; i < turns.length; i += 1) {
+    const turn = turns[i];
+    if (!turn) continue;
+    const prev = i > 0 ? turns[i - 1] : undefined;
+    if (
+      !prev ||
+      turn.scene.location !== prev.scene.location ||
+      turn.scene.time.part !== prev.scene.time.part
+    ) {
+      indexes.push(i);
+    }
+  }
+  return indexes;
+}
+
+// Selects the look Turn from measured boundary article tops (viewport
+// coordinates). The look Turn is the last boundary whose top has passed the
+// boundary line (visibleTop + visibleHeight * ratio); when no boundary has
+// passed yet, the first boundary on the page applies. Mirrors beam.html's
+// pickWorld: the world follows the last Turn whose top has passed the middle
+// of the screen.
+export function selectLookBoundaryTurnId(input: {
+  boundaries: readonly { turnId: string; top: number }[];
+  visibleTop: number;
+  visibleHeight: number;
+  ratio?: number;
+}): string | null {
+  const first = input.boundaries[0];
+  if (!first) return null;
+  const ratio = input.ratio ?? LOOK_BOUNDARY_RATIO;
+  const lineY = input.visibleTop + input.visibleHeight * ratio;
+  let chosen = first.turnId;
+  for (const boundary of input.boundaries) {
+    if (boundary.top <= lineY) chosen = boundary.turnId;
+    else break;
+  }
+  return chosen;
+}
+
+// Cross-fade duration for look changes (painting and hour tone together),
+// applied after the LOOK_TURN_SETTLE_MS settle. Initial load, explicit jumps
+// and reduced motion skip the fade and apply instantly.
+export const LOOK_FADE_MS = 1400;
+
+// Clamped fade progress in [0, 1] at a given timestamp.
+export function lookFadeProgress(startedAt: number, now: number, durationMs: number = LOOK_FADE_MS): number {
+  if (durationMs <= 0) return 1;
+  const t = (now - startedAt) / durationMs;
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+// Parses a CSS hex colour, rgba() colour, or percentage into numeric channels
+// for interpolation. Returns null for values this helper does not handle.
+function parseCssInterpolationValue(
+  value: string,
+): { kind: "hex" | "rgba" | "pct"; channels: number[] } | null {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("#")) {
+    const clean = trimmed.slice(1);
+    if (clean.length === 6) {
+      const n = Number.parseInt(clean, 16);
+      if (Number.isFinite(n)) {
+        return { kind: "hex", channels: [(n >> 16) & 255, (n >> 8) & 255, n & 255] };
+      }
+    }
+    return null;
+  }
+  const rgbaMatch = trimmed.match(
+    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/u,
+  );
+  if (rgbaMatch) {
+    return {
+      kind: "rgba",
+      channels: [
+        Number(rgbaMatch[1]),
+        Number(rgbaMatch[2]),
+        Number(rgbaMatch[3]),
+        rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1,
+      ],
+    };
+  }
+  const pctMatch = trimmed.match(/^(-?[\d.]+)%$/u);
+  if (pctMatch) return { kind: "pct", channels: [Number(pctMatch[1])] };
+  return null;
+}
+
+function formatCssInterpolationValue(kind: "hex" | "rgba" | "pct", channels: number[]): string {
+  const clampByte = (v: number | undefined) => Math.min(255, Math.max(0, Math.round(v ?? 0)));
+  if (kind === "hex") {
+    return (
+      "#" +
+      channels
+        .slice(0, 3)
+        .map((v) => clampByte(v).toString(16).padStart(2, "0"))
+        .join("")
+    );
+  }
+  if (kind === "rgba") {
+    const a = Math.min(1, Math.max(0, channels[3] ?? 1));
+    return `rgba(${clampByte(channels[0])},${clampByte(channels[1])},${clampByte(channels[2])},${Math.round(a * 1000) / 1000})`;
+  }
+  return `${Math.round((channels[0] ?? 0) * 100) / 100}%`;
+}
+
+// Interpolates two tone-var maps at progress t in [0, 1]. Hex colours, rgba()
+// colours and percentages interpolate numerically per channel; values this
+// helper cannot parse switch to the target at t >= 1. Keys present in only one
+// map take that map's value.
+export function interpolateToneVars(
+  from: Record<string, string>,
+  to: Record<string, string>,
+  t: number,
+): Record<string, string> {
+  const clamped = t < 0 ? 0 : t > 1 ? 1 : t;
+  const out: Record<string, string> = {};
+  const keys = new Set([...Object.keys(from), ...Object.keys(to)]);
+  for (const key of keys) {
+    const fromVal = from[key];
+    const toVal = to[key];
+    if (toVal === undefined) {
+      if (fromVal !== undefined) out[key] = fromVal;
+      continue;
+    }
+    if (fromVal === undefined || fromVal === toVal) {
+      out[key] = toVal;
+      continue;
+    }
+    const parsedFrom = parseCssInterpolationValue(fromVal);
+    const parsedTo = parseCssInterpolationValue(toVal);
+    if (
+      parsedFrom &&
+      parsedTo &&
+      parsedFrom.kind === parsedTo.kind &&
+      parsedFrom.channels.length === parsedTo.channels.length
+    ) {
+      const channels = parsedFrom.channels.map((c, i) => c + ((parsedTo.channels[i] ?? c) - c) * clamped);
+      out[key] = formatCssInterpolationValue(parsedFrom.kind, channels);
+    } else {
+      out[key] = clamped >= 1 ? toVal : fromVal;
+    }
+  }
+  return out;
+}
+
+// Dual-layer painting cross-fade opacities at progress t. The outgoing layer
+// fades from its start opacity to 0 while the incoming layer fades from 0 to
+// its target opacity, so old and new paintings coexist with real opacity
+// interpolation. A null incoming target (neutral/no-painting destination)
+// fades the old painting out with nothing fading in.
+export function lookFadePaintingOpacities(input: {
+  fromOpacity: number;
+  toOpacity: number;
+  hasIncoming: boolean;
+  t: number;
+}): { outgoing: number; incoming: number } {
+  const t = input.t < 0 ? 0 : input.t > 1 ? 1 : input.t;
+  return {
+    outgoing: input.fromOpacity * (1 - t),
+    incoming: input.hasIncoming ? input.toOpacity * t : 0,
+  };
+}
 
 // A send follows the story tail only at the real end (within
 // READ_AT_BOTTOM_PX) or when the story end is on screen, so the waiting block

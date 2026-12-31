@@ -111,8 +111,9 @@ export const PLAY_STYLES = `
   .play-ui .bg-layer {
     position: absolute; inset: 0; opacity: 0; pointer-events: none;
     background-position: center; background-size: cover; background-repeat: no-repeat;
-    transition: opacity .8s ease;
+    transition: opacity 1.4s ease;
   }
+  .play-ui.reduce-motion .bg-layer { transition: none; }
   .play-ui .bg-veil {
     position: absolute; inset: 0;
     background:

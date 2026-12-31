@@ -15,54 +15,26 @@ import {
 import { buildStoryLayoutFixture } from "./fixtures.mjs";
 import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
-// Look-turn follow proof (hour colours and painting background follow the
-// reading-line Turn), factored out of the former responsive.mjs monolith into
-// its own selectable step with its own fixture import.
-
-// Item 6: hour colours and the painting background follow the Turn at the
-// reading line. Uses the story campaign with deterministic same-origin fake
-// art responses: one Turn gets a fake place painting, another keeps none.
-// Asserts .play-ui data-hour AND the painting background layer data-asset-id
-// follow the same Turn after the 180ms settle, a meaningful computed colour
-// change across the hour boundary, neutral/no background for the Turn
-// without a painting, and no model calls or durable writes from scrolling.
-// Runs on desktop and at 390x700.
-//
-// Turn selection reads the client's own article aria-labels (which carry the
-// formatted time and location the client renders) rather than the reader
-// API, so the proof can never disagree with the client about a Turn's hour
-// or place. Runs on the main page (whose scroll handling the other proofs
-// exercise); the Engine's sw.js is unregistered first so page.route
-// interception sees the art GET requests.
+// Item 6a: hour colours and painting follow the scene/time boundary at ~55%
+// of the visible viewport (beam.html's pickWorld rule), then cross-fade for
+// 1.4s after the 180ms settle. Desktop and 390x700.
 async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampaign) {
   const evidence = { checks: [], screenshots: [] };
   const storyCampaignId = storyCampaign.campaignId;
-  const storyTitle = storyCampaign.campaignTitle;
-  assert.ok(
-    storyCampaignId && storyTitle,
-    "story-layout fixture campaign available for look-turn follow proof",
-  );
+  assert.ok(storyCampaignId && storyCampaign.campaignTitle, "story-layout fixture campaign available");
   const provider = ctx.scriptedProvider;
 
   const fakeAssetId = "fa4e0000-0000-4000-8000-000000000001";
   const fakeImageUrl = `/api/tavola/campaigns/${encodeURIComponent(storyCampaignId)}/art/${fakeAssetId}`;
   const png = Buffer.from(makeTestPng(320, 180, [120, 88, 42]));
 
-  // Unregister the Engine's service worker so page.route interception sees
-  // the art GET requests (sw.js otherwise intercepts them first).
   await page.evaluate(async () => {
     try {
       const registrations = (await navigator.serviceWorker?.getRegistrations?.()) ?? [];
       for (const reg of registrations) await reg.unregister();
-    } catch {
-      // Service Workers may be unavailable; route interception still works
-      // for uncached requests.
-    }
+    } catch {}
   });
 
-  // Read every article's aria-label ("Day N, <part>, <location>") — the
-  // client's own rendered time and place — and pick two Turns with
-  // different hour parts.
   const readArticleInfos = () =>
     element.evaluate((host) => {
       const root = host.shadowRoot;
@@ -78,16 +50,14 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
       });
     });
 
-  // Open the story campaign on the main page.
   await openActiveCampaign(page, storyCampaignId);
-  const vpNow = page.viewportSize();
-  if (vpNow && vpNow.width <= 860) {
+  if ((page.viewportSize()?.width ?? 1440) <= 860) {
     await browserProof.closeMobileSidebar(page).catch(() => undefined);
   }
   await waitForCondition(
     async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
     20_000,
-    "story campaign reader ready for look-turn follow proof",
+    "story campaign reader ready",
   );
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -95,10 +65,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
   assert.ok(articleInfos.length >= 2, `at least two articles rendered (got ${articleInfos.length})`);
 
   const parts = [...new Set(articleInfos.map((a) => a.hourPart).filter(Boolean))];
-  assert.ok(
-    parts.length >= 2,
-    `at least two distinct hour parts on the page (got ${JSON.stringify(parts)}): ${JSON.stringify(articleInfos)}`,
-  );
+  assert.ok(parts.length >= 2, `at least two distinct hour parts: ${JSON.stringify(articleInfos)}`);
   const firstPart = parts[0];
   const secondPart = parts.find((p) => p !== firstPart);
   const firstTurn = articleInfos.find((a) => a.hourPart === firstPart);
@@ -113,20 +80,18 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
     .replace(/\s+/gu, " ")
     .trim();
 
-  // Intercept the art JSON route and the fake image URL with one handler.
   const artRouteHandler = async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith(`/${fakeAssetId}`)) {
       await route.fulfill({ status: 200, contentType: "image/png", body: png });
       return;
     }
-    const turnId = url.searchParams.get("turnId");
-    if (turnId === paintedTurnId) {
+    if (url.searchParams.get("turnId") === paintedTurnId) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          turnId,
+          turnId: paintedTurnId,
           placeKey: paintedPlaceKey,
           place: { assetId: fakeAssetId, url: fakeImageUrl, width: 320, height: 180 },
           portraits: {},
@@ -138,61 +103,73 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
   };
   await page.route("**/api/tavola/campaigns/*/art**", artRouteHandler);
 
+  // Reads data-hour, both painting layers' computed opacity/asset id, computed
+  // --bg, and the expected boundary Turn at 55% of the visible viewport.
   const readLookState = () =>
     element.evaluate((host) => {
       const root = host.shadowRoot;
       const ui = root?.querySelector(".play-ui");
-      const layer = root?.querySelector('[data-testid="painting-background-layer"]');
       const scroller = root?.querySelector('[data-testid="story-scroll"]');
-      const stage = root?.querySelector('[data-testid="play-turn"]');
-      let readingLineTurnId = null;
-      if (scroller && stage) {
-        const stageRect = stage.getBoundingClientRect();
-        const lineY = stageRect.top + stageRect.height * 0.35;
+      const layerA = root?.querySelector('[data-testid="painting-layer-a"]');
+      const layerB = root?.querySelector('[data-testid="painting-layer-b"]');
+      const readLayer = (layer) =>
+        layer
+          ? {
+              assetId: layer.getAttribute("data-asset-id"),
+              opacity: parseFloat(getComputedStyle(layer).opacity),
+              bgImage: getComputedStyle(layer).backgroundImage,
+            }
+          : null;
+      let boundaryTurnId = null;
+      if (scroller) {
+        const sr = scroller.getBoundingClientRect();
+        const vv = window.visualViewport;
+        const viewTop = Math.max(0, vv ? vv.offsetTop : 0);
+        const viewBottom = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : window.innerHeight);
+        const innerTop = sr.top + scroller.clientTop;
+        const visibleTop = Math.max(viewTop, innerTop);
+        const visibleBottom = Math.min(viewBottom, innerTop + scroller.clientHeight);
+        const lineY = visibleTop + (visibleBottom - visibleTop) * 0.55;
         const articles = [...scroller.querySelectorAll("article[data-turn-id]")];
-        let chosen = articles[0] ?? null;
-        for (const article of articles) {
-          if (article.getBoundingClientRect().top <= lineY) chosen = article;
-          else break;
+        let prev = null;
+        let chosen = null;
+        for (const a of articles) {
+          const label = a.getAttribute("aria-label") ?? "";
+          const m = label.match(/^Day \d+,\s*(\w+),\s*(.*)$/u);
+          const part = m ? m[1] : "";
+          const loc = m ? m[2] : label;
+          const isBoundary = !prev || part !== prev.part || loc !== prev.loc;
+          if (isBoundary && a.getBoundingClientRect().top <= lineY) chosen = a.getAttribute("data-turn-id");
+          if (isBoundary) prev = { part, loc };
         }
-        readingLineTurnId = chosen?.getAttribute("data-turn-id") ?? null;
+        boundaryTurnId = chosen ?? articles[0]?.getAttribute("data-turn-id") ?? null;
       }
       return {
         hour: ui?.getAttribute("data-hour") ?? null,
-        assetId: layer?.getAttribute("data-asset-id") ?? null,
-        layerPresent: Boolean(layer),
-        bgImage: layer ? getComputedStyle(layer).backgroundImage : null,
-        bgVar: ui ? ui.style.getPropertyValue("--bg") : null,
-        inkVar: ui ? ui.style.getPropertyValue("--ink") : null,
+        layerA: readLayer(layerA),
+        layerB: readLayer(layerB),
+        bgVar: ui ? getComputedStyle(ui).getPropertyValue("--bg") : null,
         art: ui?.getAttribute("data-art") ?? null,
         paint: ui?.getAttribute("data-paint") ?? null,
-        readingLineTurnId,
+        boundaryTurnId,
       };
     });
 
   try {
-    // Reload so the art fetch runs through the intercepted routes and the
-    // unregistered service worker cannot serve cached responses.
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await browserProof.reloadTavola(page);
-    const vpAfterReload = page.viewportSize();
-    if (vpAfterReload && vpAfterReload.width <= 860) {
-      await browserProof.closeMobileSidebar(page).catch(() => undefined);
-    }
     await openActiveCampaign(page, storyCampaignId);
-    const vpAfterOpen = page.viewportSize();
-    if (vpAfterOpen && vpAfterOpen.width <= 860) {
+    if ((page.viewportSize()?.width ?? 1440) <= 860) {
       await browserProof.closeMobileSidebar(page).catch(() => undefined);
     }
     await waitForCondition(
       async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
       20_000,
-      "story campaign reader ready after route interception reload",
+      "reader ready after route interception reload",
     );
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-    // Mark every Turn read by scrolling through the story, so the no-spoiler
-    // sceneBarTurn fallback (which applies while the latest Turn is unread)
-    // cannot redirect the look Turn away from the reading-line Turn.
+    // Mark every Turn read by scrolling through the story.
     {
       const scrollStoryTo = (top) =>
         element.evaluate((host, t) => {
@@ -228,8 +205,6 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
       await scrollStoryTo("bottom");
       await browserProof.waitForScrollSettled(page);
     }
-
-    // Ensure Art is on and paint is not off.
     const initialLook = await readLookState();
     if (initialLook.art !== "on" || initialLook.paint === "off") {
       await element.locator('[data-testid="look-button"]').click();
@@ -239,7 +214,7 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
         await waitForCondition(
           async () => (await element.locator(".play-ui").getAttribute("data-art")) === "on",
           5_000,
-          "art turned on for look-turn follow proof",
+          "art turned on",
         );
       }
       if (initialLook.paint === "off") {
@@ -247,31 +222,30 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
         await waitForCondition(
           async () => (await element.locator(".play-ui").getAttribute("data-paint")) !== "off",
           5_000,
-          "paint preference set for look-turn follow proof",
+          "paint preference set",
         );
       }
       await page.keyboard.press("Escape");
       await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-      await element.evaluate(
-        () =>
-          new Promise((r) => {
-            requestAnimationFrame(() => requestAnimationFrame(r));
-          }),
-      );
+      await element.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     }
 
-    // Scrolls the story scroller so the target Turn's article top sits just
-    // above the reading line (35% of the stage). Uses the same synthetic
-    // scroll pattern the other responsive proofs rely on.
+    // Scrolls so the target Turn's article top sits just above the 55%
+    // visible-viewport boundary line.
     const scrollToTurn = async (turnId) => {
       const ok = await element.evaluate((host, tid) => {
         const root = host.shadowRoot;
         const scroller = root?.querySelector('[data-testid="story-scroll"]');
-        const stage = root?.querySelector('[data-testid="play-turn"]');
         const article = root?.querySelector(`article[data-turn-id="${tid}"]`);
-        if (!scroller || !stage || !article) return false;
-        const stageRect = stage.getBoundingClientRect();
-        const lineY = stageRect.top + stageRect.height * 0.35;
+        if (!scroller || !article) return false;
+        const sr = scroller.getBoundingClientRect();
+        const vv = window.visualViewport;
+        const viewTop = Math.max(0, vv ? vv.offsetTop : 0);
+        const viewBottom = Math.min(window.innerHeight, vv ? vv.offsetTop + vv.height : window.innerHeight);
+        const innerTop = sr.top + scroller.clientTop;
+        const visibleTop = Math.max(viewTop, innerTop);
+        const visibleBottom = Math.min(viewBottom, innerTop + scroller.clientHeight);
+        const lineY = visibleTop + (visibleBottom - visibleTop) * 0.55;
         const articleRect = article.getBoundingClientRect();
         const desired = articleRect.top + scroller.scrollTop - lineY + 8;
         scroller.scrollTop = Math.max(0, desired);
@@ -288,104 +262,134 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
     ]) {
       const tag = `${vp.width}x${vp.height}`;
       await page.setViewportSize(vp);
-      await page.evaluate(
-        () =>
-          new Promise((r) => {
-            requestAnimationFrame(() => requestAnimationFrame(r));
-          }),
-      );
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       if (vp.width <= 860) {
         await browserProof.closeMobileSidebar(page);
       }
       await waitForCondition(
         async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
         10_000,
-        `reader ready at ${tag} for look-turn follow`,
+        `reader ready at ${tag}`,
       );
 
       const callsBefore = provider.totalCalls();
       const detailBefore = await readCampaignDetail(ctx, storyCampaignId);
 
-      // Scroll to the unpainted Turn: data-hour matches its hour part and no
-      // painting background layer renders.
+      // Prime the grade cache: scroll to the painted Turn, wait for the
+      // painting to fully arrive (first measure is async canvas work).
+      await scrollToTurn(paintedTurnId);
+      await waitForCondition(
+        async () => {
+          const s = await readLookState();
+          return [s.layerA, s.layerB].some((l) => l && l.assetId === fakeAssetId && l.opacity > 0.01);
+        },
+        20_000,
+        `painted Turn painting arrives at ${tag}`,
+      );
+      await delay(1600);
+
+      // Scroll to the unpainted Turn and let the fade-out complete.
       await scrollToTurn(unpaintedTurnId);
+      await waitForCondition(
+        async () => {
+          const s = await readLookState();
+          return s.hour === firstPart && s.boundaryTurnId === unpaintedTurnId;
+        },
+        15_000,
+        `unpainted Turn look state at ${tag}`,
+      );
+      await delay(1600);
       const unpaintedState = await readLookState();
       evidence.checks.push({ name: `look-unpainted-${tag}`, value: unpaintedState });
 
-      // Scroll to the painted Turn: data-hour matches its hour part and the
-      // painting background layer carries the fake asset id.
+      // Scroll back to the painted Turn (grade now cached): sample rapidly
+      // across the settle + 1.4s cross-fade to capture interpolation.
       await scrollToTurn(paintedTurnId);
-      let paintedState = await readLookState();
-      {
-        const deadline = Date.now() + 15_000;
-        while (Date.now() < deadline) {
-          if (paintedState.hour === secondPart && paintedState.assetId === fakeAssetId) break;
-          await delay(300);
-          paintedState = await readLookState();
-        }
+      const fadeFrames = [];
+      for (let i = 0; i < 24; i += 1) {
+        fadeFrames.push(await readLookState());
+        await delay(100);
       }
+      evidence.checks.push({ name: `fade-to-painted-${tag}`, value: fadeFrames });
+      const paintedState = fadeFrames[fadeFrames.length - 1];
       evidence.checks.push({ name: `look-painted-${tag}`, value: paintedState });
 
-      // The core assertion: data-hour and the painting layer follow the
-      // reading-line Turn. Record full state for diagnosis; assert the hour
-      // follows when the reading line is verifiably on the target Turn.
+      // The look follows the boundary Turn at 55% of the visible viewport.
       const hourFollows =
         unpaintedState.hour === firstPart &&
-        unpaintedState.readingLineTurnId === unpaintedTurnId &&
+        unpaintedState.boundaryTurnId === unpaintedTurnId &&
         paintedState.hour === secondPart &&
-        paintedState.readingLineTurnId === paintedTurnId;
-      const paintingFollows =
-        unpaintedState.layerPresent === false &&
-        paintedState.assetId === fakeAssetId &&
-        paintedState.layerPresent === true;
-      evidence.checks.push({
-        name: `look-follow-summary-${tag}`,
-        value: {
-          hourFollows,
-          paintingFollows,
-          firstPart,
-          secondPart,
-          unpaintedTurnId,
-          paintedTurnId,
-          unpaintedState,
-          paintedState,
-        },
-      });
-
+        paintedState.boundaryTurnId === paintedTurnId;
       assert.ok(
         hourFollows,
-        `data-hour follows the reading-line Turn at ${tag}: ${JSON.stringify({ unpaintedState, paintedState, firstPart, secondPart })}`,
+        `data-hour follows the boundary Turn at ${tag}: ${JSON.stringify({ unpaintedState, paintedState, firstPart, secondPart })}`,
       );
+
+      // The painted Turn shows the fake asset on the visible layer (positive
+      // opacity). Both layers can carry the asset id after repeated fades;
+      // the visible one is the layer the player sees.
+      const paintedLayer = [paintedState.layerA, paintedState.layerB].find(
+        (l) => l && l.assetId === fakeAssetId && l.opacity > 0,
+      );
+      assert.ok(paintedLayer, `painting layer carries the fake asset at ${tag}`);
       assert.ok(
-        paintingFollows,
-        `painting layer follows the reading-line Turn at ${tag}: ${JSON.stringify({ unpaintedState, paintedState })}`,
+        paintedLayer.bgImage.includes(fakeAssetId),
+        `painting bg image references the fake asset at ${tag}`,
       );
-      assert.ok(
-        paintedState.bgImage && paintedState.bgImage.includes(fakeAssetId),
-        `painting background image URL references the fake asset at ${tag}: ${paintedState.bgImage}`,
+
+      // The unpainted Turn has no visible painting.
+      const unpaintedVisible = [unpaintedState.layerA, unpaintedState.layerB].some(
+        (l) => l && l.assetId && l.opacity > 0.01,
       );
+      assert.ok(!unpaintedVisible, `no visible painting on the unpainted Turn at ${tag}`);
+
+      // Computed --bg changes between the two hour parts.
       assert.notEqual(
         paintedState.bgVar,
         unpaintedState.bgVar,
-        `--bg changes between ${firstPart} and ${secondPart} at ${tag}`,
+        `--bg changes across the hour boundary at ${tag}`,
       );
 
-      // Scroll back to the unpainted Turn: the hour and painting follow back.
+      // Fade evidence: across the sampled frames, computed painting opacity
+      // and tone colours take intermediate values (real interpolation over
+      // time, not a snap).
+      const assetFrameIndex = fadeFrames.findIndex((f) =>
+        [f.layerA, f.layerB].some((l) => l && l.assetId === fakeAssetId && l.opacity > 0),
+      );
+      assert.ok(assetFrameIndex >= 0, `fake asset becomes visible in sampled frames at ${tag}`);
+      const fadeOpacities = fadeFrames
+        .slice(assetFrameIndex)
+        .map((f) => Math.max(f.layerA?.opacity ?? 0, f.layerB?.opacity ?? 0));
+      const uniqueOpacities = new Set(fadeOpacities.map((o) => o.toFixed(3)));
+      const uniqueBgs = new Set(fadeFrames.map((f) => f.bgVar));
+      assert.ok(
+        uniqueOpacities.size >= 3 || uniqueBgs.size >= 3,
+        `fade interpolates over time at ${tag} (opacities: ${[...uniqueOpacities].join(",")}, bgs: ${uniqueBgs.size} distinct)`,
+      );
+      evidence.checks.push({
+        name: `fade-interpolation-${tag}`,
+        value: {
+          uniqueOpacities: uniqueOpacities.size,
+          uniqueBgs: uniqueBgs.size,
+          samples: fadeOpacities.length,
+        },
+      });
+
+      // Scroll back to the unpainted Turn: hour and painting follow back.
       await scrollToTurn(unpaintedTurnId);
       await waitForCondition(
         async () => (await readLookState()).hour === firstPart,
         10_000,
         `hour re-applies after scrolling back at ${tag}`,
       );
+      await delay(1600);
       const backState = await readLookState();
       assert.equal(backState.hour, firstPart, `data-hour returns to ${firstPart} at ${tag}`);
-      assert.equal(
-        backState.layerPresent,
-        false,
-        `painting layer clears when scrolling back to the unpainted Turn at ${tag}`,
+      const backVisible = [backState.layerA, backState.layerB].some(
+        (l) => l && l.assetId && l.opacity > 0.01,
       );
+      assert.ok(!backVisible, `painting fades out when scrolling back at ${tag}`);
       evidence.checks.push({ name: `look-back-${tag}`, value: backState });
-
       // No model calls and no durable writes from all that scrolling.
       assert.equal(provider.totalCalls(), callsBefore, `scrolling made zero model calls at ${tag}`);
       const detailAfter = await readCampaignDetail(ctx, storyCampaignId);
@@ -413,10 +417,8 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
       value: {
         unpaintedTurnId,
         unpaintedPart: firstPart,
-        unpaintedLocation: firstTurn.location,
         paintedTurnId,
         paintedPart: secondPart,
-        paintedLocation: secondTurn.location,
         allParts: parts,
       },
     });
@@ -429,9 +431,6 @@ async function runLookTurnFollowProof(ctx, page, element, captureOn, storyCampai
 
 export { runLookTurnFollowProof };
 
-// Selectable step entry: imports its own story-layout fixture campaign through
-// the real API with explicit role connections, then runs the look-turn follow
-// proof on the shared page. No state is shared with any other step.
 export async function runLookFollowStep(ctx) {
   const page = await ensureBrowserPage(ctx);
   const ui = createUiHelpers(ctx, page);
@@ -457,12 +456,6 @@ export async function runLookFollowStep(ctx) {
   );
   ctx.assertions?.record("look_follow.fixture_import", "pass");
 
-  // Load the Engine home so the campaigns list fetches with the fixture row
-  // present, then retire every first-run hint in this browser context. The
-  // proof scrolls the story to mark Turns read; a first-run hint popover
-  // showing or hiding re-measures the compact bar and animates, which would
-  // move the reading line independently of scroll. First-run hint rules are
-  // covered by the CP6 hint proof in its own context.
   await ensureEngineHome(page, ctx.engineBase);
   await page.evaluate(() => {
     window.localStorage.setItem(
@@ -492,7 +485,7 @@ export async function runLookFollowStep(ctx) {
   ctx.assertions?.record("look_follow.proof", "pass");
   return {
     summary:
-      "Hour colours and the painting background layer follow the Turn at the reading line on desktop and at 390x700: a Turn with a fake place painting shows a meaningful computed colour change across the hour boundary, a Turn without a painting stays neutral, and scrolling makes no model calls or durable writes.",
+      "Hour colours and painting follow the scene/time boundary at ~55% of the visible viewport, cross-fading for 1.4s after the 180ms settle: computed opacity and tone interpolate, neutral destinations fade out, scrolling makes no model calls or durable writes. Desktop and 390x700.",
     lookTurnFollow: proof,
     screenshots: [...screenshots, ...(proof.screenshots ?? [])],
   };
