@@ -953,8 +953,12 @@ test("honest copy, lightbox fallback wiring, non-tabbable portrait focus, and r2
   const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
   assert.ok(readerSource.includes("speakerFaceResolutionsByQuote("));
   assert.ok(readerSource.includes("speakerFaceResolutions={speakerFaceResolutions}"));
+  const speakerProseSource = readFileSync(
+    new URL("../src/client/views/speaker-prose.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(speakerProseSource.includes("speakerFaceQForParagraph(paragraphQs, faceResolutions)"));
   const sharedSource = readFileSync(new URL("../src/client/views/shared.tsx", import.meta.url), "utf8");
-  assert.ok(sharedSource.includes("speakerFaceQForParagraph(labelledQs, resolutions)"));
   assert.equal(sharedSource.includes("speakerFaceUrls="), false);
 });
 

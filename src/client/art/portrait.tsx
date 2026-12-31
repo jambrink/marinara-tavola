@@ -184,9 +184,27 @@ export function SpeakerPortrait({
   return <span className={`avatar ${className}`.trim()}>{image}</span>;
 }
 
-// Decorative, non-tabbable face beside an attributed ready speaker label.
-// Walks candidate URLs on error and renders nothing when none remain.
-export function SpeakerFace({ urls, q }: { urls?: readonly string[] | null; q?: number }) {
+// Face beside an attributed speaker name line. In read-only mode (History,
+// earlier pages without a lightbox handler) it renders as a decorative,
+// non-tabbable span. In interactive mode (Play) it renders as a real button
+// with class "voice-face figure-open", tabIndex -1 (the keyboard route is the
+// name line, then the drawer, then its portrait trigger), and an accessible
+// aria-label. It walks candidate URLs on error and renders nothing when none
+// remain, so Art Off or all-failed URLs never leave an invisible button in
+// tab order.
+export function SpeakerFace({
+  urls,
+  q,
+  interactive = false,
+  personName = null,
+  onOpen,
+}: {
+  urls?: readonly string[] | null;
+  q?: number;
+  interactive?: boolean;
+  personName?: string | null;
+  onOpen?: ((trigger: HTMLButtonElement, shown: SpeakerPortraitShown) => void) | undefined;
+}) {
   const candidates = normalizeImageCandidates(urls, null);
   const signature = candidates.join("\n");
   const [failedState, setFailedState] = useState<{ key: string; failed: string[] }>({
@@ -195,26 +213,66 @@ export function SpeakerFace({ urls, q }: { urls?: readonly string[] | null; q?: 
   });
   const failed = failedState.key === signature ? failedState.failed : [];
   const activeUrl = nextAvailableImageUrl(candidates, failed);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const wasFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (activeUrl === null && wasFocusedRef.current) {
+      wasFocusedRef.current = false;
+    }
+  }, [activeUrl]);
+
   if (!activeUrl) return null;
+
+  const handleImgError = () => {
+    setFailedState((previous) => {
+      const base = previous.key === signature ? previous.failed : [];
+      return {
+        key: signature,
+        failed: recordFailedImageUrl(base, activeUrl, candidates.length),
+      };
+    });
+  };
+
+  const image = (
+    <img
+      src={activeUrl}
+      alt=""
+      aria-hidden="true"
+      tabIndex={-1}
+      loading="lazy"
+      data-art-image="speaker-face"
+      onError={handleImgError}
+    />
+  );
+
+  if (interactive && onOpen) {
+    const ariaLabel =
+      personName !== null && personName.length > 0
+        ? `View ${personName}'s portrait`
+        : "View speaker's portrait";
+    return (
+      <button
+        type="button"
+        className="voice-face figure-open"
+        aria-label={ariaLabel}
+        aria-haspopup="dialog"
+        tabIndex={-1}
+        data-q={q}
+        ref={buttonRef}
+        onFocus={() => {
+          wasFocusedRef.current = true;
+        }}
+        onClick={(event) => onOpen(event.currentTarget, { url: activeUrl, failed: [...failed] })}
+      >
+        {image}
+      </button>
+    );
+  }
+
   return (
     <span className="voice-face" aria-hidden="true" tabIndex={-1} data-q={q}>
-      <img
-        src={activeUrl}
-        alt=""
-        aria-hidden="true"
-        tabIndex={-1}
-        loading="lazy"
-        data-art-image="speaker-face"
-        onError={() => {
-          setFailedState((previous) => {
-            const base = previous.key === signature ? previous.failed : [];
-            return {
-              key: signature,
-              failed: recordFailedImageUrl(base, activeUrl, candidates.length),
-            };
-          });
-        }}
-      />
+      {image}
     </span>
   );
 }

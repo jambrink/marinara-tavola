@@ -57,7 +57,6 @@ import {
   type MappedError,
 } from "../pure.ts";
 import { ErrorBox, SpeakerLabelStatus, StoryProse } from "./shared.tsx";
-import type { StoryProseSpeakerLabels } from "./shared.tsx";
 import { TurnNotesControl } from "./turn-notes.tsx";
 import { useSpeakerLabels } from "./use-speaker-labels.ts";
 
@@ -331,18 +330,19 @@ export function HistoryView({
     active: !readOnly,
     onAnnounce,
   });
-  const speakerProseLabels: StoryProseSpeakerLabels | null =
+  // History renders speaker labels read-only: the same book-style name lines
+  // as Play, but no correction links on the quote words and no lightbox
+  // faces. The hook still ensures labels exist for the selected Turn.
+  const speakerStaticLabels: readonly { q: number; label: string }[] | null =
     speakerLabels.view?.status === "ready" && speakerLabels.quotes.length > 0
-      ? {
-          quotes: speakerLabels.quotes.map((quote) => ({
-            q: quote.q,
-            label: quote.label,
-            choices: speakerLabels.choices,
-          })),
-          correction: speakerLabels.correction,
-          onCorrect: speakerLabels.correct,
-        }
+      ? speakerLabels.quotes.map((quote) => ({ q: quote.q, label: quote.label }))
       : null;
+  const speakerPeople = (turn?.stateAfter.npcs ?? []).map((npc) => ({
+    id: npc.id,
+    known: npc.knownToPlayer,
+    name: npc.name,
+    label: npc.name,
+  }));
   const headMoveControlsAvailable = headMoveControlAvailable({
     busy,
     hasHeadRequestId: effectiveHeadRequestId !== null,
@@ -685,7 +685,8 @@ export function HistoryView({
             <StoryProse
               prose={selectedTurn.prose}
               testId="history-turn-story"
-              speakerLabels={speakerProseLabels}
+              staticLabels={speakerStaticLabels}
+              speakerPeople={speakerPeople}
               colorQuotes
             />
             <SpeakerLabelStatus

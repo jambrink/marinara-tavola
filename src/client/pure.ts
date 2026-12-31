@@ -1979,10 +1979,20 @@ export interface SpeakerCorrectionChoice {
   label: string;
 }
 
+// --- Book-style speaker prose (UX item 7) ---
+
+// Correction choice copy for the "Who said this?" dialog. The public label
+// values (SPEAKER_LABEL_NOT_SURE / SPEAKER_LABEL_NOT_SPOKEN) stay unchanged
+// as stored and masked values; only the choice buttons read differently.
+export const SPEAKER_CHOICE_LABEL_UNKNOWN = "Someone you don't know yet";
+export const SPEAKER_CHOICE_LABEL_NARRATION = "Nobody, it's narration";
+
 // Correction choices for a Turn: You, the candidate NPCs the immutable Turn
-// snapshot says the player knows, Not sure, and Not spoken. Hidden NPCs are
-// never offered. A known NPC that is neither present nor named in the prose
-// stays unassignable, matching the server candidate list.
+// snapshot says the player knows, the unknown choice, and the narration
+// choice. Hidden NPCs are never offered. A known NPC that is neither present
+// nor named in the prose stays unassignable, matching the server candidate
+// list. The unknown and narration choices use the "Who said this?" dialog
+// copy, not the stored public label values.
 export function speakerCorrectionChoices(
   prose: string,
   snapshot: SpeakerCandidateSnapshotInput,
@@ -1995,8 +2005,8 @@ export function speakerCorrectionChoices(
   for (const candidate of candidates) {
     if (knownIds.has(candidate.id)) choices.push({ speaker: candidate.id, label: candidate.name });
   }
-  choices.push({ speaker: "unknown", label: SPEAKER_LABEL_NOT_SURE });
-  choices.push({ speaker: "narration", label: SPEAKER_LABEL_NOT_SPOKEN });
+  choices.push({ speaker: "unknown", label: SPEAKER_CHOICE_LABEL_UNKNOWN });
+  choices.push({ speaker: "narration", label: SPEAKER_CHOICE_LABEL_NARRATION });
   return choices;
 }
 
@@ -2012,7 +2022,7 @@ export interface LabelledStoryParagraph {
   pieces: LabelledStoryPiece[];
 }
 
-interface OffsetStoryPiece {
+export interface OffsetStoryPiece {
   text: string;
   italic: boolean;
   start: number;
@@ -2023,7 +2033,7 @@ interface OffsetStoryPiece {
 // flags match storyInlineSegments exactly; each piece also carries its UTF-16
 // offset range within the paragraph text, so raw scanner offsets can be
 // mapped onto rendered text without renumbering.
-function storyInlinePiecesWithOffsets(paragraph: string): OffsetStoryPiece[] {
+export function storyInlinePiecesWithOffsets(paragraph: string): OffsetStoryPiece[] {
   const pieces: OffsetStoryPiece[] = [];
   const push = (start: number, end: number, italic: boolean) => {
     if (end <= start) return;
@@ -2128,6 +2138,191 @@ export function labelledStoryParagraphs(prose: string, labelQs: readonly number[
     chunkStart = match.index + match[0].length;
   }
   return paragraphs;
+}
+
+// --- Book-style speaker prose (UX item 7) ---
+
+// A paragraph piece tagged with the quote it belongs to. Pieces split at
+// italic boundaries and at both marks of every labelled quote, so one
+// quote's words form one or more consecutive pieces sharing the same quoteQ.
+export interface SpeakerProsePiece {
+  text: string;
+  italic: boolean;
+  // Quote number (q) whose span contains this piece's text, or null when the
+  // piece is outside every labelled quote.
+  quoteQ: number | null;
+}
+
+export interface SpeakerProseParagraph {
+  text: string;
+  pieces: SpeakerProsePiece[];
+}
+
+function speakerProseParagraph(
+  text: string,
+  textStart: number,
+  spans: readonly QuoteSpan[],
+): SpeakerProseParagraph {
+  const italicPieces = storyInlinePiecesWithOffsets(text);
+  const localSpans = spans.map((span) => ({
+    q: span.q,
+    start: span.start - textStart,
+    end: span.end - textStart,
+  }));
+  const pieces: SpeakerProsePiece[] = [];
+  // Split within each italic piece at quote boundaries. The italic pieces
+  // already exclude * delimiters from their offset ranges, so slicing inside
+  // them never renders a stray asterisk.
+  for (const italicPiece of italicPieces) {
+    const cuts = new Set<number>([italicPiece.start, italicPiece.end]);
+    for (const span of localSpans) {
+      if (span.start > italicPiece.start && span.start < italicPiece.end) cuts.add(span.start);
+      if (span.end > italicPiece.start && span.end < italicPiece.end) cuts.add(span.end);
+    }
+    const sorted = [...cuts].sort((left, right) => left - right);
+    for (let index = 0; index < sorted.length - 1; index += 1) {
+      const start = sorted[index]!;
+      const end = sorted[index + 1]!;
+      if (end <= start) continue;
+      const containing = localSpans.find((span) => start >= span.start && end <= span.end);
+      pieces.push({
+        text: text.slice(start, end),
+        italic: italicPiece.italic,
+        quoteQ: containing?.q ?? null,
+      });
+    }
+  }
+  // Merge adjacent pieces that share italic and quote attribution.
+  const merged: SpeakerProsePiece[] = [];
+  for (const piece of pieces) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && last.italic === piece.italic && last.quoteQ === piece.quoteQ) {
+      last.text += piece.text;
+    } else {
+      merged.push({ ...piece });
+    }
+  }
+  return { text, pieces: merged };
+}
+
+// Quote-aware mirror of labelledStoryParagraphs for the book-style speaker
+// layout. Each labelled quote's full words (opening mark through closing
+// mark) are isolated in consecutive pieces sharing the same quoteQ, so the
+// render can wrap them in one correction link. Concatenated text and italic
+// flags stay identical to storyParagraphs; with an empty label list the
+// pieces match storyParagraphs segment for segment. A span that cannot be
+// mapped cleanly degrades to no quote attribution for that quote.
+export function speakerProseParagraphs(prose: string, labelQs: readonly number[]): SpeakerProseParagraph[] {
+  if (typeof prose !== "string") return [];
+  const wanted = new Set(labelQs);
+  const scan = scanQuoteSpans(prose);
+  const spans = scan.ok ? scan.spans.filter((span) => wanted.has(span.q)) : [];
+  const paragraphs: SpeakerProseParagraph[] = [];
+  const chunkPattern = /\n{2,}/gu;
+  let chunkStart = 0;
+  for (;;) {
+    const match = chunkPattern.exec(prose);
+    const chunkEnd = match === null ? prose.length : match.index;
+    const rawText = prose.slice(chunkStart, chunkEnd);
+    const text = rawText.trim();
+    if (text.length > 0) {
+      const textStart = chunkStart + (rawText.length - rawText.trimStart().length);
+      const textEnd = textStart + text.length;
+      const chunkSpans = spans.filter((span) => span.start >= textStart && span.end <= textEnd);
+      paragraphs.push(speakerProseParagraph(text, textStart, chunkSpans));
+    }
+    if (match === null) break;
+    chunkStart = match.index + match[0].length;
+  }
+  return paragraphs;
+}
+
+// Distinct non-null quote numbers in a paragraph's pieces, in piece order.
+export function speakerProseParagraphQs(paragraph: SpeakerProseParagraph): number[] {
+  const seen = new Set<number>();
+  const qs: number[] = [];
+  for (const piece of paragraph.pieces) {
+    if (piece.quoteQ !== null && !seen.has(piece.quoteQ)) {
+      seen.add(piece.quoteQ);
+      qs.push(piece.quoteQ);
+    }
+  }
+  return qs;
+}
+
+// One known speaker on a paragraph name line. personId is "player" for You
+// or the NPC id for a known person; kind drives the click target.
+export interface SpeakerNameEntry {
+  label: string;
+  personId: string;
+  kind: "you" | "npc";
+}
+
+export interface ParagraphNameLine {
+  // Distinct known speakers in quote order. Empty when no quote in the
+  // paragraph resolves to a known speaker.
+  names: SpeakerNameEntry[];
+  // True when this paragraph continues the previous paragraph's single
+  // speaker: the visible name repeats, so it renders sr-only instead.
+  continuing: boolean;
+}
+
+export interface SpeakerNamePerson {
+  id: string;
+  known: boolean;
+  name?: string;
+  label: string;
+}
+
+// Resolves a display label to a name-line entry. "You" maps to the player; a
+// unique known person's name maps to their NPC id; Not sure, Not spoken,
+// hidden, unknown, and ambiguous labels resolve to null (they add nothing to
+// the name line). Never returns an id from a hidden person.
+export function speakerNameEntryForLabel(
+  label: string | null | undefined,
+  people: readonly SpeakerNamePerson[],
+): SpeakerNameEntry | null {
+  if (typeof label !== "string" || label.length === 0) return null;
+  if (label === SPEAKER_LABEL_NOT_SURE || label === SPEAKER_LABEL_NOT_SPOKEN) return null;
+  if (label === SPEAKER_LABEL_YOU) return { label, personId: "player", kind: "you" };
+  const matches = people.filter((person) => {
+    if (person.known !== true) return false;
+    const name = typeof person.name === "string" && person.name.length > 0 ? person.name : person.label;
+    return name === label;
+  });
+  if (matches.length !== 1) return null;
+  const person = matches[0]!;
+  if (person.id === "player") return null;
+  return { label, personId: person.id, kind: "npc" };
+}
+
+// Computes the name line for each paragraph in quote order. Input is one row
+// of quote display labels per paragraph (q ascending). Unknown and narration
+// labels add nothing; a paragraph with only unattributed quotes gets an empty
+// name line. A paragraph whose single known speaker continues the previous
+// paragraph's single known speaker is marked continuing (sr-only render).
+export function speakerNameLinesForParagraphs(
+  paragraphQuotes: readonly (readonly { q: number; label: string }[])[],
+  people: readonly SpeakerNamePerson[],
+): ParagraphNameLine[] {
+  const lines: ParagraphNameLine[] = [];
+  let previousSinglePersonId: string | null = null;
+  for (const quotes of paragraphQuotes) {
+    const names: SpeakerNameEntry[] = [];
+    const seen = new Set<string>();
+    const sorted = [...quotes].sort((left, right) => left.q - right.q);
+    for (const quote of sorted) {
+      const entry = speakerNameEntryForLabel(quote.label, people);
+      if (entry === null || seen.has(entry.personId)) continue;
+      seen.add(entry.personId);
+      names.push(entry);
+    }
+    const continuing =
+      names.length === 1 && previousSinglePersonId !== null && names[0]!.personId === previousSinglePersonId;
+    lines.push({ names, continuing });
+    previousSinglePersonId = names.length === 1 ? names[0]!.personId : null;
+  }
+  return lines;
 }
 
 export const SPEAKER_POLL_INTERVAL_MS = 1_000;

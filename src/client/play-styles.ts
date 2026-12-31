@@ -359,6 +359,34 @@ export const PLAY_STYLES = `
   .play-ui .tavola button.tavola-speaker-label:hover { color: var(--amber-bright); }
   .play-ui .tavola-speaker-choices { font-family: var(--sans); }
 
+  /* Book-style speaker prose (UX items 7 and 8). The quote words are a silent
+     correction link: prose-inheriting appearance, pointer cursor only, with a
+     keyboard focus ring. No underline, colour change, or icon. */
+  .play-ui .speaker-quote-link {
+    cursor: pointer; border-radius: 2px;
+  }
+  .play-ui .speaker-quote-link:focus-visible {
+    outline: 2px solid var(--amber); outline-offset: 2px;
+  }
+  .play-ui .voice > .speaker .speaker-name {
+    color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit;
+  }
+  .play-ui .voice > .speaker button.speaker-name {
+    display: inline; margin: 0; padding: 0; border: 0; background: none;
+    color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit;
+    cursor: pointer; border-radius: 2px; min-height: 0; min-width: 0;
+  }
+  .play-ui .voice > .speaker button.speaker-name:hover { color: var(--amber-bright); }
+  .play-ui .voice > .speaker button.speaker-name:focus-visible {
+    outline: 2px solid var(--amber); outline-offset: 2px;
+  }
+  .play-ui .voice > .speaker .speaker-sep { color: var(--faint); }
+  .play-ui button.voice-face {
+    padding: 0; border: 1px solid var(--line-strong); background: var(--raise-2);
+    cursor: zoom-in;
+  }
+  .play-ui button.voice-face:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+
   .play-ui .presence-line {
     display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
     margin: 16px 0 20px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
@@ -845,7 +873,7 @@ export const PLAY_STYLES = `
   .play-ui .art-lb-title { margin: 0; font: 400 1.2941rem/1.2 var(--serif); color: var(--ink); }
   .play-ui .art-lb-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }
   .play-ui .art-lb-stage img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; border-radius: var(--r); border: 1px solid var(--line-strong); background: var(--panel); }
-  .play-ui .art-lb-stage img.is-figure { height: 100%; width: auto; aspect-ratio: 3 / 5; object-fit: cover; object-position: 50% 40%; max-width: 100%; }
+  .play-ui .art-lb-stage img.is-figure { object-fit: contain; }
   .play-ui .art-lb-foot { flex: 0 0 auto; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; padding-top: 14px; }
   .play-ui .art-lb-nav { display: flex; gap: 8px; flex-wrap: wrap; }
   .play-ui .is-figure-mode .art-lb-nav { display: none; }

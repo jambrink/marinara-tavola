@@ -4522,6 +4522,46 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                   }
                   speakerFaceResolutions={speakerFaceResolutions}
                   afterParagraph={(pIndex) => renderAfterParagraph(turn, pIndex)}
+                  speakerPeople={turn.hereNow.people}
+                  onOpenSpeakerName={
+                    speakerEnabled
+                      ? (entry, trigger) => {
+                          if (entry.kind === "you") {
+                            openDrawer({ kind: "here", turnId: turn.id }, trigger);
+                          } else {
+                            openDrawer(
+                              { kind: "person", turnId: turn.id, personId: entry.personId },
+                              trigger,
+                            );
+                          }
+                        }
+                      : null
+                  }
+                  onOpenSpeakerFace={
+                    speakerEnabled && artEnabled
+                      ? (resolution, _q, shown, trigger) => {
+                          const person =
+                            resolution.personId === "player"
+                              ? null
+                              : turn.hereNow.people.find((p) => p.id === resolution.personId);
+                          const name =
+                            resolution.personId === "player" ? "You" : (person?.label ?? "Speaker");
+                          openArtLightbox(
+                            {
+                              key: `speaker-face:${turn.id}:${resolution.personId}`,
+                              title: name,
+                              location: turn.scene.location,
+                              alt: `${name}'s portrait`,
+                              urls: [...resolution.urls],
+                              startUrl: shown.url,
+                              failedUrls: shown.failed,
+                              figure: true,
+                            },
+                            trigger,
+                          );
+                        }
+                      : null
+                  }
                 />
               </div>
             ) : null}

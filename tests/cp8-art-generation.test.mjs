@@ -836,9 +836,12 @@ test("finite-story flow reveals a staged instant Roll before composing the next 
 
 test("r20 large floated known-speaker faces replace inline circles and Paint has one explicit generate seam", () => {
   const shared = readFileSync(new URL("../src/client/views/shared.tsx", import.meta.url), "utf8");
-  assert.ok(shared.includes("firstSpeakerFaceQ"));
-  assert.ok(shared.includes("speakerFaceQForParagraph(labelledQs, resolutions)"));
-  assert.ok(shared.includes('<div className="voice">'));
+  const speakerProse = readFileSync(
+    new URL("../src/client/views/speaker-prose.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(speakerProse.includes("speakerFaceQForParagraph(paragraphQs, faceResolutions)"));
+  assert.ok(speakerProse.includes('<div className="voice">'));
   assert.equal(
     shared.includes("{speakerFaceResolutions ? <SpeakerFace"),
     false,

@@ -366,6 +366,8 @@ import {
   reduceSpeakerCorrectionResponse,
   reduceSpeakerEpochResponse,
   reduceSpeakerLabelsResponse,
+  SPEAKER_CHOICE_LABEL_NARRATION,
+  SPEAKER_CHOICE_LABEL_UNKNOWN,
   SPEAKER_LABEL_NOT_SPOKEN,
   SPEAKER_LABEL_NOT_SURE,
   SPEAKER_LABEL_YOU,
@@ -382,9 +384,13 @@ import {
   speakerLabelOffersRetry,
   speakerLabelStatusNote,
   speakerLabelText,
+  speakerNameEntryForLabel,
+  speakerNameLinesForParagraphs,
   speakerPollContinues,
   speakerPollTickDue,
   speakerPollWindowOpen,
+  speakerProseParagraphQs,
+  speakerProseParagraphs,
   speakerQuoteDisplays,
   settingsHasSpeakerConnectionChange,
 } from "../src/client/pure.ts";
@@ -5784,7 +5790,7 @@ test("speaker correction choices offer known candidates and never hidden NPCs", 
   );
   assert.deepEqual(
     choices.map((choice) => choice.label),
-    ["You", "Bram", "Not sure", "Not spoken"],
+    ["You", "Bram", "Someone you don't know yet", "Nobody, it's narration"],
   );
   // Quote-free or unsupported prose yields no choices.
   assert.deepEqual(speakerCorrectionChoices("No quotes here.", snapshot), []);
@@ -5881,6 +5887,186 @@ test("labelled story paragraphs label only the requested quotes", () => {
       .map((paragraph) => paragraph.segments.map((segment) => segment.text).join(""))
       .join(""),
   );
+});
+
+// --- Book-style speaker prose (UX item 7) ---
+
+test("speaker prose paragraphs isolate each labelled quote's words in quoteQ pieces", () => {
+  const prose = '"Hello," she said. "Goodbye."\n\nNarration *italic "quoted"* tail.';
+  const paragraphs = speakerProseParagraphs(prose, [1, 2, 3]);
+  assert.equal(paragraphs.length, 2);
+  // Paragraph 1: two quotes, each isolated in its own quoteQ pieces.
+  const p1 = paragraphs[0];
+  const q1Pieces = p1.pieces.filter((piece) => piece.quoteQ === 1);
+  const q2Pieces = p1.pieces.filter((piece) => piece.quoteQ === 2);
+  assert.equal(q1Pieces.map((piece) => piece.text).join(""), '"Hello,"');
+  assert.equal(q2Pieces.map((piece) => piece.text).join(""), '"Goodbye."');
+  // Non-quote text has quoteQ null.
+  assert.ok(p1.pieces.some((piece) => piece.quoteQ === null && piece.text.includes("she said")));
+  // Paragraph 2: the quote inside italics still gets its quoteQ.
+  const p2 = paragraphs[1];
+  const q3Pieces = p2.pieces.filter((piece) => piece.quoteQ === 3);
+  assert.equal(q3Pieces.map((piece) => piece.text).join(""), '"quoted"');
+  assert.ok(q3Pieces.every((piece) => piece.italic === true));
+  // Concatenated text matches storyParagraphs exactly.
+  const plain = storyParagraphs(prose);
+  for (let index = 0; index < plain.length; index += 1) {
+    assert.equal(
+      paragraphs[index].pieces.map((piece) => piece.text).join(""),
+      plain[index].segments.map((segment) => segment.text).join(""),
+      `paragraph ${index}`,
+    );
+  }
+});
+
+test("speaker prose paragraphs match storyParagraphs when no labels are given", () => {
+  const cases = [
+    "Plain paragraph.",
+    '"Quoted line." and *italic "quoted italic"* text.',
+    "First.\n\nSecond paragraph.",
+    "",
+  ];
+  for (const prose of cases) {
+    const plain = storyParagraphs(prose);
+    const labelled = speakerProseParagraphs(prose, []);
+    assert.equal(labelled.length, plain.length, JSON.stringify(prose));
+    for (let index = 0; index < plain.length; index += 1) {
+      assert.deepEqual(
+        labelled[index].pieces.map((piece) => ({ text: piece.text, italic: piece.italic })),
+        plain[index].segments,
+        `${JSON.stringify(prose)} paragraph ${index}`,
+      );
+      assert.ok(labelled[index].pieces.every((piece) => piece.quoteQ === null));
+    }
+  }
+});
+
+test("speaker prose paragraph Qs lists distinct quote numbers in piece order", () => {
+  const prose = '"A" and "B" and "A again".';
+  const paragraphs = speakerProseParagraphs(prose, [1, 2, 3]);
+  assert.deepEqual(speakerProseParagraphQs(paragraphs[0]), [1, 2, 3]);
+  // A paragraph with no labelled quotes returns an empty list.
+  const plain = speakerProseParagraphs("No quotes here.", []);
+  assert.deepEqual(speakerProseParagraphQs(plain[0]), []);
+});
+
+test("speaker name entry resolves You and known NPCs, never hidden or unknown labels", () => {
+  const people = [
+    { id: "npc:1", known: true, name: "Maren Ost", label: "Maren Ost" },
+    { id: "npc:2", known: false, name: "Hooded figure", label: "Hooded figure" },
+    { id: "npc:3", known: true, name: "Twin", label: "Twin" },
+    { id: "npc:4", known: true, name: "Twin", label: "Twin" },
+  ];
+  assert.deepEqual(speakerNameEntryForLabel("You", people), {
+    label: "You",
+    personId: "player",
+    kind: "you",
+  });
+  assert.deepEqual(speakerNameEntryForLabel("Maren Ost", people), {
+    label: "Maren Ost",
+    personId: "npc:1",
+    kind: "npc",
+  });
+  // Not sure, Not spoken, hidden, unknown, and ambiguous labels resolve null.
+  assert.equal(speakerNameEntryForLabel("Not sure", people), null);
+  assert.equal(speakerNameEntryForLabel("Not spoken", people), null);
+  assert.equal(speakerNameEntryForLabel("Hooded figure", people), null, "hidden person never resolves");
+  assert.equal(speakerNameEntryForLabel("Stranger", people), null, "unknown name resolves null");
+  assert.equal(speakerNameEntryForLabel("Twin", people), null, "ambiguous duplicate names resolve null");
+  assert.equal(speakerNameEntryForLabel("", people), null);
+  assert.equal(speakerNameEntryForLabel(null, people), null);
+});
+
+test("speaker name lines group single, mixed, continuing, and unknown-only paragraphs", () => {
+  const people = [
+    { id: "npc:1", known: true, name: "Maren Ost", label: "Maren Ost" },
+    { id: "npc:2", known: true, name: "Bram", label: "Bram" },
+  ];
+  // Single known speaker: one name, not continuing.
+  // Mixed: two names in quote order.
+  // Continuing: same single speaker as previous paragraph -> sr-only.
+  // Unknown/narration only: no name line.
+  const lines = speakerNameLinesForParagraphs(
+    [
+      [{ q: 1, label: "Maren Ost" }],
+      [
+        { q: 1, label: "Maren Ost" },
+        { q: 2, label: "You" },
+      ],
+      [{ q: 1, label: "Maren Ost" }],
+      [{ q: 1, label: "Maren Ost" }],
+      [{ q: 1, label: "Not sure" }],
+      [{ q: 1, label: "Not spoken" }],
+      [
+        { q: 1, label: "Not sure" },
+        { q: 2, label: "Not spoken" },
+      ],
+      [{ q: 1, label: "Bram" }],
+    ],
+    people,
+  );
+  assert.equal(lines.length, 8);
+  // P1: single Maren, visible.
+  assert.deepEqual(
+    lines[0].names.map((n) => n.label),
+    ["Maren Ost"],
+  );
+  assert.equal(lines[0].continuing, false);
+  // P2: Maren + You, visible (two names).
+  assert.deepEqual(
+    lines[1].names.map((n) => n.label),
+    ["Maren Ost", "You"],
+  );
+  assert.equal(lines[1].continuing, false);
+  // P3: single Maren, but previous had two -> visible.
+  assert.deepEqual(
+    lines[2].names.map((n) => n.label),
+    ["Maren Ost"],
+  );
+  assert.equal(lines[2].continuing, false);
+  // P4: single Maren, previous was single Maren -> continuing (sr-only).
+  assert.deepEqual(
+    lines[3].names.map((n) => n.label),
+    ["Maren Ost"],
+  );
+  assert.equal(lines[3].continuing, true);
+  // P5: Not sure only -> no name line.
+  assert.deepEqual(lines[4].names, []);
+  assert.equal(lines[4].continuing, false);
+  // P6: Not spoken only -> no name line.
+  assert.deepEqual(lines[5].names, []);
+  // P7: Not sure + Not spoken -> no name line.
+  assert.deepEqual(lines[6].names, []);
+  // P8: Bram after unknown-only paragraphs -> visible (not continuing).
+  assert.deepEqual(
+    lines[7].names.map((n) => n.label),
+    ["Bram"],
+  );
+  assert.equal(lines[7].continuing, false);
+});
+
+test("speaker name lines dedup repeated speakers within one paragraph", () => {
+  const people = [{ id: "npc:1", known: true, name: "Maren Ost", label: "Maren Ost" }];
+  const lines = speakerNameLinesForParagraphs(
+    [
+      [
+        { q: 1, label: "Maren Ost" },
+        { q: 2, label: "Maren Ost" },
+        { q: 3, label: "Maren Ost" },
+      ],
+    ],
+    people,
+  );
+  assert.deepEqual(
+    lines[0].names.map((n) => n.label),
+    ["Maren Ost"],
+  );
+  assert.equal(lines[0].continuing, false);
+});
+
+test("speaker choice copy uses the Who said this dialog labels", () => {
+  assert.equal(SPEAKER_CHOICE_LABEL_UNKNOWN, "Someone you don't know yet");
+  assert.equal(SPEAKER_CHOICE_LABEL_NARRATION, "Nobody, it's narration");
 });
 
 test("speaker poll helpers bound ticks to one second and the window to 30 elapsed seconds", () => {

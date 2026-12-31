@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { SpeakerFace } from "../art/portrait.tsx";
-import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/speaker-face.ts";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
+import type { SpeakerFaceResolution } from "../art/speaker-face.ts";
 import { segmentParagraphQuotes } from "../reader/prose-segments.ts";
+import { SpeakerProseView } from "./speaker-prose.tsx";
 import { exportCampaignBackup, exportCampaignBackupZip, getConnection, toMappedError } from "../api.ts";
 import {
   backupFileName,
@@ -28,6 +28,8 @@ import {
   type ServerIssue,
   type SpeakerCorrectionChoice,
   type SpeakerCorrectionState,
+  type SpeakerNameEntry,
+  type SpeakerNamePerson,
 } from "../pure.ts";
 
 export function CampaignFieldInput({
@@ -307,21 +309,14 @@ export interface StoryProseSpeakerLabels {
   onCorrect: (q: number, speaker: string) => void;
 }
 
-function firstSpeakerFaceQ(
-  pieces: readonly { labelAfterQ: number | null }[],
-  resolutions: Readonly<Record<number, SpeakerFaceResolution>> | null,
-): number | null {
-  const labelledQs = pieces.flatMap((piece) => (piece.labelAfterQ === null ? [] : [piece.labelAfterQ]));
-  return speakerFaceQForParagraph(labelledQs, resolutions);
-}
-
-// Story prose with optional quiet inline speaker labels and optional large
-// decorative speaker faces. With no labels and no faces the DOM is byte-for-byte
-// the unlabelled structure. With labels, the prose text and italics stay
-// identical. Labels and correction elements stay immediately after the quote;
-// a known speaker's face floats at the paragraph edge as in r20 instead of
-// becoming an inline circle. A face appears only when every labelled quote in
-// that paragraph has the same known speaker.
+// Story prose with the book-style speaker layout (UX items 7 and 8). With no
+// labels the DOM is byte-for-byte the unlabelled structure. With labels, a
+// quiet uppercase name line sits above each paragraph that has known
+// speakers, the quote words themselves are silent correction links
+// (interactive) or plain text (read-only), and a known speaker's face floats
+// at the paragraph edge only when every attributed quote in the paragraph
+// resolves to one speaker. Prose text and italics stay identical in every
+// path.
 export function StoryProse({
   prose,
   testId,
@@ -330,6 +325,9 @@ export function StoryProse({
   staticLabels = null,
   speakerFaceResolutions = null,
   afterParagraph,
+  speakerPeople = null,
+  onOpenSpeakerName = null,
+  onOpenSpeakerFace = null,
 }: {
   prose: string;
   testId?: string;
@@ -338,41 +336,23 @@ export function StoryProse({
   staticLabels?: readonly { q: number; label: string }[] | null;
   speakerFaceResolutions?: Readonly<Record<number, SpeakerFaceResolution>> | null;
   afterParagraph?: ((index: number) => ReactNode) | undefined;
+  speakerPeople?: readonly SpeakerNamePerson[] | null;
+  onOpenSpeakerName?: ((entry: SpeakerNameEntry, trigger: HTMLElement) => void) | null;
+  onOpenSpeakerFace?:
+    | ((
+        resolution: SpeakerFaceResolution,
+        q: number,
+        shown: { url: string; failed: readonly string[] },
+        trigger: HTMLButtonElement,
+      ) => void)
+    | null;
 }) {
-  const [openQ, setOpenQ] = useState<number | null>(null);
   const labels = speakerLabels ?? null;
   const active = labels !== null && labels.quotes.length > 0 ? labels : null;
   const staticRows =
     active === null && staticLabels !== null && staticLabels.length > 0 ? staticLabels : null;
-  // Focus restore for corrections. Choosing a choice removes the focused
-  // choice button, and saving disables the label button, so focus can drop to
-  // the document body. When that correction settles, focus returns to the
-  // corrected label, but only when focus was lost; a player who deliberately
-  // moved focus elsewhere keeps it.
-  const labelButtonRefs = useRef(new Map<number, HTMLButtonElement>());
-  const restoreFocusQRef = useRef<number | null>(null);
-  useEffect(() => {
-    const q = restoreFocusQRef.current;
-    if (q === null) return;
-    if (active === null) {
-      restoreFocusQRef.current = null;
-      return;
-    }
-    if (active.correction.savingQs.includes(q)) return;
-    restoreFocusQRef.current = null;
-    const label = labelButtonRefs.current.get(q);
-    if (label === undefined) return;
-    const root = label.getRootNode();
-    const shadowActive = root instanceof ShadowRoot ? root.activeElement : null;
-    const host = root instanceof ShadowRoot ? root.host : null;
-    const documentActive = document.activeElement;
-    // Focus was lost when the choice button unmounted or the label disabled.
-    // A player who deliberately focused another control keeps it.
-    const focusLost =
-      shadowActive === null &&
-      (documentActive === null || documentActive === document.body || documentActive === host);
-    if (focusLost) label.focus();
-  });
+
+  // Unlabelled fast path: byte-for-byte the plain prose structure.
   if (active === null && staticRows === null && !colorQuotes && !afterParagraph) {
     const paragraphs = storyParagraphs(prose);
     return (
@@ -391,158 +371,52 @@ export function StoryProse({
       </div>
     );
   }
-  if (active === null) {
-    const rawLists = labelledStoryParagraphs(
-      prose,
-      staticRows === null ? [] : staticRows.map((row) => row.q),
-    ).map((paragraph) => paragraph.pieces);
+
+  // Colour-quotes-only path: no speaker labels, but quote colouring or
+  // afterParagraph content is requested. Renders no speaker elements.
+  if (active === null && staticRows === null) {
+    const rawLists = labelledStoryParagraphs(prose, []).map((paragraph) => paragraph.pieces);
     const segmented = segmentParagraphQuotes(rawLists);
-    const staticByQ = new Map((staticRows ?? []).map((row) => [row.q, row.label]));
     return (
       <div className="tavola-story" data-testid={testId}>
-        {segmented.map((pieces, index) => {
-          const faceQ = firstSpeakerFaceQ(pieces, speakerFaceResolutions);
-          const paragraph = (
+        {segmented.map((pieces, index) => (
+          <Fragment key={index}>
             <p>
-              {pieces.map((piece, pieceIndex) => (
-                <Fragment key={pieceIndex}>
-                  {piece.italic ? (
-                    <em className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</em>
-                  ) : (
-                    <span className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</span>
-                  )}
-                  {piece.labelAfterQ !== null && staticByQ.has(piece.labelAfterQ) ? (
-                    <>
-                      {" "}
-                      <span className="tavola-speaker-static">{staticByQ.get(piece.labelAfterQ)}</span>
-                    </>
-                  ) : null}
-                </Fragment>
-              ))}
-            </p>
-          );
-          return (
-            <Fragment key={index}>
-              {faceQ !== null ? (
-                <div className="voice">
-                  <SpeakerFace urls={speakerFaceResolutions?.[faceQ]?.urls} q={faceQ} />
-                  {paragraph}
-                </div>
-              ) : (
-                paragraph
+              {pieces.map((piece, pieceIndex) =>
+                piece.italic ? (
+                  <em key={pieceIndex} className={colorQuotes && piece.quoted ? "q" : undefined}>
+                    {piece.text}
+                  </em>
+                ) : (
+                  <span key={pieceIndex} className={colorQuotes && piece.quoted ? "q" : undefined}>
+                    {piece.text}
+                  </span>
+                ),
               )}
-              {afterParagraph ? afterParagraph(index) : null}
-            </Fragment>
-          );
-        })}
+            </p>
+            {afterParagraph ? afterParagraph(index) : null}
+          </Fragment>
+        ))}
       </div>
     );
   }
-  const quoteByQ = new Map(active.quotes.map((quote) => [quote.q, quote]));
-  const paragraphs = labelledStoryParagraphs(
-    prose,
-    active.quotes.map((quote) => quote.q),
-  );
-  const renderLabel = (q: number) => {
-    const quote = quoteByQ.get(q);
-    if (quote === undefined) return null;
-    const saving = active.correction.savingQs.includes(q);
-    const error = active.correction.errors[q] ?? null;
-    return (
-      <span className="tavola-speaker-label-wrap">
-        {" "}
-        <button
-          type="button"
-          className="tavola-speaker-label"
-          data-testid={`speaker-label-q${q}`}
-          aria-label={`Change speaker for quote ${q}. Current label: ${quote.label}`}
-          aria-expanded={openQ === q}
-          disabled={saving}
-          ref={(element) => {
-            if (element !== null) labelButtonRefs.current.set(q, element);
-            else labelButtonRefs.current.delete(q);
-          }}
-          onClick={() => setOpenQ(openQ === q ? null : q)}
-        >
-          {quote.label}
-        </button>
-        {openQ === q ? (
-          <span
-            className="tavola-speaker-choices"
-            role="group"
-            aria-label={`Speaker choices for quote ${q}`}
-            data-testid={`speaker-choices-q${q}`}
-          >
-            {quote.choices.map((choice) => (
-              <button
-                key={choice.speaker}
-                type="button"
-                className="tavola-speaker-choice"
-                data-testid={`speaker-choice-q${q}-${choice.speaker}`}
-                disabled={saving}
-                onClick={() => {
-                  restoreFocusQRef.current = q;
-                  setOpenQ(null);
-                  active.onCorrect(q, choice.speaker);
-                }}
-              >
-                {choice.label}
-              </button>
-            ))}
-          </span>
-        ) : null}
-        {error !== null ? (
-          <span className="tavola-error-text" data-testid={`speaker-error-q${q}`}>
-            {" "}
-            {error}
-          </span>
-        ) : null}
-      </span>
-    );
-  };
-  const interactiveLists = colorQuotes
-    ? segmentParagraphQuotes(paragraphs.map((paragraph) => paragraph.pieces)).map((pieces) =>
-        pieces.map((piece) => ({
-          text: piece.text,
-          italic: piece.italic,
-          labelAfterQ: piece.labelAfterQ,
-          quoted: piece.quoted,
-        })),
-      )
-    : paragraphs.map((paragraph) => paragraph.pieces.map((piece) => ({ ...piece, quoted: false })));
+
+  // Book-style labelled path (interactive or read-only).
+  const quotes = active !== null ? active.quotes : staticRows;
   return (
-    <div className="tavola-story" data-testid={testId}>
-      {interactiveLists.map((pieces, index) => {
-        const faceQ = firstSpeakerFaceQ(pieces, speakerFaceResolutions);
-        const paragraph = (
-          <p>
-            {pieces.map((piece, pieceIndex) => (
-              <Fragment key={pieceIndex}>
-                {piece.italic ? (
-                  <em className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</em>
-                ) : (
-                  <span className={colorQuotes && piece.quoted ? "q" : undefined}>{piece.text}</span>
-                )}
-                {piece.labelAfterQ !== null ? renderLabel(piece.labelAfterQ) : null}
-              </Fragment>
-            ))}
-          </p>
-        );
-        return (
-          <Fragment key={index}>
-            {faceQ !== null ? (
-              <div className="voice">
-                <SpeakerFace urls={speakerFaceResolutions?.[faceQ]?.urls} q={faceQ} />
-                {paragraph}
-              </div>
-            ) : (
-              paragraph
-            )}
-            {afterParagraph ? afterParagraph(index) : null}
-          </Fragment>
-        );
-      })}
-    </div>
+    <SpeakerProseView
+      prose={prose}
+      testId={testId}
+      colorQuotes={colorQuotes}
+      quotes={quotes}
+      people={speakerPeople ?? []}
+      faceResolutions={speakerFaceResolutions}
+      interactive={active !== null}
+      correction={active !== null ? { correction: active.correction, onCorrect: active.onCorrect } : null}
+      onOpenName={active !== null ? onOpenSpeakerName : null}
+      onOpenFace={onOpenSpeakerFace}
+      afterParagraph={afterParagraph}
+    />
   );
 }
 
