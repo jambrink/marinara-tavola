@@ -6983,11 +6983,10 @@ export function lookTurnChangeAppliesInstantly(input: {
 export const STAGE_READING_LINE_RATIO = 0.35;
 
 // The look Turn (hour tone and painting layer) changes when a scene or
-// time-part boundary crosses this fraction of the VISIBLE viewport height,
-// matching beam.html's approximately-55% pickWorld rule. Measured against the
-// visible screen, not the stage, so bar growth cannot move it and the look
-// changes as the boundary reaches mid-screen rather than after it has scrolled
-// past.
+// time-part boundary crosses this fraction of the VISIBLE viewport height.
+// Measured against the visible screen, not the stage, so bar growth cannot
+// move it and the look changes as the boundary reaches mid-screen rather than
+// after it has scrolled past.
 export const LOOK_BOUNDARY_RATIO = 0.55;
 
 // Indexes of Turns that start a new scene or time-part boundary. Index 0 is
@@ -7013,12 +7012,12 @@ export function lookBoundaryIndexes(
   return indexes;
 }
 
-// Selects the look Turn from measured boundary article tops (viewport
-// coordinates). The look Turn is the last boundary whose top has passed the
-// boundary line (visibleTop + visibleHeight * ratio); when no boundary has
-// passed yet, the first boundary on the page applies. Mirrors beam.html's
-// pickWorld: the world follows the last Turn whose top has passed the middle
-// of the screen.
+// Selects the look Turn from measured boundary anchor positions (viewport
+// coordinates). The look Turn is the last boundary whose anchor top has passed
+// the boundary line (visibleTop + visibleHeight * ratio); when no boundary has
+// passed yet, the first boundary on the page applies. The anchor is the scene
+// heading top when a heading exists, else the article top for time-only
+// boundaries.
 export function selectLookBoundaryTurnId(input: {
   boundaries: readonly { turnId: string; top: number }[];
   visibleTop: number;
@@ -7140,24 +7139,6 @@ export function interpolateToneVars(
     }
   }
   return out;
-}
-
-// Dual-layer painting cross-fade opacities at progress t. The outgoing layer
-// fades from its start opacity to 0 while the incoming layer fades from 0 to
-// its target opacity, so old and new paintings coexist with real opacity
-// interpolation. A null incoming target (neutral/no-painting destination)
-// fades the old painting out with nothing fading in.
-export function lookFadePaintingOpacities(input: {
-  fromOpacity: number;
-  toOpacity: number;
-  hasIncoming: boolean;
-  t: number;
-}): { outgoing: number; incoming: number } {
-  const t = input.t < 0 ? 0 : input.t > 1 ? 1 : input.t;
-  return {
-    outgoing: input.fromOpacity * (1 - t),
-    incoming: input.hasIncoming ? input.toOpacity * t : 0,
-  };
 }
 
 // A send follows the story tail only at the real end (within

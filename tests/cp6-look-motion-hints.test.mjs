@@ -15,7 +15,6 @@ import {
   initialSendFollowState,
   interpolateToneVars,
   lookBoundaryIndexes,
-  lookFadePaintingOpacities,
   lookFadeProgress,
   lookTurnChangeAppliesInstantly,
   noteSendFollowScroll,
@@ -1399,11 +1398,25 @@ test("look turn changes settle, but load, jumps, and reduced motion apply instan
   );
   assert.ok(readerSource.includes("selectLookBoundaryTurnId({"), "look Turn uses the boundary selection");
   assert.ok(readerSource.includes("lookBoundaryIndexes("), "scene/time boundaries are detected purely");
+  assert.ok(
+    readerSource.includes(".scene-head[data-turn-id="),
+    "boundary anchor uses the scene heading when present",
+  );
+  assert.ok(
+    readerSource.includes("const lookBoundaryTurn ="),
+    "look-boundary Turn is separate from ambientTurn",
+  );
+  assert.ok(
+    readerSource.includes("readingLineTurn: lookBoundaryTurn"),
+    "selectLookTurn uses the look-boundary Turn",
+  );
+  assert.ok(readerSource.includes("toneFadeInstantRef"), "tone effect has its own instant ref");
+  assert.ok(readerSource.includes("paintingFadeInstantRef"), "painting effect has its own instant ref");
   assert.ok(readerSource.includes("interpolateToneVars("), "tone vars interpolate during the cross-fade");
   assert.ok(readerSource.includes("lookFadeProgress("), "fade progress drives the tone interpolation");
   assert.ok(
     readerSource.includes("preferredTurn: currentLiveForUi ?? ambientTurn ?? latestReaderTurn"),
-    "masthead and dock keep the scene bar Turn",
+    "masthead and dock keep the scene bar Turn from activeTurnId",
   );
 });
 
@@ -1488,6 +1501,43 @@ test("look boundary selection: 55% visible viewport rule with location and time-
     "t4",
     "after scrolling 10px, t4 (490) crosses the 495 line",
   );
+
+  // Heading anchor vs article top: the scene heading renders as a sibling
+  // BEFORE the article, so on a location change its top is higher on screen
+  // (smaller viewport y) than the article top. The look changes when the
+  // HEADING crosses the line, not when the article top does. A time-only
+  // boundary has no heading and uses the article top.
+  //
+  // Scenario: a location-change boundary at index 1. The heading top is at
+  // 480 (above the 495 line) while the article top is at 520 (below the
+  // line). Using the heading anchor, the boundary has passed; using the
+  // article top, it has not.
+  const headingAnchorBoundaries = [
+    { turnId: "t1", top: 100 }, // first turn: passed
+    { turnId: "t2", top: 480 }, // heading top: passed (480 <= 495)
+  ];
+  const articleTopBoundaries = [
+    { turnId: "t1", top: 100 }, // first turn: passed
+    { turnId: "t2", top: 520 }, // article top: not yet (520 > 495)
+  ];
+  assert.equal(
+    selectLookBoundaryTurnId({ boundaries: headingAnchorBoundaries, visibleTop: 0, visibleHeight: 900 }),
+    "t2",
+    "heading anchor above the line selects the new scene Turn",
+  );
+  assert.equal(
+    selectLookBoundaryTurnId({ boundaries: articleTopBoundaries, visibleTop: 0, visibleHeight: 900 }),
+    "t1",
+    "article top below the line keeps the previous Turn (heading already passed)",
+  );
+
+  // Time-only boundary (no heading): the article top IS the anchor. Same
+  // geometry as above but the boundary is a time-only change.
+  assert.equal(
+    selectLookBoundaryTurnId({ boundaries: articleTopBoundaries, visibleTop: 0, visibleHeight: 900 }),
+    "t1",
+    "time-only boundary uses article top: not yet passed",
+  );
 });
 
 test("look fade math: progress, tone interpolation, painting opacities, interruption", () => {
@@ -1527,37 +1577,6 @@ test("look fade math: progress, tone interpolation, painting opacities, interrup
     "--a": "#000000",
     "--b": "#ffffff",
   });
-
-  // Painting cross-fade opacities: outgoing fades to 0, incoming fades from 0
-  // to its target. A neutral destination (hasIncoming false) fades out only.
-  assert.deepEqual(
-    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 0 }),
-    {
-      outgoing: 0.38,
-      incoming: 0,
-    },
-  );
-  assert.deepEqual(
-    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 0.5 }),
-    {
-      outgoing: 0.19,
-      incoming: 0.18,
-    },
-  );
-  assert.deepEqual(
-    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0.36, hasIncoming: true, t: 1 }),
-    {
-      outgoing: 0,
-      incoming: 0.36,
-    },
-  );
-  assert.deepEqual(
-    lookFadePaintingOpacities({ fromOpacity: 0.38, toOpacity: 0, hasIncoming: false, t: 0.5 }),
-    {
-      outgoing: 0.19,
-      incoming: 0,
-    },
-  );
 
   // Interruption: a new target mid-fade starts from the currently visible
   // interpolated state, not from the old fade's endpoints.

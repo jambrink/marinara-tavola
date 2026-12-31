@@ -459,8 +459,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [selectedPageKey, setSelectedPageKey] = useState<string | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   // Look-turn boundary selection: the last scene/time boundary whose article
-  // top has passed LOOK_BOUNDARY_RATIO of the visible viewport (beam.html's
-  // ~55% rule). Separate from activeTurnId (35% stage line, used for
+  // top has passed LOOK_BOUNDARY_RATIO of the visible viewport. Separate from activeTurnId (35% stage line, used for
   // reading-earlier detection and the rail highlight) and from read-mark
   // selection (50% scroller).
   const [lookBoundaryTurnId, setLookBoundaryTurnId] = useState<string | null>(null);
@@ -1278,10 +1277,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       setActiveTurnId((previous) => (previous === nextId ? previous : nextId));
 
       // Look-turn boundary selection: the last scene/time boundary whose
-      // article top has passed LOOK_BOUNDARY_RATIO of the VISIBLE viewport
-      // (beam.html's ~55% rule). The visible area is the scroller's client
-      // rect clipped to the visual viewport, so the masthead and host chrome
-      // never shift the line. Location and time-only boundaries both count.
+      // rendered anchor has passed LOOK_BOUNDARY_RATIO of the VISIBLE
+      // viewport. The anchor is the scene heading top when a heading exists
+      // (location change), else the article top (time-only change). The
+      // visible area is the scroller's client rect clipped to the visual
+      // viewport, so the masthead and host chrome never shift the line.
       const turns = lookBoundaryTurnsRef.current;
       if (turns.length > 0) {
         const boundaryIndexes = new Set(lookBoundaryIndexes(turns));
@@ -1300,9 +1300,17 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             const article = articles[i];
             const turn = turns[i];
             if (!article || !turn) continue;
+            // The scene heading renders as a sibling BEFORE the article, so
+            // on a location change it crosses the line before the article
+            // top does. Use the heading top when present; time-only
+            // boundaries (no heading) use the article top.
+            const heading = scroller.querySelector<HTMLElement>(
+              `.scene-head[data-turn-id="${CSS.escape(turn.id)}"]`,
+            );
+            const anchor = heading ?? article;
             boundaries.push({
               turnId: turn.id,
-              top: article.getBoundingClientRect().top,
+              top: anchor.getBoundingClientRect().top,
             });
           }
           const nextLookId = selectLookBoundaryTurnId({
@@ -2423,7 +2431,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const recordsFailureTarget = recordsFailureCorrectionTarget(headTurnView?.stateAfter);
   const planOutputExhausted = planOutputExhaustedNotice(headTurnView?.stateAfter);
 
+  // ambientTurn feeds sceneBarTurn (masthead, Here & Now, dock) and keeps the
+  // original activeTurnId reading line (35% stage). The look Turn uses a
+  // separate lookBoundaryTurn from the 55% visible-viewport boundary rule.
   const ambientTurn =
+    currentPage?.turns.find((turn) => turn.id === activeTurnId) ??
+    (isLiveView
+      ? (currentPage?.turns[currentPage.turns.length - 1] ?? null)
+      : (currentPage?.turns[0] ?? null));
+  const lookBoundaryTurn =
     currentPage?.turns.find((turn) => turn.id === lookBoundaryTurnId) ??
     (isLiveView
       ? (currentPage?.turns[currentPage.turns.length - 1] ?? null)
@@ -3376,22 +3392,23 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource),
     [artPlan, fetchedArtBySource],
   );
-  // Hour tone and the painting layer follow the Turn at the reading line
-  // (selectLookTurn); masthead, Here & Now and the dock keep sceneBarTurn.
-  // Changes settle so scrolling across a boundary does not flicker the
-  // palette; initial load, jumps and reduced motion apply instantly.
+  // Hour tone and the painting layer follow the look-boundary Turn at 55% of
+  // the visible viewport (selectLookTurn); masthead, Here & Now and the dock
+  // keep sceneBarTurn from the original activeTurnId reading line. Changes
+  // settle so scrolling across a boundary does not flicker the palette;
+  // initial load, jumps and reduced motion apply instantly.
   const lookTurn = useMemo(
     () =>
       selectLookTurn({
         isLiveView,
         instantStaged: isHeadInstantStaged,
         instantPreStagedTurn: preStagedTurn,
-        readingLineTurn: ambientTurn,
+        readingLineTurn: lookBoundaryTurn,
         readingLineIsUnreadLatest: Boolean(
           latestLiveTurnHidden &&
-          ambientTurn !== null &&
+          lookBoundaryTurn !== null &&
           latestReaderTurn !== null &&
-          ambientTurn.id === latestReaderTurn.id,
+          lookBoundaryTurn.id === latestReaderTurn.id,
         ),
         latestTurnId: isLiveView ? (latestReaderTurn?.id ?? null) : null,
         latestProjectedTurn:
@@ -3404,7 +3421,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       isLiveView,
       isHeadInstantStaged,
       preStagedTurn,
-      ambientTurn,
+      lookBoundaryTurn,
       latestLiveTurnHidden,
       latestReaderTurn,
       correctionArtBinding,
@@ -3415,9 +3432,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [appliedLookTurn, setAppliedLookTurn] = useState<ReaderTurnView | null>(lookTurn);
   const appliedLookTurnRef = useRef<ReaderTurnView | null>(appliedLookTurn);
   const lookInitialLoadRef = useRef(appliedLookTurn === null);
-  // Tracks whether the current look change applies instantly (initial load,
-  // jump, reduced motion) or cross-fades for LOOK_FADE_MS after the settle.
-  const lookFadeInstantRef = useRef(true);
+  // Instant semantics are independent for tone and painting: each effect
+  // consumes its own ref so one effect clearing its flag cannot make the
+  // other fade on an initial load or jump. Both refs are set together by the
+  // appliedLookTurn effect below.
+  const toneFadeInstantRef = useRef(true);
+  const paintingFadeInstantRef = useRef(true);
   useEffect(() => {
     if (appliedLookTurnRef.current === lookTurn) return;
     const instant = lookTurnChangeAppliesInstantly({
@@ -3425,7 +3445,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       isInitialLoad: lookInitialLoadRef.current,
       isAfterJump: Date.now() < lookInstantUntilRef.current,
     });
-    lookFadeInstantRef.current = instant;
+    toneFadeInstantRef.current = instant;
+    paintingFadeInstantRef.current = instant;
     const apply = () => {
       appliedLookTurnRef.current = lookTurn;
       setAppliedLookTurn(lookTurn);
@@ -3514,11 +3535,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (!el) return;
     const targetVars = tone.vars;
     cancelAnimationFrame(toneFadeRafRef.current);
-    const instant = lookFadeInstantRef.current || reducedMotion;
+    const instant = toneFadeInstantRef.current || reducedMotion;
     if (instant) {
       for (const [key, value] of Object.entries(targetVars)) el.style.setProperty(key, value);
       appliedVarsRef.current = targetVars;
-      lookFadeInstantRef.current = false;
+      toneFadeInstantRef.current = false;
       return;
     }
     const fromVars = appliedVarsRef.current ?? targetVars;
@@ -3549,7 +3570,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const layerA = paintingLayerARef.current;
     const layerB = paintingLayerBRef.current;
     if (!layerA || !layerB) return;
-    const instant = lookFadeInstantRef.current || reducedMotion;
+    const instant = paintingFadeInstantRef.current || reducedMotion;
     const activeLayer = activePaintingLayerRef.current === "a" ? layerA : layerB;
     const inactiveLayer = activePaintingLayerRef.current === "a" ? layerB : layerA;
 
@@ -3575,6 +3596,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         inactiveLayer.removeAttribute("data-asset-id");
       }
       appliedPaintingUrlRef.current = targetUrl;
+      paintingFadeInstantRef.current = false;
       return;
     }
 
