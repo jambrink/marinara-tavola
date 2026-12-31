@@ -1815,6 +1815,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             deliberate: intent.deliberate,
             clientHeight: current.clientHeight,
             scrollHeight: current.scrollHeight,
+            // Read after the intent state assignment above, so this frame's
+            // own input events count as fresh.
+            inputSeq: scrollIntentRef.current.inputSeq,
           }).state;
         }
         measureScrollState();
@@ -3058,6 +3061,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       storyEndBottomPx,
       scrollerClientHeight,
       scrollTop,
+      inputSeq: scrollIntentRef.current.inputSeq,
     });
   }, [isLiveView, campaignTab]);
 

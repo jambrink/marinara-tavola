@@ -3680,6 +3680,152 @@ test("send following: a layout clamp under the guard does not cancel, a delibera
   assert.equal(slow.cancelled, true, "the next 7px accumulates past the threshold and cancels");
 });
 
+test("send following: fresh real input cancels through consecutive size-changing frames, layout-only frames never do", () => {
+  // During a followed wait the waiting status/timer can change the scroller
+  // size on consecutive frames. Layout-only size changes must never cancel,
+  // but a sustained real upward gesture must still cancel within a few input
+  // frames: explicit fresh real-input evidence (the input count grew since
+  // the previous observation) takes precedence over size-change suppression.
+  let s = initialScrollIntentState();
+  for (let i = 0; i < 5; i += 1) s = noteRealScrollInput(s, 1000 + i * 80);
+  const followed = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 460,
+    scrollTop: 3238,
+    inputSeq: s.inputSeq,
+  });
+  assert.equal(followed.following, true);
+  assert.equal(followed.scrollRun.lastInputSeq, 5, "the capture seeds the input count at send time");
+
+  // The send hides the dock hint: the scroller grows and the browser clamps
+  // scrollTop upward. No input arrived since the capture, so the count is
+  // unchanged and the clamp re-syncs without cancelling, even classified
+  // deliberate inside the real-input window.
+  let follow = noteSendFollowScroll({
+    state: followed,
+    scrollTop: 3158,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3698,
+    inputSeq: s.inputSeq,
+  });
+  assert.equal(follow.cancelled, false, "the clamp does not cancel");
+  follow = noteSendFollowScroll({
+    state: follow.state,
+    scrollTop: 3319,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3859,
+    inputSeq: s.inputSeq,
+  });
+  assert.equal(follow.cancelled, false, "the anchoring push does not cancel");
+  assert.equal(follow.state.following, true);
+
+  // Consecutive size-changing frames during the held wait (the waiting
+  // timer/phase text changes the block height each frame) with no input:
+  // layout-only, so any number of them never cancels.
+  let layout = follow.state;
+  for (let i = 0; i < 6; i += 1) {
+    const r = noteSendFollowScroll({
+      state: layout,
+      scrollTop: 3319,
+      deliberate: true,
+      clientHeight: 540,
+      scrollHeight: 3859 + (i + 1) * 7,
+      inputSeq: s.inputSeq,
+    });
+    assert.equal(r.cancelled, false, `layout-only size-change frame ${i + 1} does not cancel`);
+    layout = r.state;
+  }
+  assert.equal(layout.following, true, "the follow survives any number of layout-only frames");
+
+  // A sustained real upward wheel during those size-changing frames: each
+  // wheel event increments the input count, so each frame is fresh and the
+  // gesture cancels on the first or within at most 3 real-input frames.
+  let gesture = layout;
+  let cancelledAt = -1;
+  for (let i = 0; i < 3; i += 1) {
+    s = noteRealScrollInput(s, 2000 + i * 80);
+    const r = noteSendFollowScroll({
+      state: gesture,
+      scrollTop: 3319 - (i + 1) * 40,
+      deliberate: true,
+      clientHeight: 540,
+      scrollHeight: 3859 + (7 + i) * 7,
+      inputSeq: s.inputSeq,
+    });
+    if (r.cancelled && cancelledAt < 0) cancelledAt = i + 1;
+    gesture = r.state;
+  }
+  assert.ok(
+    cancelledAt >= 1 && cancelledAt <= 3,
+    `the sustained gesture cancels within 3 real-input frames (cancelled at frame ${cancelledAt})`,
+  );
+  assert.equal(gesture.following, false);
+  assert.equal(gesture.revealPending, false);
+  assert.equal(gesture.ordinaryPending, true, "the ordinary marker survives cancellation");
+
+  // One input event is fresh on exactly one frame: a single small wheel in a
+  // size-changing frame accumulates once, and later layout-only size changes
+  // must not re-trigger freshness from that same event.
+  const followed2 = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 460,
+    scrollTop: 3238,
+    inputSeq: 5,
+  });
+  let single = noteSendFollowScroll({
+    state: followed2,
+    scrollTop: 3233,
+    deliberate: true,
+    clientHeight: 460,
+    scrollHeight: 3705,
+    inputSeq: 6,
+  });
+  assert.equal(single.cancelled, false, "a 5px fresh gesture stays under the threshold");
+  assert.equal(single.state.scrollRun.upwardPx, 5);
+  single = noteSendFollowScroll({
+    state: single.state,
+    scrollTop: 3153,
+    deliberate: true,
+    clientHeight: 460,
+    scrollHeight: 3800,
+    inputSeq: 6,
+  });
+  assert.equal(single.cancelled, false, "the consumed input event does not cancel on later layout frames");
+  assert.equal(single.state.scrollRun.upwardPx, 5, "layout frames keep but do not grow the accumulation");
+
+  // Touch input marks freshness the same way: a touch event after the capture
+  // makes the next size-changing frame fresh.
+  let t = initialScrollIntentState();
+  t = noteTouchScrollSession(t, true, 3000);
+  const followedTouch = captureOrdinarySendFollow({
+    state: initialSendFollowState(),
+    canCapture: true,
+    distFromBottom: 0,
+    storyEndBottomPx: null,
+    scrollerClientHeight: 460,
+    scrollTop: 3238,
+    inputSeq: t.inputSeq,
+  });
+  t = noteTouchScrollSession(t, true, 3080);
+  const touchFrame = noteSendFollowScroll({
+    state: followedTouch,
+    scrollTop: 3198,
+    deliberate: true,
+    clientHeight: 540,
+    scrollHeight: 3698,
+    inputSeq: t.inputSeq,
+  });
+  assert.equal(touchFrame.cancelled, true, "a fresh touch frame cancels through a size change");
+});
+
 // ---------------------------------------------------------------------------
 // Item 5: the sign pure rules.
 // ---------------------------------------------------------------------------

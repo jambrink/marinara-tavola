@@ -7040,6 +7040,10 @@ export interface SendFollowScrollRun {
   // scroller, or scroll anchoring when content inserts), not by a gesture.
   lastClientHeight: number | null;
   lastScrollHeight: number | null;
+  // Last observed real-input count. A frame whose count is higher than this
+  // carried fresh real input, so its movement is a gesture even when the
+  // scroller size also changed in the same frame.
+  lastInputSeq: number | null;
   // Accumulated consecutive deliberate upward movement in px.
   upwardPx: number;
 }
@@ -7054,7 +7058,13 @@ export interface SendFollowState {
 export function initialSendFollowState(): SendFollowState {
   return {
     following: false,
-    scrollRun: { lastScrollTop: null, lastClientHeight: null, lastScrollHeight: null, upwardPx: 0 },
+    scrollRun: {
+      lastScrollTop: null,
+      lastClientHeight: null,
+      lastScrollHeight: null,
+      lastInputSeq: null,
+      upwardPx: 0,
+    },
     revealPending: false,
     ordinaryPending: false,
   };
@@ -7070,6 +7080,7 @@ export function captureOrdinarySendFollow(input: {
   storyEndBottomPx: number | null;
   scrollerClientHeight: number;
   scrollTop: number;
+  inputSeq?: number;
 }): SendFollowState {
   const follow =
     input.canCapture &&
@@ -7088,6 +7099,7 @@ export function captureOrdinarySendFollow(input: {
       lastScrollHeight: input.canCapture
         ? input.distFromBottom + input.scrollTop + input.scrollerClientHeight
         : null,
+      lastInputSeq: input.canCapture ? (input.inputSeq ?? null) : null,
       upwardPx: 0,
     },
     revealPending: follow,
@@ -7110,16 +7122,21 @@ export function cancelSendFollowForNavigation(state: SendFollowState): SendFollo
 // layout movement only re-syncs the position baseline: it never accumulates
 // and never cancels. A frame where the scroller viewport or content height
 // changed is layout movement by definition (a dock-resize clamp or scroll
-// anchoring), so it re-syncs and never cancels even inside the real-input
-// window — that window cannot tell an input-caused scroll from a layout clamp
-// that lands inside it. Cancellation clears the follow and the pending reveal
-// but keeps the ordinary-send marker.
+// anchoring), so it re-syncs and never cancels — UNLESS fresh real input
+// arrived since the previous observation (the input count grew): explicit
+// fresh real-input evidence takes precedence over size-change suppression, so
+// a sustained upward gesture still cancels within a few input frames even
+// while waiting content changes the scroller size on consecutive frames.
+// Layout-only size changes (no input since the last observation) never
+// cancel. Cancellation clears the follow and the pending reveal but keeps the
+// ordinary-send marker.
 export function noteSendFollowScroll(input: {
   state: SendFollowState;
   scrollTop: number;
   deliberate: boolean;
   clientHeight?: number;
   scrollHeight?: number;
+  inputSeq?: number;
   cancelPx?: number;
 }): { state: SendFollowState; cancelled: boolean } {
   const state = input.state;
@@ -7127,6 +7144,11 @@ export function noteSendFollowScroll(input: {
   const previous = run.lastScrollTop;
   const clientHeight = input.clientHeight ?? run.lastClientHeight;
   const scrollHeight = input.scrollHeight ?? run.lastScrollHeight;
+  // Every observation consumes the input evidence it saw, so one input event
+  // counts as fresh on exactly one frame.
+  const lastInputSeq = input.inputSeq ?? run.lastInputSeq;
+  const freshRealInput =
+    input.inputSeq != null && run.lastInputSeq != null && input.inputSeq > run.lastInputSeq;
   if (previous === null) {
     return {
       state: {
@@ -7135,6 +7157,7 @@ export function noteSendFollowScroll(input: {
           lastScrollTop: input.scrollTop,
           lastClientHeight: clientHeight,
           lastScrollHeight: scrollHeight,
+          lastInputSeq,
           upwardPx: 0,
         },
       },
@@ -7147,7 +7170,7 @@ export function noteSendFollowScroll(input: {
     clientHeight !== null &&
     scrollHeight !== null &&
     (clientHeight !== run.lastClientHeight || scrollHeight !== run.lastScrollHeight);
-  if (sizeChanged) {
+  if (sizeChanged && !freshRealInput) {
     return {
       state: {
         ...state,
@@ -7155,6 +7178,7 @@ export function noteSendFollowScroll(input: {
           lastScrollTop: input.scrollTop,
           lastClientHeight: clientHeight,
           lastScrollHeight: scrollHeight,
+          lastInputSeq,
           upwardPx: run.upwardPx,
         },
       },
@@ -7169,6 +7193,7 @@ export function noteSendFollowScroll(input: {
           lastScrollTop: input.scrollTop,
           lastClientHeight: clientHeight,
           lastScrollHeight: scrollHeight,
+          lastInputSeq,
           upwardPx: run.upwardPx,
         },
       },
@@ -7185,6 +7210,7 @@ export function noteSendFollowScroll(input: {
           lastScrollTop: input.scrollTop,
           lastClientHeight: clientHeight,
           lastScrollHeight: scrollHeight,
+          lastInputSeq,
           upwardPx: 0,
         },
       },
@@ -7202,6 +7228,7 @@ export function noteSendFollowScroll(input: {
         lastScrollTop: input.scrollTop,
         lastClientHeight: clientHeight,
         lastScrollHeight: scrollHeight,
+        lastInputSeq,
         upwardPx: cancelled ? 0 : upwardPx,
       },
     },
@@ -7263,6 +7290,11 @@ export interface ScrollIntentState {
   suppressedUntilMs: number;
   // True while a touch scroll session is active (touchstart to touchend).
   touchSession: boolean;
+  // Count of real input events observed. A send-follow observation compares
+  // this against the count it last recorded: a higher count means real input
+  // arrived since that observation, which is exact per-frame freshness no
+  // timestamp window can express.
+  inputSeq: number;
 }
 
 export function initialScrollIntentState(): ScrollIntentState {
@@ -7270,6 +7302,7 @@ export function initialScrollIntentState(): ScrollIntentState {
     lastRealInputAtMs: Number.NEGATIVE_INFINITY,
     suppressedUntilMs: Number.NEGATIVE_INFINITY,
     touchSession: false,
+    inputSeq: 0,
   };
 }
 
@@ -7277,7 +7310,12 @@ export function initialScrollIntentState(): ScrollIntentState {
 // Real input always wins over suppression (a user wheel cancels a smooth
 // programmatic scroll, and their scroll is deliberate).
 export function noteRealScrollInput(state: ScrollIntentState, nowMs: number): ScrollIntentState {
-  return { ...state, lastRealInputAtMs: nowMs, suppressedUntilMs: Number.NEGATIVE_INFINITY };
+  return {
+    ...state,
+    lastRealInputAtMs: nowMs,
+    suppressedUntilMs: Number.NEGATIVE_INFINITY,
+    inputSeq: state.inputSeq + 1,
+  };
 }
 
 export function noteTouchScrollSession(
@@ -7286,8 +7324,8 @@ export function noteTouchScrollSession(
   nowMs: number,
 ): ScrollIntentState {
   return active
-    ? { ...state, touchSession: true, lastRealInputAtMs: nowMs }
-    : { ...state, touchSession: false, lastRealInputAtMs: nowMs };
+    ? { ...state, touchSession: true, lastRealInputAtMs: nowMs, inputSeq: state.inputSeq + 1 }
+    : { ...state, touchSession: false, lastRealInputAtMs: nowMs, inputSeq: state.inputSeq + 1 };
 }
 
 // Mark a programmatic scroll before it moves the position. Smooth scrolls get
