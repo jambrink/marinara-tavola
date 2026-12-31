@@ -98,7 +98,7 @@ async function callSummary(page) {
     };
   });
 }
-// The fake gateway's generate calls with the request shape the item 9 proofs assert.
+
 async function generateCalls(page) {
   return page.evaluate(() => (window.__cp8Calls ?? []).filter((call) => call.kind === "generate"));
 }
@@ -166,7 +166,7 @@ async function currentPlaceAssetId(ctx, campaignId) {
   assert.equal(art.status, 200);
   return art.json.place?.assetId ?? null;
 }
-// Painted output: positive opacity plus a real Tavola asset background on the always-mounted dual layers.
+
 async function paintingLayerState(element, assetId = null) {
   return element.evaluate((host, expected) => {
     const ui = host.shadowRoot?.querySelector(".play-ui");
@@ -273,14 +273,21 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     }
   });
   const results = { pageErrors, consoleErrors, expectedConsoleErrors };
+  const screenshots = [];
+  const capture = async (name) => {
+    await browserProof.dismissToasts(page).catch(() => undefined);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
+    screenshots.push(name);
+  };
+  results.screenshots = screenshots;
   try {
     await page.goto(ctx.engineBase + "/", { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(page);
     await browserProof.ensureTavolaOpen(page);
     await browserProof.waitForTavolaScreen(page);
     await openActiveCampaign(page, campaignId);
-    // Select the existing local image model through the real shared picker. The picker opens on the first
-    // account group, not necessarily this flow's; fill the search box, then click Search all accounts if offered.
+    // Select the image model through the shared picker; fill search, click Search all accounts if offered.
     const imageConnectionName = cp7.imageConnectionName ?? "CP8 Foundation Image Model";
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-connection-picker"]').click();
@@ -356,6 +363,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       return shown.length > 0 && shown === expected;
     });
     assert.equal(exactReviewPrompt, true, "shown final prompt is exactly Tavola's previewed override");
+    await capture("cp8-linked-portrait-prompt-review.png");
     await element.locator('[data-testid="paint-confirm-request"]').click();
     await element.locator('[data-testid="paint-dialog"]').waitFor({ state: "detached", timeout: 20_000 });
     summary = await callSummary(page);
@@ -366,8 +374,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       summary.last.referenceCount >= 1 && summary.last.referenceCount <= 4,
       "linked portrait uses bounded optional references",
     );
-    // Item 9 one-image: reserve requests three-quarter, gateway request is tavola-figure 768x1152,
-    // committed asset is figure/three-quarter — not merely purpose or prompt equality.
+    // Item 9 one-image: reserve three-quarter, request tavola-figure 768x1152, commit figure/three-quarter.
     const linkedReservation = reservationRequests.at(-1);
     assert.deepEqual(linkedReservation.framing, "three-quarter", "one-image reserve requests three-quarter");
     assert.equal(linkedReservation.referenceAssetId, null);
@@ -547,6 +554,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     assert.ok(measuredGrade.opacity > 0 && measuredGrade.backgroundImage);
     assert.ok(measuredGrade.filter.includes("brightness"));
     results.measuredPainting = measuredGrade;
+    await capture("cp8-measured-place-painting.png");
     // Exact-place miss: existing pool choices come first and assign without a call.
     detail = await readCampaignDetail(ctx, campaignId);
     const correction = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
@@ -644,8 +652,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     assert.deepEqual(await callSummary(page), beforeReviewClose, "review close makes no generation call");
     results.closeDuringReview = { closed: true, generationCalls: 0 };
     await restartAndReopen(ctx, page, setConsolePhase, campaignId);
-    // Close, Escape, and Art Off reach the same explicit discard decision for one held paid request.
-    // Confirmed discard stops heartbeat; the late result cannot commit. Reopening paints a different target.
+    // Close/Escape/Art Off share one discard; confirmed stops heartbeat, late result cannot commit.
     const beforeDiscardAsset = await currentPlaceAssetId(ctx, campaignId);
     const beforeDiscardCalls = await callSummary(page);
     await setReview(page, false);
@@ -898,9 +905,8 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       setConsolePhase("watched");
     }
 
-    // Item 9 two-image: one real person sequence through the Tavola settings UI (Two images) and the
-    // existing Paint dialog/fake gateway. Full-body fails once; binding partial-failure copy shows,
-    // head stays committed with no automatic retry; manual retry commits only the full body. Restored in finally.
+    // Item 9 two-image: real sequence via Tavola settings UI + Paint dialog/fake gateway. Full-body fails
+    // once; partial-failure copy shows, head kept, no auto retry; manual retry commits only full body.
     const settingsSnapshot = await snapshotTavolaSettings(ctx);
     let twoImageError = null;
     try {
@@ -961,6 +967,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         "no automatic retry follows the failure",
       );
       assert.equal(await page.evaluate(() => window.__cp8MaxInFlight), 1, "only one generation in flight");
+      await capture("cp8-two-image-partial-failure.png");
       // The head committed first; the full-body reserve names it and carries its exact reference bytes.
       const artAfterHead = await storedArt(ctx, campaignId, assetsBeforeTwoImage + 1);
       const twoImageReservations = reservationRequests.slice(reservationsBeforeTwoImage);
@@ -1130,8 +1137,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     await context.close().catch(() => undefined);
   }
 }
-// Selectable step entry: builds its own art foundation through setupCp8ArtFoundation, then runs
-// the generation proof against the deterministic image-gateway fake.
+// Step entry: builds art foundation via setupCp8ArtFoundation, then runs the proof against the fake gateway.
 export async function runCp8Step(ctx) {
   const foundation = await ctx.phase(
     "foundation-setup",
@@ -1144,5 +1150,6 @@ export async function runCp8Step(ctx) {
   return {
     summary: proof.summary,
     cp8: proof,
+    screenshots: proof.screenshots ?? [],
   };
 }

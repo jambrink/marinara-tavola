@@ -256,9 +256,7 @@ async function selectImageConnectionInPicker(page, element, connectionName, butt
   await element.locator(`[data-testid="${buttonTestId}"]`).click();
   const dialog = page.locator(".connection-picker-dialog").first();
   await dialog.waitFor({ state: "visible", timeout: 20_000 });
-  // The picker opens on the first account group, not necessarily this flow's account.
-  // Fill the search box first; no match offers a "Search all accounts" button that
-  // switches to the cross-account pane. Click it, then pick the row.
+  // Picker opens on the first account group, not necessarily this flow's; fill search, click Search all accounts if offered.
   const search = dialog.locator("[data-switcher-search]").first();
   await search.waitFor({ state: "visible", timeout: 10_000 });
   await search.fill(connectionName);
@@ -291,8 +289,7 @@ async function selectNarratorViaSetupPicker(page, element) {
     .locator('[data-testid="setup-connection-required"]')
     .waitFor({ state: "detached", timeout: 15_000 });
 }
-// Waits for a prose speaker face's crop style to land, then reads the loaded <img>
-// natural size, face box client size, and the inline crop geometry computed from them.
+// Waits for the crop style, then reads natural size, face box client size, and inline crop geometry.
 async function waitFaceCropGeometry(element, turnId) {
   await waitForCondition(
     async () =>
@@ -318,8 +315,7 @@ async function waitFaceCropGeometry(element, turnId) {
     };
   }, turnId);
 }
-// Asserts the read inline geometry equals the pure top-38% faceCrop for the real natural
-// size inside the real face box: absolute, top-aligned, centred, scaled past the box.
+// Asserts inline geometry equals pure top-38% faceCrop: absolute, top-aligned, centred, scaled past box.
 function assertFaceCropGeometry(geometry, expectedNatural, label) {
   assert.deepEqual(geometry.natural, expectedNatural, `${label}: natural size is the seeded painting`);
   const crop = faceCrop(geometry.natural[0], geometry.natural[1], {
@@ -436,8 +432,7 @@ export async function runCp7ArtProof(ctx) {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
     await browserProof.backToCampaigns(page);
-    // No global-defaults reset: this flow picks connections explicitly in Setup; flows that
-    // exercise global defaults restore prior values in a finally block.
+    // No global-defaults reset: this flow picks connections explicitly; others restore in finally.
     await browserProof.newCampaignViaUi(page);
     const costCopy = (
       (await element.locator('[data-testid="setup-art-cost-copy"]').textContent()) ?? ""
@@ -1112,8 +1107,7 @@ export async function runCp7ArtProof(ctx) {
         marginBadges: rows.reduce((n, r) => n + r.querySelectorAll(".art-open-badge").length, 0),
       };
     }, nerissa.name);
-    // The gate above already proves every margin avatar is a loaded 60x60 box; these pin the
-    // round shape and that margin rows are not lightbox triggers.
+    // Gate above proves 60x60 boxes; these pin round shape and no lightbox trigger on margin rows.
     assert.equal(marginBaseline.avatarRadius, "50%", "margin face border-radius 50% (circle not oval)");
     assert.equal(marginBaseline.marginBadges, 0, "margin who-row carries no open badge");
     ctx.assertions?.record("cp7_art.settings_links", "pass");
@@ -1472,11 +1466,9 @@ export async function runCp7ArtProof(ctx) {
       openingTurnId,
       "line B head starts at fork opening Turn",
     );
-    // Seed explicit portrait assignment on npc:1 at lineATurnId, place painting for PLACE_KEY,
-    // and a stored raw link on hidden NPC (server public view and /art still hide it).
-    // The three-quarter figure at openingTurnId (non-768x1152) is Nerissa's face on the
-    // opening and line B chains and leads her lightbox figureUrls; inserted first in
-    // assignments so the line A portrait still wins on its own line (walks from the end).
+    // Seed portrait assignment on npc:1 at lineATurnId, place painting for PLACE_KEY, raw link on hidden NPC.
+    // The 120x200 three-quarter figure at openingTurnId is Nerissa's face on opening+line B chains and
+    // leads her lightbox figureUrls; inserted first so the line A portrait still wins on its own line.
     const portraitAssetId = randomUUID();
     const placeAssetId = randomUUID();
     const hiddenPortraitAssetId = randomUUID();
@@ -1487,8 +1479,7 @@ export async function runCp7ArtProof(ctx) {
     const figureAssetPath = campaignArtFilePath(campaignId, figureAssetId, "image/png");
     const FIGURE_NATURAL = { width: 120, height: 200 };
     // Engine file-table writes are debounced in memory before reaching shard files.
-    // Confirm on-disk Progress and Campaign rows include the line create and latest
-    // Campaign revision before force-stopping Engine for offline seeding.
+    // Confirm on-disk rows include the line create and latest revision before force-stopping Engine.
     const campaignUuid = campaignId.slice(campaignId.lastIndexOf(":") + 1);
     const progressRowId = `tavola:progress:${campaignUuid}`;
     const serverBeforeOffline = await readCampaignDetail(ctx, campaignId);
@@ -1513,8 +1504,7 @@ export async function runCp7ArtProof(ctx) {
     );
     watchConsole = false;
     await stopEngineForOfflineWork(ctx);
-    // The linked owner's full-body sprite joins the sprite dir only now, after the
-    // Part 3 fallback phases, so those keep their sprite-then-avatar candidate order.
+    // Full-body sprite joins only now, after Part 3 fallback phases, to preserve candidate order.
     await writeCharacterSprite(ctx, charA.id, "full_neutral.png");
     for (const [relPath, png] of [
       [portraitAssetPath, makeTestPng(100, 140, [160, 60, 80])],
@@ -1589,9 +1579,8 @@ export async function runCp7ArtProof(ctx) {
     engineInAdminMode = false;
     // Public hidden-link projection is pinned by tests/art-host.test.mjs
     // ("npcLinks stay hidden in public responses until introduction").
-    // Explicit-assignment source priority and ancestry are pinned by tests/art-host.test.mjs
-    // (source priority, cross-line ancestry, sourceTurnId ancestry). The offline seeding
-    // itself stays verified end-to-end through the place painting banner and correction-head drawer.
+    // Source priority and ancestry are pinned by tests/art-host.test.mjs; offline seeding is verified
+    // end-to-end through the place painting banner and correction-head drawer.
     // Earlier-Turn source resolution is pinned by tests/art-host.test.mjs
     // (source priority and sourceTurnId ancestry).
     // Write line B Turn at same normalized place on the other line via UI (line B already active).
@@ -1623,9 +1612,8 @@ export async function runCp7ArtProof(ctx) {
     );
     const lineBTurnId = afterLineB.progress.headTurnId;
     assert.equal(placeKeyForLocation(afterLineB.headTurn?.stateAfter?.scene?.location), PLACE_KEY);
-    // Cross-line place reuse stays verified visually below (scene painting banner on line B)
-    // and in the Part 6 admin media <img> proof; /art place-route ancestry rules are pinned
-    // by tests/art-host.test.mjs.
+    // Cross-line place reuse is verified visually below and in the Part 6 admin proof; /art place-route
+    // ancestry rules are pinned by tests/art-host.test.mjs.
     // Play shows scene heading painting banner for line B and no portrait assignment from line A for npc:1 on line B.
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
@@ -1833,8 +1821,7 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(faceChecks.q1.width, 112, "desktop speaker face is r20 large width");
     assert.equal(faceChecks.q1.height, 140, "desktop speaker face is r20 large height");
     assert.equal(faceChecks.q1.float, "left", "desktop speaker face floats beside dialogue");
-    // Real-size crop on desktop: the seeded three-quarter figure is a 120x200 painting (not the
-    // requested 768x1152); the loaded <img> inline geometry must equal the pure top-38% faceCrop.
+    // Desktop crop: seeded 120x200 figure (not 768x1152); loaded img inline geometry equals pure faceCrop.
     const desktopCrop = assertFaceCropGeometry(
       await waitFaceCropGeometry(element, lineBTurnId),
       [FIGURE_NATURAL.width, FIGURE_NATURAL.height],
@@ -1865,9 +1852,8 @@ export async function runCp7ArtProof(ctx) {
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-speaker-faces-desktop-1440.png");
     // The Play face button opens the ArtLightbox in figure mode on its current candidate.
-    // Item 9: the newest three-quarter figure leads figureUrls and is the image actually shown;
-    // the linked owner's full-body sprite follows, then the face sources. The /art list semantics
-    // are host-pinned; the browser proof is which candidate the lightbox actually shows and walks.
+    // Item 9: newest figure leads figureUrls and is shown; full-body sprite follows, then face sources.
+    // /art list semantics are host-pinned; browser proof is which candidate the lightbox shows and walks.
     const nerissaArt = artForSpeakerFace.json.portraits[nerissaId];
     const figureAssetUrl = artAssetRouteUrl(campaignId, figureAssetId);
     assert.equal(nerissaArt.urls[0], figureAssetUrl, "line B face leads with the seeded figure");
@@ -1876,6 +1862,10 @@ export async function runCp7ArtProof(ctx) {
         `/api/sprites/${encodeURIComponent(charA.id)}/file/full_neutral.png`,
       ),
       `figureUrls second candidate is the linked full-body sprite: ${nerissaArt.figureUrls[1]}`,
+    );
+    assert.ok(
+      nerissaArt.figureUrls.length >= 3,
+      `figureUrls has face sources after the full-body sprite: ${JSON.stringify(nerissaArt.figureUrls)}`,
     );
     const faceButton = element.locator(
       `article[data-turn-id="${lineBTurnId}"] button.voice-face.figure-open[data-q="1"]`,
@@ -1895,8 +1885,7 @@ export async function runCp7ArtProof(ctx) {
       { figure: true, src: figureAssetUrl, fit: "contain", badges: 0 },
       "face lightbox: figure mode, the newest figure is the image shown, object-fit contain, no open badge",
     );
-    // Failure walking: with the figure request aborted the lightbox walks to the linked full-body
-    // sprite, then to the face sources (expression sprite), keeping object-fit contain.
+    // Failure walking: aborted figure walks to full-body sprite, then face sources, object-fit contain.
     const blocked = new Set();
     await page.route("**/*", (route) => {
       const pathname = new URL(route.request().url()).pathname;
