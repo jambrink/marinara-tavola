@@ -314,6 +314,17 @@ export function SpeakerFace({
     }
   }, [activeUrl]);
 
+  // An already-complete cached image may finish loading before the onLoad
+  // handler attaches, so measure its real natural size here as well — the same
+  // honest complete/naturalWidth path SpeakerPortrait uses. No fixed delay.
+  useEffect(() => {
+    if (activeUrl === null) return;
+    const img = boxRef.current?.querySelector("img") ?? null;
+    if (img && img.complete && img.naturalWidth > 0) {
+      noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight);
+    }
+  }, [activeUrl, signature, noteNaturalSize]);
+
   if (!activeUrl) return null;
 
   const handleImgError = () => {

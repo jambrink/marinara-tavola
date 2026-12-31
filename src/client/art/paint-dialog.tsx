@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ART_REQUEST_COST_COPY, type ArtAssignmentTarget, type ArtFraming } from "../../core/art.ts";
-import { artRequestCostCopy, personPaintPlan } from "../../core/art-generation.ts";
+import { personPaintPlan } from "../../core/art-generation.ts";
 import type { TavolaPortraitMode } from "../../core/settings.ts";
 import type { ArtJobStart } from "../api.ts";
 import {
@@ -18,10 +18,15 @@ import { readHostUiStore } from "../props.ts";
 import { ModalSurface } from "../ui/modal-surface.tsx";
 import { engineImageGateway } from "./engine-image.ts";
 import {
-  personPaintFullBodyFailureCopy,
+  personPaintCostCopy,
+  personPaintErrorDisplay,
+  personPaintStartAllowed,
+  readPortraitMode,
   runPersonPainting,
   type PersonPaintDeps,
+  type PersonPaintErrorDisplay,
   type PersonPaintRunResult,
+  type PortraitModeGate,
 } from "./person-paint-run.ts";
 import {
   backgroundHeartbeatFailureMessage,
@@ -97,17 +102,20 @@ export function PaintDialog({
   const [failureStep, setFailureStep] = useState<FailureStep>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fullBodyRetryCopy, setFullBodyRetryCopy] = useState<{ message: string; retryLabel: string } | null>(
-    null,
-  );
+  const [personErrorDisplay, setPersonErrorDisplay] = useState<PersonPaintErrorDisplay | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pool, setPool] = useState<ArtPoolAsset[]>([]);
   const [poolLoading, setPoolLoading] = useState(target.kind === "place");
   const [poolError, setPoolError] = useState<string | null>(null);
   // The Tavola-wide Portraits setting, loaded for person targets only. Places
-  // always paint one image. Until the read settles, person painting waits.
-  const [portraitMode, setPortraitMode] = useState<TavolaPortraitMode | null>(
-    target.kind === "person" ? null : "one",
+  // always paint one image. Person painting fails closed: until the read
+  // settles — and on failure — no reservation, preview, or paid call can start
+  // and the one-image cost is never shown as confirmed.
+  const [portraitGate, setPortraitGate] = useState<PortraitModeGate>(
+    target.kind === "person" ? { status: "loading" } : { status: "ready", mode: "one" },
   );
+  const [settingsRetryKey, setSettingsRetryKey] = useState(0);
+  const portraitMode = portraitGate.status === "ready" ? portraitGate.mode : null;
   const [reviewBeforeSend, setReviewBeforeSend] = useState(() => {
     const store = readHostUiStore();
     return store ? store.readReviewImagePromptsBeforeSend() : false;
@@ -175,22 +183,23 @@ export function PaintDialog({
     };
   }, []);
 
-  // Person painting follows the Tavola-wide Portraits setting. A read failure
-  // falls back to the built-in default (one image) so the dialog stays usable.
+  // Person painting follows the Tavola-wide Portraits setting and fails closed:
+  // a failed or invalid read leaves person Paint unavailable with an honest
+  // bounded error and an explicit Retry, and never silently selects one image.
   useEffect(() => {
     if (target.kind !== "person") return;
     let cancelled = false;
-    getTavolaSettings()
-      .then((response) => {
-        if (!cancelled && activeRef.current) setPortraitMode(response.settings.portraits);
-      })
-      .catch(() => {
-        if (!cancelled && activeRef.current) setPortraitMode("one");
-      });
+    void readPortraitMode(
+      () => getTavolaSettings(),
+      () => activeRef.current && !cancelled,
+      (gate) => {
+        if (!cancelled && activeRef.current) setPortraitGate(gate);
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [campaignId, target.kind]);
+  }, [campaignId, target.kind, settingsRetryKey]);
 
   useEffect(() => {
     const store = readHostUiStore();
@@ -273,10 +282,12 @@ export function PaintDialog({
   // through refs, so a run keeps honest identity and heartbeat state across
   // React renders. Place painting keeps the inline path below, unchanged.
   const makePersonDeps = (): PersonPaintDeps => ({
-    // A run stays current only while the dialog lives and still holds the job
-    // being driven, so an invalidated reservation stops the sequence at the
-    // next checkpoint instead of reaching a paid call.
-    isCurrent: () => activeRef.current && jobRef.current !== null,
+    // Job-specific: a run stays current only while the dialog lives and still
+    // holds the exact job being driven, so a late old run can never retain
+    // bytes, commit, or fire current-step callbacks after a replacement job is
+    // installed. The intentional inter-step transition clears the committed
+    // job before the next reserve installs the next one.
+    isCurrent: (job) => activeRef.current && jobRef.current?.jobId === job.jobId,
     reviewBeforeSend: () => reviewRef.current,
     heartbeat: async (job) => {
       backgroundHeartbeatFailureRef.current = null;
@@ -310,17 +321,30 @@ export function PaintDialog({
       const plan = personPaintPlan(portraitModeRef.current ?? "one");
       setFailureStep(null);
       setError(null);
+      setPersonErrorDisplay(null);
       backgroundHeartbeatFailureRef.current = null;
       if (committedStepIndex < plan.length - 1) {
-        // Inter-step boundary: the head is committed and stays saved. Stop the
-        // old job's heartbeat, refresh campaign and art state, and keep the
-        // dialog open for the full body.
+        // Inter-step boundary: the head is committed server-side and stays
+        // saved. Record its id BEFORE any refresh so a refresh failure can
+        // never discard it or cause a head repaint, stop the old job's
+        // heartbeat, and keep the dialog open for the full body. The next
+        // reserve reads the current server revision itself.
         if (result.asset.kind === "portrait") headAssetIdRef.current = result.asset.id;
         rememberJob(null);
         clearPendingImage();
-        await onRefresh();
+        try {
+          await onRefresh();
+          setNotice(null);
+        } catch {
+          if (activeRef.current) {
+            setNotice(
+              "The head portrait was saved, but the campaign view could not refresh. The full-body painting continues; reload the campaign if the new art does not appear.",
+            );
+          }
+        }
         return;
       }
+      setNotice(null);
       await onCommitted(result, { usedFallback });
     },
   });
@@ -328,69 +352,120 @@ export function PaintDialog({
   const reservePersonJob = (options: { framing: ArtFraming | null; referenceAssetId: string | null }) =>
     reserveArtJob(campaignId, assignmentFor(target), target.turnId, options);
 
-  // Maps an orchestration result onto the dialog's existing error and retry
-  // state. A full-body generation failure after a committed head keeps the
-  // head, shows the partial-failure copy, and offers a full-body-only retry.
+  // Renders the selected person-error display: the message is what the player
+  // reads, and the retry label drives the visible manual action.
+  const showPersonError = (display: PersonPaintErrorDisplay, step: FailureStep) => {
+    setPersonErrorDisplay(display);
+    setError(display.message);
+    setFailureStep(step);
+    updatePhase("error");
+  };
+
+  // Maps an orchestration result onto the dialog's error and retry state
+  // through the pure error selector, so the displayed copy always names the
+  // saved head and the failed full body after a partial success.
   const handlePersonRunResult = (result: PersonPaintRunResult) => {
     if (result.status === "completed" || result.status === "stale") return;
     const { stepIndex: failedStepIndex, outcome, summary } = result;
-    stepIndexRef.current = failedStepIndex;
     headAssetIdRef.current = summary.headAssetId;
     const plan = personPaintPlan(portraitModeRef.current ?? "one");
     const step = plan[failedStepIndex];
     const isFullBodyStep = step !== undefined && step.kind === "figure" && step.framing === "full-body";
-    switch (outcome.status) {
-      case "generation-error": {
-        const copy = personPaintFullBodyFailureCopy({
+    const headCommitted = summary.headAssetId !== null;
+    const hasRemainingSteps = failedStepIndex < plan.length - 1;
+    if (outcome.status === "step-callback-error") {
+      // The step committed server-side; resume at the NEXT step so a retry
+      // never repaints the committed head.
+      stepIndexRef.current = failedStepIndex + 1;
+      showPersonError(
+        personPaintErrorDisplay({
           isFullBodyStep,
-          headCommitted: summary.headAssetId !== null,
-        });
-        setFullBodyRetryCopy(copy);
-        fail(
+          headCommitted,
+          hasRemainingSteps,
+          failure: "step-callback",
+          cause: outcome.cause,
+        }),
+        "reservation",
+      );
+      return;
+    }
+    stepIndexRef.current = failedStepIndex;
+    switch (outcome.status) {
+      case "generation-error":
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: "generation",
+            cause: outcome.cause,
+          }),
           "generation",
-          outcome.cause,
-          copy?.message ??
-            "The image request failed. Existing art is unchanged and no automatic retry was made.",
         );
         break;
-      }
       case "preview-error":
-        setFullBodyRetryCopy(null);
-        fail(
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: "preview",
+            cause: outcome.cause,
+          }),
           "preview",
-          outcome.cause,
-          "The Image connection could not complete its free preview. No image was requested and existing art is unchanged.",
         );
         break;
       case "reservation-error":
-        setFullBodyRetryCopy(null);
         // A failed pre-generation heartbeat kills the reservation, matching the
         // inline path; a failed reserve never created one.
         if (outcome.job) invalidateReservation();
-        fail(
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: "reservation",
+            cause: outcome.cause,
+          }),
           "reservation",
-          outcome.cause,
-          "A painting could not be reserved. Existing art is unchanged and no image was requested.",
         );
         break;
       case "commit-error":
-        setFullBodyRetryCopy(null);
-        fail(
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: commitFailureCanRetry(outcome.cause) ? "commit" : "commit_invalid",
+            cause: outcome.cause,
+          }),
           commitFailureCanRetry(outcome.cause) ? "commit" : "commit_invalid",
-          outcome.cause,
-          "The returned image could not be committed. Existing art is unchanged.",
         );
         break;
       case "held":
-        setFullBodyRetryCopy(null);
-        setFailureStep("commit");
-        setError(backgroundHeartbeatFailureMessage("error", true));
-        updatePhase("error");
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: "held",
+            cause: backgroundHeartbeatFailureMessage("error", true),
+          }),
+          "commit",
+        );
         break;
       case "discarded":
-        setFullBodyRetryCopy(null);
         invalidateReservation();
-        fail("compatibility", new Error(outcome.message), outcome.message);
+        showPersonError(
+          personPaintErrorDisplay({
+            isFullBodyStep,
+            headCommitted,
+            hasRemainingSteps,
+            failure: "compatibility",
+            cause: outcome.message,
+          }),
+          "compatibility",
+        );
         break;
       case "review-declined":
       case "stale":
@@ -515,7 +590,8 @@ export function PaintDialog({
     updatePhase("reserving");
     setFailureStep(null);
     setError(null);
-    setFullBodyRetryCopy(null);
+    setPersonErrorDisplay(null);
+    setNotice(null);
     backgroundHeartbeatFailureRef.current = null;
     clearPendingImage();
     try {
@@ -579,7 +655,8 @@ export function PaintDialog({
       updatePhase("preview");
       setFailureStep(null);
       setError(null);
-      setFullBodyRetryCopy(null);
+      setPersonErrorDisplay(null);
+      setNotice(null);
       try {
         const result = await runPersonPainting({
           mode: portraitModeRef.current ?? "one",
@@ -626,14 +703,28 @@ export function PaintDialog({
         const committedStep = stepIndexRef.current;
         if (committedStep < plan.length - 1) {
           // Same-bytes recovery committed the head; the full body remains, so
-          // the dialog stays open, refreshes, and continues the plan.
+          // the dialog stays open, refreshes, and continues the plan. The head
+          // id is recorded BEFORE the refresh and a refresh failure is caught
+          // honestly: it must not become a commit failure, discard the head
+          // id, or cause a head repaint. The next reserve reads the current
+          // server revision itself.
           const step = plan[committedStep];
           if (step !== undefined && step.kind === "portrait") {
             headAssetIdRef.current = result.asset.id;
           }
           rememberJob(null);
           clearPendingImage();
-          await onRefresh();
+          setPersonErrorDisplay(null);
+          try {
+            await onRefresh();
+            setNotice(null);
+          } catch {
+            if (activeRef.current) {
+              setNotice(
+                "The head portrait was saved, but the campaign view could not refresh. The full-body painting continues; reload the campaign if the new art does not appear.",
+              );
+            }
+          }
           if (!activeRef.current) return;
           const continued = await runPersonPainting({
             mode: portraitModeRef.current ?? "one",
@@ -647,6 +738,7 @@ export function PaintDialog({
           return;
         }
       }
+      setNotice(null);
       await onCommitted(result, { usedFallback: usedFallbackRef.current });
     } catch (cause: unknown) {
       fail(
@@ -700,6 +792,9 @@ export function PaintDialog({
     phase === "reserving" || phase === "preview" || phase === "requesting" || phase === "committing";
   const showPool = target.kind === "place" && job === null && pendingImage === null;
   const referenceCount = job?.request.referenceImages?.length ?? 0;
+  // Null while the Portraits setting is unconfirmed, so the one-image cost is
+  // never displayed as though it were confirmed.
+  const personCostCopy = target.kind === "person" ? personPaintCostCopy(portraitGate) : null;
 
   return (
     <>
@@ -760,11 +855,39 @@ export function PaintDialog({
           ) : null}
           {!confirmDiscard ? (
             <>
-              <p className="paint-cost">
-                Cost per painting:{" "}
-                {target.kind === "person" ? artRequestCostCopy(portraitMode ?? "one") : ART_REQUEST_COST_COPY}
-                . Leaving or reloading cannot cancel a request already sent.
-              </p>
+              {target.kind === "place" ? (
+                <p className="paint-cost">
+                  Cost per painting: {ART_REQUEST_COST_COPY}. Leaving or reloading cannot cancel a request
+                  already sent.
+                </p>
+              ) : personCostCopy !== null ? (
+                <p className="paint-cost">
+                  Cost per painting: {personCostCopy}. Leaving or reloading cannot cancel a request already
+                  sent.
+                </p>
+              ) : null}
+              {target.kind === "person" && portraitGate.status === "loading" ? (
+                <p className="paint-settings-note" data-testid="paint-settings-loading">
+                  Checking the Portraits setting before any paid request.
+                </p>
+              ) : null}
+              {target.kind === "person" && portraitGate.status === "error" ? (
+                <div className="paint-error" role="alert" data-testid="paint-settings-error">
+                  <p>{portraitGate.message}</p>
+                  <button
+                    type="button"
+                    data-testid="paint-settings-retry"
+                    onClick={() => setSettingsRetryKey((value) => value + 1)}
+                  >
+                    Retry settings read
+                  </button>
+                </div>
+              ) : null}
+              {notice ? (
+                <p className="paint-settings-note" data-testid="paint-notice">
+                  {notice}
+                </p>
+              ) : null}
               {target.kind === "place" ? (
                 <p className="paint-explanation">
                   Place paintings show no people, words, weather, or definite hour, so one image can be reused
@@ -777,7 +900,7 @@ export function PaintDialog({
                     the reference count shows before the request. Otherwise it shows while the request runs.
                     Likeness is not guaranteed.
                   </p>
-                  {portraitMode === "two" ? (
+                  {portraitGate.status === "ready" && portraitGate.mode === "two" ? (
                     <p className="paint-explanation" data-testid="paint-two-image-note">
                       Two images are requested: a head portrait first, then a full body that references the
                       saved head.
@@ -894,16 +1017,19 @@ export function PaintDialog({
                     className="btn primary"
                     data-testid="paint-start"
                     disabled={
-                      busy || !imageConnectionId || (target.kind === "person" && portraitMode === null)
+                      busy ||
+                      (target.kind === "person"
+                        ? !personPaintStartAllowed(portraitGate, imageConnectionId)
+                        : !imageConnectionId)
                     }
                     onClick={() => void reserveAndPreview()}
                   >
-                    Paint a new image
+                    {personErrorDisplay?.retryLabel ?? "Paint a new image"}
                   </button>
                 ) : null}
                 {phase === "error" && (failureStep === "preview" || failureStep === "generation") ? (
                   <button type="button" data-testid="paint-retry-preview" onClick={() => void retryPreview()}>
-                    {fullBodyRetryCopy?.retryLabel ?? "Preview and request again"}
+                    {personErrorDisplay?.retryLabel ?? "Preview and request again"}
                   </button>
                 ) : null}
                 {phase === "error" && failureStep === "commit" && pendingImage !== null ? (

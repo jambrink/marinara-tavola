@@ -16,6 +16,7 @@ import {
   sceneEngineRequest,
   TAVOLA_SCENE_NEGATIVE_PROMPT,
 } from "../src/core/art-generation.ts";
+import { ART_REQUEST_COST_COPY, ART_REQUEST_COST_COPY_TWO } from "../src/core/art.ts";
 import {
   backgroundHeartbeatFailureMessage,
   commitFailureCanRetry,
@@ -28,7 +29,12 @@ import {
   verifyGeneratedImagePrompt,
 } from "../src/client/art/paint-flow.ts";
 import {
-  personPaintFullBodyFailureCopy,
+  HEAD_SAVED_FULL_BODY_FAILED_COPY,
+  PORTRAIT_MODE_READ_ERROR_COPY,
+  personPaintCostCopy,
+  personPaintErrorDisplay,
+  personPaintStartAllowed,
+  readPortraitMode,
   reserveOptionsForStep,
   runPersonPainting,
 } from "../src/client/art/person-paint-run.ts";
@@ -1121,13 +1127,55 @@ test("full-body generation failure keeps the committed head with no automatic re
   assert.deepEqual(h.calls.generate, ["job-head-1", "job-full-2"]);
   assert.equal(h.calls.reserve.length, 2, "no automatic re-reserve after the failure");
 
-  // The partial-failure copy names the kept head and the full-body-only retry.
-  const copy = personPaintFullBodyFailureCopy({ isFullBodyStep: true, headCommitted: true });
-  assert.ok(copy);
-  assert.ok(copy.message.includes("Your portrait was saved"));
-  assert.equal(copy.retryLabel, "Paint the full body");
-  assert.equal(personPaintFullBodyFailureCopy({ isFullBodyStep: true, headCommitted: false }), null);
-  assert.equal(personPaintFullBodyFailureCopy({ isFullBodyStep: false, headCommitted: true }), null);
+  // The partial-failure display names the kept head and the full-body-only
+  // retry, and never claims existing art is unchanged.
+  const display = personPaintErrorDisplay({
+    isFullBodyStep: true,
+    headCommitted: true,
+    hasRemainingSteps: false,
+    failure: "generation",
+    cause: new Error("generation failed"),
+  });
+  assert.ok(display.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.ok(!display.message.includes("Existing art is unchanged"));
+  assert.equal(display.retryLabel, "Paint the full body");
+  // A head-step generation failure with no usable cause keeps the exact
+  // legacy fallback copy.
+  const headOnly = personPaintErrorDisplay({
+    isFullBodyStep: false,
+    headCommitted: false,
+    hasRemainingSteps: true,
+    failure: "generation",
+    cause: null,
+  });
+  assert.equal(
+    headOnly.message,
+    "The image request failed. Existing art is unchanged and no automatic retry was made.",
+  );
+  // Full-body preview and reservation failures also open with the binding
+  // sentences and never claim existing art is unchanged.
+  for (const failure of ["preview", "reservation"]) {
+    const d = personPaintErrorDisplay({
+      isFullBodyStep: true,
+      headCommitted: true,
+      hasRemainingSteps: false,
+      failure,
+      cause: null,
+    });
+    assert.ok(d.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY), failure);
+    assert.ok(!d.message.includes("Existing art is unchanged"), failure);
+    assert.equal(d.retryLabel, "Paint the full body", failure);
+  }
+  // A full-body commit failure keeps the same-bytes recovery action.
+  const commitDisplay = personPaintErrorDisplay({
+    isFullBodyStep: true,
+    headCommitted: true,
+    hasRemainingSteps: false,
+    failure: "commit",
+    cause: null,
+  });
+  assert.ok(commitDisplay.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.equal(commitDisplay.retryLabel, "Commit the saved image");
 
   // Manual retry of the full body only: the failed job is re-driven, no head
   // reserve, no head repaint.
@@ -1198,4 +1246,150 @@ test("head generation failure saves nothing and a commit conflict recovers the s
     "the same bytes are re-committed, never a new image request",
   );
   assert.equal(recovering.calls.generate.length, 2, "no extra generation for the recovery");
+});
+
+test("a replaced job never retains bytes, commits, or fires current-step callbacks", async () => {
+  const h = paintHarness();
+  let currentJobId = null;
+  h.deps.isCurrent = (job) => currentJobId === job.jobId;
+  h.deps.onJob = (job) => {
+    currentJobId = job.jobId;
+  };
+  const retained = [];
+  h.deps.onRetain = (image) => retained.push(image);
+  let releaseGenerate;
+  const gate = new Promise((resolve) => {
+    releaseGenerate = resolve;
+  });
+  let markEntered;
+  const entered = new Promise((resolve) => {
+    markEntered = resolve;
+  });
+  const origGenerate = h.deps.generate;
+  h.deps.generate = async (job) => {
+    markEntered();
+    await gate;
+    return origGenerate(job);
+  };
+  const pending = runPersonPainting({ mode: "one", reserve: h.reserve, deps: h.deps });
+  await entered;
+  // Job B replaces job A while A's paid generation is still in flight.
+  currentJobId = "job-B";
+  releaseGenerate();
+  const result = await pending;
+  assert.equal(result.status, "stale");
+  assert.deepEqual(retained, [], "the late generation retains no bytes");
+  assert.deepEqual(h.calls.commit, [], "the late generation commits nothing");
+  assert.deepEqual(h.calls.committed, [], "no current-step callback fires for the replaced job");
+});
+
+test("a head commit followed by a refresh failure keeps the head and never repaints it", async () => {
+  const h = paintHarness();
+  h.deps.onStepCommitted = async (stepIndex, result) => {
+    h.calls.committed.push({ stepIndex, assetId: result.asset.id });
+    if (stepIndex === 0) throw new Error("refresh failed");
+  };
+  const result = await runPersonPainting({ mode: "two", reserve: h.reserve, deps: h.deps });
+  assert.equal(result.status, "step-failed");
+  assert.equal(result.outcome.status, "step-callback-error");
+  assert.equal(result.summary.headAssetId, "asset-1", "the committed head id survives the callback failure");
+  assert.deepEqual(
+    h.calls.reserve,
+    [{ framing: null, referenceAssetId: null }],
+    "no full-body reserve after the failure",
+  );
+  assert.deepEqual(h.calls.generate, ["job-head-1"], "no duplicate paid head request");
+  assert.equal(h.calls.commit.length, 1, "exactly one commit");
+});
+
+test("the Portraits setting read fails closed and a retry loads the player's actual mode", async () => {
+  const states = [];
+  await readPortraitMode(
+    async () => {
+      throw new Error("settings unavailable");
+    },
+    () => true,
+    (gate) => states.push(gate),
+  );
+  assert.deepEqual(
+    states.map((s) => s.status),
+    ["loading", "error"],
+  );
+  const failed = states[1];
+  assert.ok(failed.message.startsWith(PORTRAIT_MODE_READ_ERROR_COPY));
+  assert.ok(failed.message.includes("settings unavailable"));
+  assert.ok(failed.message.length <= 500, "the error is bounded");
+  assert.equal(personPaintStartAllowed(failed, "image-1"), false, "person Paint stays unavailable");
+  assert.equal(personPaintCostCopy(failed), null, "no cost is displayed as though confirmed");
+
+  // Retry: the read succeeds and the player's Two images mode loads.
+  const retryStates = [];
+  await readPortraitMode(
+    async () => ({ settings: { portraits: "two" } }),
+    () => true,
+    (gate) => retryStates.push(gate),
+  );
+  const ready = retryStates[retryStates.length - 1];
+  assert.deepEqual(ready, { status: "ready", mode: "two" });
+  assert.equal(personPaintStartAllowed(ready, "image-1"), true);
+  assert.equal(personPaintCostCopy(ready), ART_REQUEST_COST_COPY_TWO);
+  assert.equal(personPaintCostCopy({ status: "ready", mode: "one" }), ART_REQUEST_COST_COPY);
+  assert.equal(personPaintStartAllowed({ status: "loading" }, "image-1"), false);
+
+  // An invalid stored mode fails closed too.
+  const invalidStates = [];
+  await readPortraitMode(
+    async () => ({ settings: { portraits: "three" } }),
+    () => true,
+    (gate) => invalidStates.push(gate),
+  );
+  assert.equal(invalidStates[invalidStates.length - 1].status, "error");
+
+  // A stale read publishes nothing beyond the loading state.
+  const staleStates = [];
+  await readPortraitMode(
+    async () => ({ settings: { portraits: "two" } }),
+    () => false,
+    (gate) => staleStates.push(gate),
+  );
+  assert.deepEqual(staleStates, [{ status: "loading" }]);
+});
+
+test("person paint error copy is bounded and keeps the binding sentences first", () => {
+  const long = personPaintErrorDisplay({
+    isFullBodyStep: true,
+    headCommitted: true,
+    hasRemainingSteps: false,
+    failure: "generation",
+    cause: new Error("x".repeat(1000)),
+  });
+  assert.ok(long.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.ok(long.message.length <= 500, "the displayed message is bounded");
+});
+
+test("dialog wiring fails closed on the setting read and renders the selected error display", () => {
+  const dialog = readFileSync(new URL("../src/client/art/paint-dialog.tsx", import.meta.url), "utf8");
+  assert.ok(dialog.includes("personPaintStartAllowed(portraitGate, imageConnectionId)"));
+  assert.ok(dialog.includes('data-testid="paint-settings-retry"'), "an explicit Retry for the settings read");
+  assert.ok(
+    dialog.includes("setError(display.message)"),
+    "the displayed error is the selected display message",
+  );
+  assert.ok(dialog.includes("personPaintErrorDisplay("));
+  assert.equal(dialog.includes("fullBodyRetryCopy"), false);
+  assert.equal(dialog.includes('setPortraitMode("one")'), false, "no silent one-image fallback");
+  // The head id is recorded before any inter-step refresh, and a refresh
+  // failure is caught with an honest notice instead of becoming a commit failure.
+  const headRecord = dialog.indexOf("headAssetIdRef.current = result.asset.id");
+  const refreshNotice = dialog.indexOf(
+    "The head portrait was saved, but the campaign view could not refresh.",
+  );
+  assert.ok(headRecord !== -1 && refreshNotice !== -1 && headRecord < refreshNotice);
+});
+
+test("SpeakerFace measures an already-complete cached image for its real-size crop", () => {
+  const source = readFileSync(new URL("../src/client/art/portrait.tsx", import.meta.url), "utf8");
+  const face = source.slice(source.indexOf("export function SpeakerFace"));
+  assert.ok(face.includes("img.complete && img.naturalWidth > 0"));
+  assert.ok(face.includes("noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight)"));
 });
