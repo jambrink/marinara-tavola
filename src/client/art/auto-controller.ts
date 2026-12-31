@@ -12,53 +12,60 @@ import type { ArtAutoClaim, ArtAutoStopReason, ArtAutoStopped } from "../../core
 import { personPaintPlan } from "../../core/art-generation.ts";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
 import { PLAYER_REF } from "../../core/limits.ts";
-import { AUTO_COPY, automaticRunGate, planAutomaticArtTargets, type AutoRunGateResult } from "./auto-plan.ts";
 import {
+  AUTO_COPY,
+  automaticRunGate,
+  automaticRunningCopy,
+  planAutomaticArtTargets,
+  type AutoRunGateResult,
+  type AutoStatusKind,
+} from "./auto-plan.ts";
+import {
+  commitFailureCanRetry,
   commitReservedPaintingWithRecovery,
   isRevisionConflict,
   type GeneratedPaintingImage,
 } from "./paint-flow.ts";
 import {
+  HEAD_SAVED_FULL_BODY_FAILED_COPY,
   PLACE_PAINT_PLAN,
   paintCauseMessage,
+  personPaintErrorDisplay,
   runPaintPlan,
   type PaintPlanStep,
   type PaintReserveOptions,
   type PaintRunDeps,
   type PaintRunResult,
+  type PersonPaintFailureKind,
   type PortraitModeGate,
 } from "./person-paint-run.ts";
 
-// Headless automatic-painting controller (item 2, checkpoint C3a). One
-// reusable state machine per campaign, built for the Tavola root wiring in the
-// next checkpoint: it is NOT instantiated by any view here, exposes no UI, and
-// starts no work until a caller pushes a context and the gates pass.
+// Headless automatic-painting controller (item 2, checkpoint C3a). One instance
+// per campaign, built for the Tavola root wiring in the next checkpoint: NOT
+// instantiated by any view here, no UI, no work until a caller pushes a context
+// and the gates pass. The root disposes and recreates the instance on a campaign
+// switch; the controller has no campaign-switching path.
 //
-// The controller composes the existing seams and adds no third pipeline:
-// - planning goes through planAutomaticArtTargets and automaticRunGate,
-// - reservations go through the automatic reserve union (reserveAutomaticArtJob
-//   at the wiring layer) with already_claimed and automatic_target_ineligible
-//   treated as target skips,
-// - every job is driven by the shared runPaintPlan runner (free preview, review
-//   gate, heartbeat immediately before each paid request, exact-prompt
-//   verification, byte retention, same-bytes commit recovery).
+// Architecture: ONE serialized run record holds all active work, parked review,
+// held bytes, and failure recovery for exactly one target at a time. The record
+// occupies the controller from run start through all outcome classification and
+// durable-stop work, so the pump and the user actions never start a second run
+// alongside it. Recovery data is never inherited across runs or targets. Durable
+// suppression relies on the chain-scoped server claims; the in-memory settled
+// set is only a same-head cache and resets on every head change. Status kinds and
+// copy come from the shared auto-plan model; partial (committed-head) failure
+// copy comes from the shared personPaintErrorDisplay selector.
 //
-// All I/O, the clock, the timers, and the refresh read are injected deps, so
-// the unit tests drive the whole machine with deferred promises and no browser.
-// The public surface is deliberately small for React wiring later:
-// updateContext / getState / subscribe plus the explicit user actions
-// confirmReview / declineReview / retryFailedStep / saveHeldPainting / resume /
-// dispose.
+// All I/O, the clock, the timers, and the refresh read are injected deps, so the
+// unit tests drive the whole machine with deferred promises and no browser.
 
 // --- Context and deps -------------------------------------------------------
 
-// The current caller-pushed context. headTurn null suppresses planning
-// structurally (earlier page, unread, or concealed staged-instant Turn); a null
-// or turn-mismatched artView makes the planner return zero targets
-// (paid-safety). artAuto null means the document read failed: the controller
-// fails closed and runs nothing.
+// headTurn null suppresses planning structurally (earlier page, unread, or
+// concealed staged-instant Turn); a null or turn-mismatched artView makes the
+// planner return zero targets (paid-safety). artAuto null means the document
+// read failed: the controller fails closed and runs nothing.
 export interface AutoPaintContext {
-  campaignId: string;
   campaignRevision: number;
   headTurn: TurnView | null;
   artView: CampaignArtView | null;
@@ -67,14 +74,16 @@ export interface AutoPaintContext {
   lookArtShown: boolean;
   engineCompatible: boolean;
   portraitMode: PortraitModeGate;
+  // Whether a Paint dialog NOT opened by this controller is open. The
+  // controller's own review prompt is controller state (phase ready_review),
+  // never this flag, so an automatic review never blocks itself.
   paintDialogOpen: boolean;
   isLivePlayPage: boolean;
   reviewBeforeSend: boolean;
 }
 
-// One refresh read after a completion (or for commit CAS recovery). The caller
-// re-reads campaign detail, the art view for the given head Turn, and the
-// art-auto document; the controller merges them over its live context.
+// One refresh read: campaign detail, the art view for the given head Turn, and
+// the art-auto document. Only the server-owned fields merge into the live context.
 export interface AutoRefreshedState {
   campaignRevision: number;
   campaign: Pick<Campaign, "playerOwner" | "npcLinks" | "imageConnectionId">;
@@ -115,100 +124,57 @@ export function autoTargetKey(target: ArtAssignmentTarget): string {
   return target.kind === "place" ? `place:${target.placeKey}` : `person:${target.id}`;
 }
 
-// One quiet status per target. "running" carries startedAt so the view formats
-// the real elapsed time through automaticRunningCopy; every other kind carries
-// its exact copy and optional action label.
-export type AutoTargetStatus =
-  | {
-      kind: "running";
-      target: ArtAssignmentTarget;
-      personName: string | null;
-      startedAt: number;
-    }
-  | {
-      kind:
-        | "ready_review"
-        | "generation_failed"
-        | "commit_failed"
-        | "two_image_partial"
-        | "connection_gone"
-        | "halted";
-      target: ArtAssignmentTarget;
-      message: string;
-      actionLabel: string | null;
-      detail: string | null;
-    };
-
-export type AutoControllerPhase =
-  "idle" | "running" | "ready_review" | "held" | "stopped" | "halted" | "paused" | "disposed";
-
-// A retained failure with everything the explicit user actions need. job is
-// the failed step's reservation when one exists (reuse while unexpired);
-// stepIndex plus headAssetId re-drive only the failed step of the plan.
-export interface AutoFailureRecord {
+// One quiet status per target. The kind union is the shared auto-plan status
+// model; running carries startedAt so the view formats real elapsed time.
+export interface AutoTargetStatus {
+  kind: AutoStatusKind;
   target: ArtAssignmentTarget;
-  kind: "generation_failed" | "two_image_partial" | "connection_gone" | "halted";
+  personName: string | null;
   message: string;
   actionLabel: string | null;
   detail: string | null;
-  plan: PaintPlanStep[];
+  startedAt: number | null;
+}
+
+export type AutoControllerPhase =
+  "idle" | "running" | "ready_review" | "held" | "paused" | "halted" | "stopped" | "disposed";
+
+// Recovery data for a parked halted record. job is this run's own reservation
+// (reused by an explicit retry while unexpired), never inherited from another run.
+export interface RunFailure {
+  kind: AutoStatusKind;
+  message: string;
+  actionLabel: string | null;
+  detail: string | null;
   stepIndex: number;
   headAssetId: string | null;
-  atTurnId: string;
   job: ArtJobStart | null;
-}
-
-export interface AutoHeldPainting {
-  target: ArtAssignmentTarget;
-  job: ArtJobStart;
-  image: string;
-  stepIndex: number;
-  headAssetId: string | null;
-  plan: PaintPlanStep[];
-  atTurnId: string;
-}
-
-export interface AutoReviewHold {
-  target: ArtAssignmentTarget;
-  job: ArtJobStart;
-  prompt: string;
-  negativePrompt: string;
-  stepIndex: number;
 }
 
 export interface AutoControllerState {
   phase: AutoControllerPhase;
-  campaignId: string | null;
+  campaignId: string;
   activeTarget: ArtAssignmentTarget | null;
-  review: AutoReviewHold | null;
-  held: AutoHeldPainting | null;
-  failure: AutoFailureRecord | null;
+  review: {
+    target: ArtAssignmentTarget;
+    job: ArtJobStart;
+    prompt: string;
+    negativePrompt: string;
+    stepIndex: number;
+  } | null;
+  held: {
+    target: ArtAssignmentTarget;
+    job: ArtJobStart;
+    image: string;
+    stepIndex: number;
+    headAssetId: string | null;
+  } | null;
+  failure: (RunFailure & { target: ArtAssignmentTarget; atTurnId: string }) | null;
   stopped: ArtAutoStopped | null;
   notice: { kind: string; message: string } | null;
   targetStatuses: Readonly<Record<string, AutoTargetStatus>>;
   lastAnnouncement: { seq: number; message: string; at: number } | null;
 }
-
-// Controller-local copy for states the design table does not name. Every
-// string is honest about what did and did not happen (no charge claims when no
-// paid call ran) and bounded like the existing paint copy.
-export const AUTO_CONTROLLER_COPY = Object.freeze({
-  haltedReserve: "Automatic painting could not start. No image was requested and existing art is unchanged.",
-  haltedHeartbeat:
-    "Automatic painting could not keep the reservation. No image was requested and existing art is unchanged.",
-  haltedPreview:
-    "Automatic painting could not check the Image connection. No image was requested and existing art is unchanged.",
-  haltedConnectionChanged:
-    "The Image connection changed during automatic painting. No further image was requested.",
-  haltedRefresh:
-    "The painting was saved, but the campaign view could not refresh. Reload the campaign to see the new art.",
-  adoptRefreshFailed:
-    "Automatic painting stopped, but its state could not be refreshed. Reload the campaign.",
-  stopUnrecorded:
-    "Automatic painting stopped, but the stop could not be saved. Reload the campaign to refresh its state.",
-  pausedReview: "Automatic painting paused after a declined prompt review. Resume to continue.",
-  retryAction: "Paint again",
-});
 
 // --- Failure classification -------------------------------------------------
 
@@ -238,11 +204,10 @@ const CONNECTION_ERROR_CODES: readonly string[] = [
   ROUTE_ERROR_CODES.connectionUnavailable,
 ];
 
-// Structural classification of a reserve/heartbeat/commit failure. Duck-typed
-// like the existing paint-flow helpers so tests can pass plain mapped shapes.
-// Engine gateway errors are plain Errors with Engine-controlled text, so they
-// classify as transient here; the controller confirms connection loss through
-// a refresh read instead of parsing Engine messages.
+// Structural classification of a reserve/heartbeat/commit failure. Duck-typed so
+// tests can pass plain mapped shapes. Engine gateway errors are plain Errors
+// with Engine-controlled text, so they classify as transient here; the
+// controller confirms connection loss through a refresh read instead.
 export function classifyAutoReserveFailure(cause: unknown): AutoReserveFailureClass {
   if (cause instanceof AutomaticTargetSkip) return { kind: "skip", reason: cause.reason };
   const mapped = (cause as { mapped?: { kind?: unknown; code?: unknown } } | null | undefined)?.mapped;
@@ -271,88 +236,126 @@ function noticeForStopped(stopped: ArtAutoStopped): { kind: string; message: str
 
 // --- Run record --------------------------------------------------------------
 
+type RunDisposition = "running" | "ready_review" | "held" | "halted" | "paused";
 type RunOrigin = "automatic" | "retry" | "save-continuation";
 
+// The one serialized record. It exists from run start until the outcome is fully
+// classified: running work, a parked review, held bytes, a parked failure, and a
+// gate pause are all dispositions of this single record, so no second run can
+// start alongside any of them.
 interface RunRecord {
-  seq: number;
+  origin: RunOrigin;
+  /** User-driven retries reserve fresh jobs in manual mode. */
+  manual: boolean;
   target: ArtAssignmentTarget;
   plan: PaintPlanStep[];
   atTurnId: string;
+  /** The head Turn this run planned against (in-memory cache scope). */
+  headTurnId: string;
   /** The Image connection id the run reserved under (null when none). */
   connectionId: string | null;
-  campaignId: string;
-  /** User-driven retries reserve fresh jobs in manual mode. */
-  manual: boolean;
-  origin: RunOrigin;
+  disposition: RunDisposition;
+  stepIndex: number;
+  headAssetId: string | null;
+  job: ArtJobStart | null;
+  heartbeatFailed: boolean;
+  /** Bytes retained for the explicit Save action (disposition "held"). */
+  retainedImage: string | null;
+  review: { prompt: string; negativePrompt: string; resolve: (confirmed: boolean) => void } | null;
+  failure: RunFailure | null;
+  pausedReason: "review_declined" | "gate_closed" | null;
+  startedAt: number;
 }
 
 type StepFailedResult = Extract<PaintRunResult, { status: "step-failed" }>;
 
+interface FailureDisplay {
+  kind: AutoStatusKind;
+  message: string;
+  actionLabel: string | null;
+  detail: string | null;
+}
+
+// The binding design copy for non-partial failures: [kind, message, actionLabel]
+// per shared failure kind. Partial failures and permanent commit refusals use the
+// shared personPaintErrorDisplay selector instead (see stepFailureDisplay).
+const NON_PARTIAL_DISPLAY: Record<PersonPaintFailureKind, [AutoStatusKind, string, string | null]> = {
+  generation: ["generation_failed", AUTO_COPY.generationFailed, AUTO_COPY.generationFailedAction],
+  compatibility: ["generation_failed", AUTO_COPY.generationFailed, AUTO_COPY.generationFailedAction],
+  commit: ["commit_failed", AUTO_COPY.commitFailed, AUTO_COPY.commitFailedAction],
+  held: ["commit_failed", AUTO_COPY.commitFailed, AUTO_COPY.commitFailedAction],
+  commit_invalid: ["commit_failed", AUTO_COPY.commitFailed, null],
+  preview: ["halted", AUTO_COPY.haltedPreview, AUTO_COPY.retryAction],
+  reservation: ["halted", AUTO_COPY.haltedReserve, AUTO_COPY.retryAction],
+  "step-callback": ["halted", AUTO_COPY.haltedRefresh, null],
+};
+
+// A halted display with the bounded cause detail.
+function haltDisplay(
+  message: string,
+  cause: unknown,
+  actionLabel: string | null = AUTO_COPY.retryAction,
+): FailureDisplay {
+  return { kind: "halted", message, actionLabel, detail: paintCauseMessage(cause) };
+}
+
+// Failure kinds whose line stays on the target as honest history after the
+// record is cleared (the design keeps the failure line on the Paint control).
+const FAILURE_HISTORY_KINDS: ReadonlySet<AutoStatusKind> = new Set<AutoStatusKind>([
+  "generation_failed",
+  "two_image_partial",
+  "connection_gone",
+  "commit_failed",
+]);
+
 // --- Controller --------------------------------------------------------------
 
 export class AutomaticPaintController {
+  private readonly campaignId: string;
   private readonly deps: AutoControllerDeps;
   private context: AutoPaintContext | null = null;
-  private phase: AutoControllerPhase = "idle";
+  private current: RunRecord | null = null;
   private disposed = false;
-
-  // Run identity. Every run takes a monotonically increasing seq; a stale run
-  // (replaced, disposed, or campaign-switched) settles without touching state.
-  private runSeq = 0;
-  private activeRunSeq = 0;
-  private runActive = false;
-  private currentStepIndex = 0;
-  private runStartedAt = 0;
-  private activeTarget: ArtAssignmentTarget | null = null;
-
-  // The one job the controller currently holds, with the campaign it belongs
-  // to. Job currency is exact: jobId equality plus campaign equality.
-  private activeJob: ArtJobStart | null = null;
-  private activeJobCampaignId: string | null = null;
+  private refreshEpoch = 0;
   private heartbeatTimer: unknown = null;
-  private backgroundFailed = new Set<string>();
-
-  private reviewGate: (AutoReviewHold & { resolve: (confirmed: boolean) => void }) | null = null;
-  private held: AutoHeldPainting | null = null;
-  private failure: AutoFailureRecord | null = null;
-  private stopped: ArtAutoStopped | null = null;
-  private notice: { kind: string; message: string } | null = null;
-  private targetStatuses: Record<string, AutoTargetStatus> = {};
+  // Same-head cache of settled targets. The durable truth is the chain-scoped
+  // server claim; this set only suppresses re-planning inside the refresh window.
   private settled = new Set<string>();
+  private targetStatuses: Record<string, AutoTargetStatus> = {};
+  private notice: { kind: string; message: string } | null = null;
   private announcementSeq = 0;
   private lastAnnouncement: { seq: number; message: string; at: number } | null = null;
-
   private pumpQueued = false;
   private pumping = false;
   private readonly listeners = new Set<() => void>();
   private snapshot: AutoControllerState | null = null;
 
-  constructor(deps: AutoControllerDeps) {
+  constructor(campaignId: string, deps: AutoControllerDeps) {
+    this.campaignId = campaignId;
     this.deps = deps;
   }
 
   // --- Public API ------------------------------------------------------------
 
-  // Pushes the current context. Same-campaign updates re-evaluate the gates and
-  // may start or continue the queue; a campaign switch drops every per-campaign
-  // trace (no cross-campaign leakage) and lets an in-flight run drain as stale.
+  // Pushes the current context. A new head Turn resets the in-memory per-target
+  // cache so every target is re-evaluated against the chain-scoped server claims.
   updateContext(ctx: AutoPaintContext): void {
     if (this.disposed) return;
     const prev = this.context;
-    if (prev !== null && prev.campaignId !== ctx.campaignId) {
-      this.switchCampaign(ctx);
-      return;
-    }
     this.context = ctx;
-    // A review-decline pause stays parked across ordinary context updates (no
-    // reserve spin); a new head Turn or the host review preference turning off
-    // clears it because the reason for the pause is gone.
-    if (this.phase === "paused") {
-      const headChanged = (prev?.headTurn?.id ?? null) !== (ctx.headTurn?.id ?? null);
-      if (headChanged || ctx.reviewBeforeSend === false) {
-        this.phase = "idle";
-        this.notice = null;
-      }
+    const prevHeadId = prev?.headTurn?.id ?? null;
+    const nextHeadId = ctx.headTurn?.id ?? null;
+    if (prev !== null && prevHeadId !== nextHeadId) this.onHeadChanged();
+    // A review-decline pause clears when its reason is gone: a new head Turn or
+    // the host review preference turning off.
+    const record = this.current;
+    if (
+      record !== null &&
+      record.disposition === "paused" &&
+      record.pausedReason === "review_declined" &&
+      (prevHeadId !== nextHeadId || ctx.reviewBeforeSend === false)
+    ) {
+      this.clearCurrent(record);
     }
     this.emit();
     this.requestPump();
@@ -363,8 +366,7 @@ export class AutomaticPaintController {
     return this.snapshot;
   }
 
-  // React-style subscription: the listener invalidates, the view reads
-  // getState(). Returns the unsubscribe function.
+  // React-style subscription: the listener invalidates, the view reads getState().
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -372,175 +374,195 @@ export class AutomaticPaintController {
     };
   }
 
-  // Explicit review actions for the parked ready-review state. Confirm lets the
-  // shared runner proceed to the paid request; decline resolves the gate with
-  // no paid call and parks the queue (never spins or re-reserves).
+  // Confirm lets the shared runner proceed (the paid request still re-checks the
+  // gates); decline resolves the gate with no paid call and parks the record.
   confirmReview(): void {
-    const gate = this.reviewGate;
-    if (gate === null || this.disposed) return;
-    this.reviewGate = null;
-    this.phase = "running";
-    // The running line keeps its original startedAt: the review hold does not
-    // reset the elapsed time the player sees.
-    this.setRunningStatus(gate.target, this.runStartedAt);
-    gate.resolve(true);
+    const record = this.current;
+    if (record === null || this.disposed) return;
+    if (record.disposition !== "ready_review" || record.review === null) return;
+    const review = record.review;
+    record.review = null;
+    record.disposition = "running";
+    this.setRunningStatus(record);
+    review.resolve(true);
     this.emit();
   }
 
   declineReview(): void {
-    const gate = this.reviewGate;
-    if (gate === null || this.disposed) return;
-    this.reviewGate = null;
-    gate.resolve(false);
+    const record = this.current;
+    if (record === null || this.disposed) return;
+    if (record.disposition !== "ready_review" || record.review === null) return;
+    const review = record.review;
+    record.review = null;
+    review.resolve(false);
     this.emit();
   }
 
-  // User-driven retry: re-drives the failed step only. The retained automatic
-  // reservation is reused while unexpired (its commit will not clear a stop
-  // server-side, so success clears stopped explicitly); otherwise a fresh
-  // MANUAL reserve is made, which claims never block.
+  // User-driven retry: re-drives the failed step of the parked halted record only.
+  // The record's own retained reservation is reused while unexpired; otherwise a
+  // fresh MANUAL reserve is made, which claims never block.
   async retryFailedStep(): Promise<void> {
-    const failure = this.failure;
-    const ctx = this.context;
-    if (failure === null || ctx === null || this.disposed || this.runActive) return;
+    const record = this.current;
+    if (record === null || this.context === null || this.disposed) return;
+    if (record.disposition !== "halted" || record.failure === null) return;
+    const failure = record.failure;
     if (failure.actionLabel === null) return;
     const reuse =
       failure.job !== null && this.deps.nowMs() < Date.parse(failure.job.expiresAt) ? failure.job : null;
-    const record: RunRecord = {
-      seq: ++this.runSeq,
-      target: failure.target,
-      plan: failure.plan,
-      atTurnId: failure.atTurnId,
-      connectionId: ctx.campaign.imageConnectionId ?? null,
-      campaignId: ctx.campaignId,
-      manual: reuse === null,
-      origin: "retry",
-    };
-    await this.runTarget(record, {
-      startStepIndex: failure.stepIndex,
+    record.manual = reuse === null;
+    record.origin = "retry";
+    await this.driveRecord(record, {
+      stepIndex: failure.stepIndex,
       headAssetId: failure.headAssetId,
       firstJob: reuse,
     });
   }
 
   // Save action for a held painting: commits the SAME job and bytes with CAS
-  // recovery and no new generation. A recovered head continues to the full
-  // body while the gates still pass; a recovered last step completes the target.
+  // recovery and no new generation. Mutually exclusive with Retry and active
+  // work: the record must be parked held and turns running synchronously.
   async saveHeldPainting(): Promise<void> {
-    const held = this.held;
-    const ctx = this.context;
-    if (held === null || ctx === null || this.disposed || this.runActive) return;
+    const record = this.current;
+    if (record === null || this.context === null || this.disposed) return;
+    if (record.disposition !== "held" || record.job === null || record.retainedImage === null) return;
+    record.disposition = "running";
+    this.emit();
+    const job = record.job;
+    const image = record.retainedImage;
     let commitResult: ArtCommitResult;
     try {
-      commitResult = await this.commitWithRecovery(held.job, held.image);
+      commitResult = await this.commitWithRecovery(record, job, image);
     } catch (cause) {
-      // Still held: keep the exact job and bytes and an honest detail.
-      if (this.held === held) {
-        const partial = held.headAssetId !== null;
-        this.setTargetStatus({
-          kind: partial ? "two_image_partial" : "commit_failed",
-          target: held.target,
-          message: partial ? AUTO_COPY.twoImagePartial : AUTO_COPY.commitFailed,
+      if (!this.isRecordCurrent(record)) return;
+      const detail = paintCauseMessage(cause);
+      if (commitFailureCanRetry(cause)) {
+        // Transient or CAS: stay held with the same job and bytes.
+        record.disposition = "held";
+        this.setTargetStatus(record, {
+          kind: record.headAssetId !== null ? "two_image_partial" : "commit_failed",
+          message: record.headAssetId !== null ? AUTO_COPY.twoImagePartial : AUTO_COPY.commitFailed,
           actionLabel: AUTO_COPY.commitFailedAction,
-          detail: paintCauseMessage(cause),
+          detail,
         });
         this.emit();
-      }
-      return;
-    }
-    if (this.held !== held) return;
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    this.held = null;
-    const headAssetId = commitResult.asset.kind === "portrait" ? commitResult.asset.id : held.headAssetId;
-    const nextStepIndex = held.stepIndex + 1;
-    if (nextStepIndex < held.plan.length) {
-      const gate = this.currentGate();
-      if (gate.ok) {
-        // A recovered head continues to full body as the same automatic run.
-        const record: RunRecord = {
-          seq: ++this.runSeq,
-          target: held.target,
-          plan: held.plan,
-          atTurnId: held.atTurnId,
-          connectionId: ctx.campaign.imageConnectionId ?? null,
-          campaignId: ctx.campaignId,
-          manual: false,
-          origin: "save-continuation",
-        };
-        await this.runTarget(record, { startStepIndex: nextStepIndex, headAssetId, firstJob: null });
         return;
       }
-      // Gates closed at the boundary: park honestly with the full-body-only
-      // action instead of starting paid work against closed gates.
-      this.failure = {
-        target: held.target,
-        kind: "two_image_partial",
-        message: AUTO_COPY.twoImagePartial,
-        actionLabel: AUTO_COPY.twoImagePartialAction,
-        detail: null,
-        plan: held.plan,
-        stepIndex: nextStepIndex,
-        headAssetId,
-        atTurnId: held.atTurnId,
-        job: null,
-      };
-      this.setTargetStatus({
-        kind: "two_image_partial",
-        target: held.target,
-        message: AUTO_COPY.twoImagePartial,
-        actionLabel: AUTO_COPY.twoImagePartialAction,
-        detail: null,
-      });
-      this.phase = "idle";
-      this.emit();
-      this.requestPump();
+      // Permanent refusal (invalid, target changed, mismatched bytes): no endless
+      // Save offering. Any committed head is preserved.
+      record.retainedImage = null;
+      this.parkHalted(
+        record,
+        {
+          kind: record.headAssetId !== null ? "two_image_partial" : "commit_failed",
+          message: detail ?? "The returned image was refused and cannot be saved.",
+          actionLabel: null,
+          detail,
+        },
+        null,
+      );
+      return;
+    }
+    if (!this.isRecordCurrent(record)) return;
+    this.stopHeartbeat();
+    record.job = null;
+    record.retainedImage = null;
+    const headAssetId = commitResult.asset.kind === "portrait" ? commitResult.asset.id : record.headAssetId;
+    const nextStepIndex = record.stepIndex + 1;
+    if (nextStepIndex < record.plan.length) {
+      if (this.currentGate().ok) {
+        // A recovered head continues to the full body as the same run.
+        record.origin = "save-continuation";
+        await this.driveRecord(record, { stepIndex: nextStepIndex, headAssetId, firstJob: null });
+        return;
+      }
+      // Gates closed at the boundary: park honestly with the full-body action.
+      record.stepIndex = nextStepIndex;
+      record.headAssetId = headAssetId;
+      this.parkHalted(
+        record,
+        {
+          kind: "two_image_partial",
+          message: AUTO_COPY.twoImagePartial,
+          actionLabel: AUTO_COPY.twoImagePartialAction,
+          detail: null,
+        },
+        null,
+      );
       return;
     }
     // The held step was the last one: the target completes on the same bytes.
-    this.settled.add(autoTargetKey(held.target));
-    this.clearTargetStatus(held.target);
-    this.announce();
-    this.phase = "idle";
-    try {
-      await this.doRefresh();
-    } catch {
-      // A successful commit plus a refresh failure never becomes a second paid
-      // request: the target stays settled and the controller halts honestly.
-      this.phase = "halted";
-      this.notice = { kind: "refresh_failed", message: AUTO_CONTROLLER_COPY.haltedRefresh };
-    }
-    this.emit();
-    this.requestPump();
+    this.completeRecord(record);
+    await this.finishCompleted(record);
   }
 
   // Resume clears a recorded stop through the defined API (PUT stopped: null,
-  // claims untouched) and unparks an in-memory halt or review pause. The
-  // failure line stays on its target as honest history.
+  // claims untouched) and unparks a paused or halted record. A gate-paused run
+  // re-drives its preserved job and head; a transient halt with a live reservation
+  // re-drives it; other parked records clear and the pump re-plans against the
+  // chain-scoped server claims. The target's status line stays as history.
   async resume(): Promise<void> {
     if (this.disposed) return;
     await this.clearStoppedExplicitly();
-    if (this.phase === "stopped" || this.phase === "halted" || this.phase === "paused") {
-      this.phase = "idle";
+    if (this.disposed) return;
+    if ((this.context?.artAuto?.artAuto.stopped ?? null) !== null) {
+      // The stop clear failed: the stop stays recorded and visible.
+      this.emit();
+      return;
+    }
+    const record = this.current;
+    if (record === null) {
       this.notice = null;
       this.emit();
       this.requestPump();
+      return;
     }
+    if (record.disposition === "paused" && record.pausedReason === "gate_closed") {
+      this.notice = null;
+      await this.driveRecord(record, {
+        stepIndex: record.stepIndex,
+        headAssetId: record.headAssetId,
+        firstJob: record.job,
+      });
+      return;
+    }
+    if (record.disposition === "halted" && record.failure?.kind === "halted") {
+      const job = record.failure.job;
+      if (job !== null && this.deps.nowMs() < Date.parse(job.expiresAt)) {
+        this.notice = null;
+        await this.driveRecord(record, {
+          stepIndex: record.failure.stepIndex,
+          headAssetId: record.failure.headAssetId,
+          firstJob: job,
+        });
+        return;
+      }
+    }
+    if (record.disposition === "paused" || record.disposition === "halted") {
+      this.notice = null;
+      this.clearCurrent(record, true);
+      this.emit();
+      this.requestPump();
+      return;
+    }
+    this.emit();
   }
 
   // Unmount cleanup: stops the heartbeat, declines any parked review (no paid
-  // call), drops retained bytes, and makes every in-flight job stale so late
-  // generations neither retain nor commit.
+  // call), drops retained bytes, and makes every in-flight continuation stale.
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    const gate = this.reviewGate;
-    this.reviewGate = null;
-    if (gate !== null) gate.resolve(false);
-    this.held = null;
-    this.phase = "disposed";
+    const record = this.current;
+    if (record !== null) {
+      record.job = null;
+      record.retainedImage = null;
+      const review = record.review;
+      record.review = null;
+      if (review !== null) review.resolve(false);
+      this.current = null;
+    }
+    this.targetStatuses = {};
     this.listeners.clear();
     this.snapshot = null;
   }
@@ -555,8 +577,8 @@ export class AutomaticPaintController {
     void this.pumpLoop();
   }
 
-  // Serialized pump loop: exactly one run in flight across targets and across
-  // a two-image sequence, no matter how many context updates arrive.
+  // Serialized pump loop: exactly one run in flight across targets and across a
+  // two-image sequence, no matter how many context updates arrive.
   private async pumpLoop(): Promise<void> {
     try {
       while (this.pumpQueued) {
@@ -572,74 +594,45 @@ export class AutomaticPaintController {
   private async pumpOnce(): Promise<void> {
     const ctx = this.context;
     if (this.disposed || ctx === null) return;
-    if (this.runActive) return;
-    if (
-      this.phase === "held" ||
-      this.phase === "stopped" ||
-      this.phase === "halted" ||
-      this.phase === "paused"
-    ) {
-      return;
-    }
-    const artAuto = ctx.artAuto;
-    if (artAuto === null) return; // fail closed: no document read, no run
-    const gate = automaticRunGate({
-      paintAutomatically: artAuto.artAuto.paintAutomatically,
-      lookArtShown: ctx.lookArtShown,
-      imageConnectionId: ctx.campaign.imageConnectionId ?? null,
-      engineCompatible: ctx.engineCompatible,
-      paintDialogOpen: ctx.paintDialogOpen,
-      isLivePlayPage: ctx.isLivePlayPage,
-      stopped: artAuto.artAuto.stopped,
-    });
-    if (!gate.ok) {
-      const stoppedRecord = artAuto.artAuto.stopped;
-      if (gate.reason === "stopped" && stoppedRecord !== null && this.stopped === null) {
-        // A stop delivered by context (another device, or a reload-equivalent
-        // read) is adopted and stays sticky: no automatic retry on context
-        // changes; only the explicit user actions clear it.
-        this.stopped = stoppedRecord;
-        this.phase = "stopped";
-        this.notice = noticeForStopped(stoppedRecord);
-        this.emit();
-        return;
-      }
-      if (this.phase !== "idle") {
-        this.phase = "idle";
-        this.emit();
-      }
-      return;
-    }
-    const targets = this.planTargets(ctx);
-    const target = targets.find((candidate) => !this.settled.has(autoTargetKey(candidate)));
-    if (target === undefined) {
-      if (this.phase !== "idle") {
-        this.phase = "idle";
-        this.emit();
-      }
-      return;
-    }
+    // The one record occupies the controller: running work, outcome handling,
+    // and parked recovery all block new starts.
+    if (this.current !== null) return;
+    if (ctx.artAuto === null) return; // fail closed: no document read, no run
+    if (!this.currentGate().ok) return;
+    const headTurnId = ctx.headTurn?.id;
+    if (headTurnId === undefined) return; // planning requires a live head Turn
+    const target = this.planTargets(ctx).find((candidate) => !this.settled.has(autoTargetKey(candidate)));
+    if (target === undefined) return;
     const plan = this.planFor(ctx, target);
     if (plan === null) return;
-    const headTurnId = ctx.headTurn?.id;
-    if (headTurnId === undefined) return; // planning required a live head Turn
     const record: RunRecord = {
-      seq: ++this.runSeq,
+      origin: "automatic",
+      manual: false,
       target,
       plan,
       atTurnId: headTurnId,
+      headTurnId,
       connectionId: ctx.campaign.imageConnectionId ?? null,
-      campaignId: ctx.campaignId,
-      manual: false,
-      origin: "automatic",
+      disposition: "running",
+      stepIndex: 0,
+      headAssetId: null,
+      job: null,
+      heartbeatFailed: false,
+      retainedImage: null,
+      review: null,
+      failure: null,
+      pausedReason: null,
+      startedAt: this.deps.nowMs(),
     };
-    await this.runTarget(record, { startStepIndex: 0, headAssetId: null, firstJob: null });
+    this.current = record;
+    this.notice = null;
+    this.setRunningStatus(record);
+    this.emit();
+    await this.driveRecord(record, { stepIndex: 0, headAssetId: null, firstJob: null });
   }
 
-  // Planner order with the Portraits read fail-closed: person targets need the
-  // confirmed mode to build their plan, so they wait for a ready read and no
-  // reservation, preview, or paid call is made for them meanwhile. Place
-  // targets never read that gate.
+  // Person targets need the confirmed Portraits mode to build their plan, so they
+  // wait for a ready read (fail closed); place targets never read that gate.
   private planTargets(ctx: AutoPaintContext): ArtAssignmentTarget[] {
     const planned = planAutomaticArtTargets({
       headTurn: ctx.headTurn,
@@ -672,48 +665,59 @@ export class AutomaticPaintController {
     });
   }
 
+  // The pre-reserve and pre-paid gate hooks handed to the shared runner. They read
+  // the LATEST context, so a gate that closed during a deferred preview, a parked
+  // review, or between steps stops the run before any paid request. A user-driven
+  // retry is the designed recovery from a recorded stop, so the stop gate never
+  // blocks it (its success clears the stop explicitly); every other gate applies.
+  private gateAllowsContinuation(record: RunRecord): boolean {
+    if (this.disposed) return false;
+    const gate = this.currentGate();
+    if (gate.ok) return true;
+    return record.origin === "retry" && gate.reason === "stopped";
+  }
+
   // --- Run driving -----------------------------------------------------------
 
-  private async runTarget(
+  // The synchronous prologue turns the record running before any await, so
+  // concurrent user actions see the occupancy and no-op. Every continuation after
+  // an await is fenced on the record still being current.
+  private async driveRecord(
     record: RunRecord,
-    drive: { startStepIndex: number; headAssetId: string | null; firstJob: ArtJobStart | null },
+    start: { stepIndex: number; headAssetId: string | null; firstJob: ArtJobStart | null },
   ): Promise<void> {
-    this.runActive = true;
-    this.activeRunSeq = record.seq;
-    this.phase = "running";
-    this.activeTarget = record.target;
+    record.disposition = "running";
+    record.stepIndex = start.stepIndex;
+    record.headAssetId = start.headAssetId;
+    record.failure = null;
+    record.retainedImage = null;
+    record.review = null;
+    record.pausedReason = null;
     this.notice = null;
-    this.runStartedAt = this.deps.nowMs();
-    this.setRunningStatus(record.target, this.runStartedAt);
+    this.setRunningStatus(record);
     this.emit();
     let result: PaintRunResult;
     try {
       result = await runPaintPlan({
         plan: record.plan,
-        startStepIndex: drive.startStepIndex,
-        headAssetId: drive.headAssetId,
-        firstJob: drive.firstJob,
-        reserve: (options) => this.reserveForRun(record, options),
+        startStepIndex: start.stepIndex,
+        headAssetId: start.headAssetId,
+        firstJob: start.firstJob,
+        reserve: (options) => this.reserveForRecord(record, options),
         deps: this.makeRunDeps(record),
       });
     } catch (cause) {
-      // Defensive escape hatch: runPaintPlan maps its own failures, but an
-      // unexpected throw must halt honestly instead of hanging the pump loop.
-      this.runActive = false;
-      this.haltHonestly(
-        record,
-        drive.startStepIndex,
-        drive.headAssetId,
-        cause,
-        AUTO_CONTROLLER_COPY.haltedReserve,
-        null,
-      );
+      // Defensive escape hatch: an unexpected throw halts honestly instead of
+      // hanging the pump loop.
+      if (!this.isRecordCurrent(record)) return;
+      this.parkHalted(record, haltDisplay(AUTO_COPY.haltedReserve, cause), record.job);
       return;
     }
-    await this.handleRunOutcome(record, result);
+    if (!this.isRecordCurrent(record)) return;
+    await this.handleOutcome(record, result);
   }
 
-  private reserveForRun(record: RunRecord, options: PaintReserveOptions): Promise<ArtJobStart> {
+  private reserveForRecord(record: RunRecord, options: PaintReserveOptions): Promise<ArtJobStart> {
     if (record.manual) {
       return this.deps.reserveManual(record.target, record.atTurnId, options);
     }
@@ -726,38 +730,33 @@ export class AutomaticPaintController {
   }
 
   private makeRunDeps(record: RunRecord): PaintRunDeps {
+    const jobIsCurrent = (job: ArtJobStart) =>
+      this.isRecordCurrent(record) && record.job !== null && record.job.jobId === job.jobId;
     return {
-      isCurrent: (job) => this.isJobCurrent(job),
+      isCurrent: jobIsCurrent,
+      canStartStep: () => this.gateAllowsContinuation(record),
+      canStartPaid: () => this.gateAllowsContinuation(record),
       reviewBeforeSend: () => this.context?.reviewBeforeSend === true,
       heartbeat: async (job) => {
-        this.backgroundFailed.delete(job.jobId);
+        if (this.isRecordCurrent(record)) record.heartbeatFailed = false;
         await this.deps.heartbeat(job);
       },
       preview: (job) => this.deps.preview(job),
       generate: (job) => this.deps.generate(job),
-      commit: (job, image) => this.commitWithRecovery(job, image),
-      backgroundHeartbeatFailed: (job) => this.backgroundFailed.has(job.jobId),
+      commit: (job, image) => this.commitWithRecovery(record, job, image),
+      backgroundHeartbeatFailed: (job) => jobIsCurrent(job) && record.heartbeatFailed,
       confirmReview: (job, prompt, negativePrompt) =>
         new Promise<boolean>((resolve) => {
-          if (this.disposed || !this.isJobCurrent(job)) {
+          if (!jobIsCurrent(job)) {
             resolve(false);
             return;
           }
-          // Durable-in-memory ready-review state: the exact job, prompt,
-          // negative prompt, and target survive context updates (moving inside
-          // Tavola) until an explicit confirm or decline.
-          this.reviewGate = {
-            job,
-            prompt,
-            negativePrompt,
-            target: record.target,
-            stepIndex: this.currentStepIndex,
-            resolve,
-          };
-          this.phase = "ready_review";
-          this.setTargetStatus({
+          // Parked ready-review state: the exact job and prompt survive context
+          // updates until an explicit confirm or decline.
+          record.disposition = "ready_review";
+          record.review = { prompt, negativePrompt, resolve };
+          this.setTargetStatus(record, {
             kind: "ready_review",
-            target: record.target,
             message: AUTO_COPY.readyToReview,
             actionLabel: null,
             detail: null,
@@ -765,17 +764,19 @@ export class AutomaticPaintController {
           this.emit();
         }),
       onPhase: (_phase, stepIndex) => {
-        this.currentStepIndex = stepIndex;
+        if (this.isRecordCurrent(record)) record.stepIndex = stepIndex;
       },
       onJob: (job, stepIndex) => {
-        this.currentStepIndex = stepIndex;
+        if (!this.isRecordCurrent(record)) return;
+        record.stepIndex = stepIndex;
         this.installJob(record, job);
       },
-      onRetain: () => {
-        // Byte retention is tracked inside the shared runner; the held outcome
-        // carries the exact image for the Save action.
+      onRetain: (image) => {
+        if (this.isRecordCurrent(record)) record.retainedImage = image;
       },
-      onStepCommitted: async (stepIndex, _result, _usedFallback) => {
+      onStepCommitted: async (stepIndex, result) => {
+        if (!this.isRecordCurrent(record)) return;
+        if (result.asset.kind === "portrait") record.headAssetId = result.asset.id;
         // Inter-step boundary: the committed step's reservation is settled
         // server-side, so its heartbeat stops before the next reserve.
         if (stepIndex < record.plan.length - 1) this.stopHeartbeat();
@@ -784,42 +785,26 @@ export class AutomaticPaintController {
   }
 
   private installJob(record: RunRecord, job: ArtJobStart): void {
-    if (this.disposed || this.activeRunSeq !== record.seq) return;
     this.stopHeartbeat();
-    this.setActiveJob(job, record.campaignId);
-    this.backgroundFailed.delete(job.jobId);
-    this.startHeartbeat(job);
+    record.job = job;
+    record.heartbeatFailed = false;
+    this.startHeartbeat(record, job);
   }
 
-  private setActiveJob(job: ArtJobStart | null, campaignId: string | null): void {
-    this.activeJob = job;
-    this.activeJobCampaignId = campaignId;
+  private isRecordCurrent(record: RunRecord): boolean {
+    return !this.disposed && this.current === record;
   }
 
-  // Exact stale check: the held job id and the campaign must both match, so a
-  // late old run can never retain bytes, commit, or fire callbacks after a
-  // replacement, a dispose, or a campaign switch.
-  private isJobCurrent(job: ArtJobStart): boolean {
-    return (
-      !this.disposed &&
-      this.activeJob !== null &&
-      this.activeJob.jobId === job.jobId &&
-      this.activeJobCampaignId !== null &&
-      this.activeJobCampaignId === this.context?.campaignId
-    );
-  }
-
-  // Background heartbeat: starts on reservation and keeps running through
-  // review, the paid request, and retained bytes. A beat failure only records
-  // the flag the shared runner reads at settle time; the pre-request heartbeat
-  // inside runPaintPlan remains the paid-call gate.
-  private startHeartbeat(job: ArtJobStart): void {
+  // Background heartbeat: runs through review, the paid request, retained bytes,
+  // and parked holds. A beat failure only records the flag the shared runner reads
+  // at settle time; the pre-request heartbeat remains the paid-call gate.
+  private startHeartbeat(record: RunRecord, job: ArtJobStart): void {
     const ms = Math.max(1_000, job.heartbeatAfterMs);
     this.heartbeatTimer = this.deps.setInterval(() => {
       void this.deps.heartbeat(job).catch(() => {
-        if (this.disposed) return;
-        if (this.activeJob === null || this.activeJob.jobId !== job.jobId) return;
-        this.backgroundFailed.add(job.jobId);
+        if (this.isRecordCurrent(record) && record.job?.jobId === job.jobId) {
+          record.heartbeatFailed = true;
+        }
       });
     }, ms);
   }
@@ -831,9 +816,9 @@ export class AutomaticPaintController {
     }
   }
 
-  private commitWithRecovery(job: ArtJobStart, image: string): Promise<ArtCommitResult> {
+  private commitWithRecovery(record: RunRecord, job: ArtJobStart, image: string): Promise<ArtCommitResult> {
     return commitReservedPaintingWithRecovery(job, image, {
-      isCurrent: () => this.isJobCurrent(job),
+      isCurrent: () => this.isRecordCurrent(record) && record.job?.jobId === job.jobId,
       commit: (revision) => this.deps.commitAtRevision(job, image, revision),
       refresh: async () => (await this.doRefresh()).campaignRevision,
     });
@@ -841,322 +826,335 @@ export class AutomaticPaintController {
 
   // --- Outcome handling ------------------------------------------------------
 
-  private async handleRunOutcome(record: RunRecord, result: PaintRunResult): Promise<void> {
-    const current =
-      !this.disposed &&
-      this.activeRunSeq === record.seq &&
-      this.context !== null &&
-      this.context.campaignId === record.campaignId;
-    if (!current) {
-      // Stale run (replaced, disposed, or campaign-switched): cleanup only.
-      this.stopHeartbeat();
-      this.setActiveJob(null, null);
-      if (this.activeRunSeq === record.seq) this.runActive = false;
-      this.activeTarget = null;
-      this.emit();
-      this.requestPump();
-      return;
-    }
-    this.runActive = false;
-    this.activeTarget = null;
+  // Outcome handling runs with the record still installed (occupied) and clears
+  // or parks it only at the very end, synchronously.
+  private async handleOutcome(record: RunRecord, result: PaintRunResult): Promise<void> {
     if (result.status === "completed") {
-      this.stopHeartbeat();
-      this.setActiveJob(null, null);
-      this.settled.add(autoTargetKey(record.target));
-      this.clearTargetStatus(record.target);
+      this.completeRecord(record);
       if (record.origin === "retry") {
         // User-driven success clears a recorded stop explicitly: an automatic
         // commit never clears it server-side, and claims are never touched.
-        this.failure = null;
         await this.clearStoppedExplicitly();
+        if (!this.isRecordCurrent(record)) return;
       }
-      if (record.origin === "save-continuation") this.held = null;
-      this.announce();
-      this.phase = "idle";
-      try {
-        await this.doRefresh();
-      } catch {
-        this.phase = "halted";
-        this.notice = { kind: "refresh_failed", message: AUTO_CONTROLLER_COPY.haltedRefresh };
-      }
-      this.emit();
-      this.requestPump();
+      await this.finishCompleted(record);
       return;
     }
     if (result.status === "stale") {
-      this.stopHeartbeat();
-      this.setActiveJob(null, null);
-      this.phase = "idle";
-      this.emit();
-      this.requestPump();
+      this.dropStale(record);
       return;
     }
     await this.handleStepFailure(record, result);
   }
 
+  // The shared completion tail: refresh, then release the record and continue
+  // the queue. A refresh failure after a successful commit never becomes a
+  // second paid request; it halts honestly with a reload notice.
+  private async finishCompleted(record: RunRecord): Promise<void> {
+    try {
+      await this.doRefresh();
+    } catch {
+      if (!this.isRecordCurrent(record)) return;
+      this.notice = { kind: "refresh_failed", message: AUTO_COPY.haltedRefresh };
+    }
+    if (!this.isRecordCurrent(record)) return;
+    this.current = null;
+    this.emit();
+    this.requestPump();
+  }
+
+  private dropStale(record: RunRecord): void {
+    this.clearCurrent(record);
+    this.emit();
+    this.requestPump();
+  }
+
   private async handleStepFailure(record: RunRecord, result: StepFailedResult): Promise<void> {
     const outcome = result.outcome;
-    const stepIndex = result.stepIndex;
-    const headAssetId = result.summary.headAssetId;
+    record.stepIndex = result.stepIndex;
+    record.headAssetId = result.summary.headAssetId;
     switch (outcome.status) {
       case "reservation-error": {
         const classified = classifyAutoReserveFailure(outcome.cause);
         if (classified.kind === "skip") {
-          this.skipTarget(record);
+          this.skipRecord(record);
           return;
         }
         if (classified.kind === "adopt_stopped") {
-          await this.adoptStoppedFromServer(record);
+          await this.adoptStopped(record);
           return;
         }
         if (classified.kind === "connection_lost") {
-          await this.failConnectionLost(record, stepIndex, headAssetId, outcome.cause);
+          await this.failConnectionLost(record, result, outcome.cause);
           return;
         }
         if (classified.kind === "gate_closed") {
-          // Disabled or uninitialized server-side: adopt fresh state and let
-          // the gate decide; no stop is recorded and nothing is retried here.
+          // Disabled or uninitialized server-side: adopt fresh state and let the
+          // derived gates decide; no stop is recorded here.
           try {
             await this.doRefresh();
           } catch {
-            this.haltHonestly(
-              record,
-              stepIndex,
-              headAssetId,
-              outcome.cause,
-              AUTO_CONTROLLER_COPY.haltedReserve,
-              outcome.job ?? null,
-            );
+            if (!this.isRecordCurrent(record)) return;
+            this.parkHalted(record, haltDisplay(AUTO_COPY.haltedReserve, outcome.cause), outcome.job ?? null);
             return;
           }
-          this.stopHeartbeat();
-          this.setActiveJob(null, null);
-          this.clearTargetStatus(record.target);
-          this.phase = "idle";
+          if (!this.isRecordCurrent(record)) return;
+          this.clearCurrent(record);
           this.emit();
           this.requestPump();
           return;
         }
-        // Transient or malformed: fail closed in memory. A reservation that
-        // existed (pre-request heartbeat failure) gets its own honest copy.
-        this.haltHonestly(
+        // Transient or malformed: fail closed in memory with no durable stop. A
+        // reservation that existed (pre-request heartbeat failure) gets its own
+        // honest copy and keeps its own job for the explicit retry.
+        const display = this.stepFailureDisplay(record, result, "reservation", outcome.cause);
+        this.parkHalted(
           record,
-          stepIndex,
-          headAssetId,
-          outcome.cause,
-          outcome.job !== undefined
-            ? AUTO_CONTROLLER_COPY.haltedHeartbeat
-            : AUTO_CONTROLLER_COPY.haltedReserve,
+          display.kind === "halted" && outcome.job !== undefined
+            ? { ...display, message: AUTO_COPY.haltedHeartbeat }
+            : display,
           outcome.job ?? null,
         );
         return;
       }
-      case "preview-error": {
-        const classified = classifyAutoReserveFailure(outcome.cause);
-        if (classified.kind === "connection_lost") {
-          await this.failConnectionLost(record, stepIndex, headAssetId, outcome.cause);
-          return;
-        }
-        await this.confirmConnectionThenFail(record, result, outcome.cause, "preview", outcome.job);
-        return;
-      }
+      case "preview-error":
       case "generation-error": {
         const classified = classifyAutoReserveFailure(outcome.cause);
         if (classified.kind === "connection_lost") {
-          await this.failConnectionLost(record, stepIndex, headAssetId, outcome.cause);
+          await this.failConnectionLost(record, result, outcome.cause);
           return;
         }
-        await this.confirmConnectionThenFail(record, result, outcome.cause, "generate", outcome.job);
+        await this.confirmConnectionThenFail(
+          record,
+          result,
+          outcome.cause,
+          outcome.status === "generation-error" ? "generate" : "preview",
+        );
         return;
       }
       case "discarded": {
         // Prompt mismatch: the charged image was discarded. Fail closed like a
         // generation failure; the detail carries the honest mismatch copy.
-        await this.failGeneration(record, stepIndex, headAssetId, this.activeJob, outcome.message);
+        await this.failWithStop(
+          record,
+          this.stepFailureDisplay(record, result, "compatibility", outcome.message),
+          record.job,
+          "generation_failed",
+        );
         return;
       }
-      case "commit-error":
+      case "commit-error": {
+        if (!commitFailureCanRetry(outcome.cause)) {
+          // Permanent refusal: no endless Save offering; a committed head is
+          // preserved in the parked record.
+          const display = this.stepFailureDisplay(record, result, "commit_invalid", outcome.cause);
+          this.parkHalted(record, { ...display, actionLabel: null }, null);
+          return;
+        }
+        this.parkHeld(
+          record,
+          outcome.job,
+          outcome.image,
+          this.stepFailureDisplay(record, result, "commit", outcome.cause),
+        );
+        return;
+      }
       case "held": {
-        this.holdForSave(record, result, outcome);
+        this.parkHeld(
+          record,
+          outcome.job,
+          outcome.image,
+          this.stepFailureDisplay(record, result, "held", null),
+        );
         return;
       }
       case "review-declined": {
-        this.handleDeclined(record);
+        // A declined review makes no paid call and parks the record: no spin, no
+        // repeated reserve. The target is settled for this head.
+        this.noteSettled(record);
+        this.parkPaused(record, "review_declined", null, AUTO_COPY.pausedReview);
         return;
       }
       case "step-callback-error": {
-        // Defensive: the commit succeeded server-side. Never repaint the
-        // committed step; a user retry continues AFTER it.
-        this.stopHeartbeat();
-        this.setActiveJob(null, null);
-        this.phase = "halted";
-        this.notice = { kind: "refresh_failed", message: AUTO_CONTROLLER_COPY.haltedRefresh };
-        this.failure = {
-          target: record.target,
-          kind: "halted",
-          message: AUTO_CONTROLLER_COPY.haltedRefresh,
-          actionLabel: null,
-          detail: paintCauseMessage(outcome.cause),
-          plan: record.plan,
-          stepIndex: stepIndex + 1,
-          headAssetId,
-          atTurnId: record.atTurnId,
-          job: null,
-        };
-        this.emit();
+        // The commit succeeded server-side. Never repaint the committed step: the
+        // parked recovery continues AFTER it.
+        record.stepIndex = result.stepIndex + 1;
+        this.parkHalted(
+          record,
+          this.stepFailureDisplay(record, result, "step-callback", outcome.cause),
+          null,
+        );
+        return;
+      }
+      case "gate-closed": {
+        const gate = this.currentGate();
+        if (!gate.ok && gate.reason === "stopped") {
+          await this.adoptStopped(record);
+          return;
+        }
+        if (!gate.ok && gate.reason === "disabled") {
+          // The player turned automatic painting off mid-run: stop honestly, keep
+          // any committed head, and drop the reservation.
+          this.clearCurrent(record);
+          this.emit();
+          return;
+        }
+        // Any other closed gate (an unrelated dialog, navigation, hidden art, a
+        // missing connection, an incompatible Engine): park with the job and head
+        // preserved for an honest explicit resume. No paid request runs while the
+        // gate is closed.
+        this.parkPaused(record, "gate_closed", outcome.job, AUTO_COPY.gatePaused);
         return;
       }
       case "stale": {
-        this.stopHeartbeat();
-        this.setActiveJob(null, null);
-        this.phase = "idle";
-        this.emit();
-        this.requestPump();
+        this.dropStale(record);
         return;
       }
     }
   }
 
-  // already_claimed and automatic_target_ineligible (has_art, linked_owner,
-  // claim_missing) are target skips after a stale selection: settle the target,
-  // record no stop, and continue with the next planned target.
-  private skipTarget(record: RunRecord): void {
+  // One copy policy for every step failure. Partial failures (a committed head
+  // followed by a full-body step failure) and permanent commit refusals go through
+  // the shared personPaintErrorDisplay selector, so they never claim existing art
+  // is unchanged and keep the honest recovery action; other failures use the
+  // binding AUTO_COPY design copy below.
+  private stepFailureDisplay(
+    record: RunRecord,
+    result: StepFailedResult,
+    failure: PersonPaintFailureKind,
+    cause: unknown,
+  ): FailureDisplay {
+    const stepIndex = result.stepIndex;
+    const headAssetId = result.summary.headAssetId;
+    const detail = paintCauseMessage(cause);
+    const step = record.plan[stepIndex];
+    const isFullBodyStep = step !== undefined && step.kind === "figure" && step.framing === "full-body";
+    const partial = isFullBodyStep && headAssetId !== null;
+    if (partial || failure === "commit_invalid") {
+      const display = personPaintErrorDisplay({
+        isFullBodyStep,
+        headCommitted: headAssetId !== null,
+        hasRemainingSteps: stepIndex < record.plan.length - 1,
+        failure,
+        cause,
+      });
+      return {
+        kind: partial ? "two_image_partial" : "commit_failed",
+        message: display.message,
+        actionLabel: display.retryLabel,
+        detail,
+      };
+    }
+    const [kind, message, actionLabel] = NON_PARTIAL_DISPLAY[failure];
+    return { kind, message, actionLabel, detail };
+  }
+
+  private isPartialFullBody(record: RunRecord, result: StepFailedResult): boolean {
+    const step = record.plan[result.stepIndex];
+    return (
+      step !== undefined &&
+      step.kind === "figure" &&
+      step.framing === "full-body" &&
+      result.summary.headAssetId !== null
+    );
+  }
+
+  // Completion side effects; the record itself stays installed until the outcome
+  // handler finishes (occupancy through refresh and stop work).
+  private completeRecord(record: RunRecord): void {
     this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    this.settled.add(autoTargetKey(record.target));
+    record.job = null;
+    record.retainedImage = null;
+    record.review = null;
+    this.noteSettled(record);
     this.clearTargetStatus(record.target);
-    this.phase = "idle";
+    this.announce();
+  }
+
+  // already_claimed and automatic_target_ineligible are target skips: settle the
+  // target for this head, record no stop, continue with the next planned target.
+  private skipRecord(record: RunRecord): void {
+    this.noteSettled(record);
+    this.clearCurrent(record);
     this.emit();
     this.requestPump();
   }
 
-  // Capacity (or any server-side stop) answers automatic_stopped: adopt the
-  // server state and copy through a refresh, with no duplicate paid request.
-  private async adoptStoppedFromServer(record: RunRecord): Promise<void> {
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    this.clearTargetStatus(record.target);
+  // Capacity (or any server-side stop) answers automatic_stopped: adopt the server
+  // state through a refresh, with no duplicate paid request.
+  private async adoptStopped(record: RunRecord): Promise<void> {
     try {
       await this.doRefresh();
     } catch {
-      this.phase = "halted";
-      this.notice = { kind: "adopt_failed", message: AUTO_CONTROLLER_COPY.adoptRefreshFailed };
+      if (!this.isRecordCurrent(record)) return;
+      this.notice = { kind: "adopt_failed", message: AUTO_COPY.adoptRefreshFailed };
+      this.clearCurrent(record);
       this.emit();
       return;
     }
-    const stopped = this.context?.artAuto?.artAuto.stopped ?? null;
-    if (stopped === null) {
-      this.phase = "idle";
-      this.emit();
-      this.requestPump();
-      return;
-    }
-    this.stopped = stopped;
-    this.phase = "stopped";
-    this.notice = noticeForStopped(stopped);
+    if (!this.isRecordCurrent(record)) return;
+    this.clearCurrent(record);
     this.emit();
+    this.requestPump();
   }
 
-  // Generation failure: the exact design copy on the target (two-image partial
-  // when the head already committed), a durable stopped record through the
-  // art-auto CAS preserving enabled and claims, and a full stop of automatic
-  // work. No automatic retry happens on context changes or recreation.
-  private async failGeneration(
+  // Parks a halted record with a durable stop: the shared display policy on the
+  // target, the stop recorded through the art-auto CAS (enabled state and claims
+  // preserved), and the record parked for the explicit retry. No automatic retry.
+  private async failWithStop(
     record: RunRecord,
-    stepIndex: number,
-    headAssetId: string | null,
+    display: FailureDisplay,
     job: ArtJobStart | null,
-    detail: string | null,
+    reason: ArtAutoStopReason,
   ): Promise<void> {
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    const partial = headAssetId !== null;
-    const kind = partial ? "two_image_partial" : "generation_failed";
-    const message = partial ? AUTO_COPY.twoImagePartial : AUTO_COPY.generationFailed;
-    const actionLabel = partial ? AUTO_COPY.twoImagePartialAction : AUTO_COPY.generationFailedAction;
-    this.setTargetStatus({ kind, target: record.target, message, actionLabel, detail });
-    this.failure = {
-      target: record.target,
-      kind,
-      message,
-      actionLabel,
-      detail,
-      plan: record.plan,
-      stepIndex,
-      headAssetId,
-      atTurnId: record.atTurnId,
-      job,
-    };
-    this.settled.add(autoTargetKey(record.target));
-    this.phase = "stopped";
-    const recorded = await this.recordStop("generation_failed");
-    if (!recorded) {
-      this.notice = { kind: "stop_unrecorded", message: AUTO_CONTROLLER_COPY.stopUnrecorded };
-    }
+    this.noteSettled(record);
+    this.parkHalted(record, display, job);
+    const recorded = await this.recordStop(record, reason);
+    if (!this.isRecordCurrent(record)) return;
+    if (!recorded) this.notice = { kind: "stop_unrecorded", message: AUTO_COPY.stopUnrecorded };
     this.emit();
   }
 
   private async failConnectionLost(
     record: RunRecord,
-    stepIndex: number,
-    headAssetId: string | null,
+    result: StepFailedResult,
     cause: unknown,
   ): Promise<void> {
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    const detail = paintCauseMessage(cause);
-    this.setTargetStatus({
-      kind: "connection_gone",
-      target: record.target,
-      message: AUTO_COPY.connectionGone,
-      actionLabel: null,
-      detail,
-    });
-    this.failure = {
-      target: record.target,
-      kind: "connection_gone",
-      message: AUTO_COPY.connectionGone,
-      actionLabel: null,
-      detail,
-      plan: record.plan,
-      stepIndex,
-      headAssetId,
-      atTurnId: record.atTurnId,
-      job: null,
-    };
-    this.settled.add(autoTargetKey(record.target));
-    this.phase = "stopped";
-    const recorded = await this.recordStop("connection_lost");
-    if (!recorded) {
-      this.notice = { kind: "stop_unrecorded", message: AUTO_CONTROLLER_COPY.stopUnrecorded };
-    }
-    this.emit();
+    // Partial policy: after a committed head the copy never claims existing art
+    // is unchanged.
+    const message = this.isPartialFullBody(record, result)
+      ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY} The Image connection is unavailable. Choose another in Campaign settings.`
+      : AUTO_COPY.connectionGone;
+    await this.failWithStop(
+      record,
+      { kind: "connection_gone", message, actionLabel: null, detail: paintCauseMessage(cause) },
+      null,
+      "connection_lost",
+    );
   }
 
-  // Preview and generation failures from the Engine gateway arrive as plain
-  // Errors with Engine-controlled text, so connection loss is CONFIRMED through
-  // a refresh read instead of message parsing: a removed connection records
-  // connection_lost; a changed connection (a deliberate settings change, which
-  // clears stopped server-side) halts in memory; an unchanged connection takes
-  // the phase's default path.
+  // Preview and generation failures from the Engine gateway arrive as plain Errors
+  // with Engine-controlled text, so connection loss is CONFIRMED through a refresh
+  // read instead of message parsing: a removed connection records connection_lost;
+  // a changed connection (a deliberate settings change) halts in memory; an
+  // unchanged connection takes the phase's default path.
   private async confirmConnectionThenFail(
     record: RunRecord,
     result: StepFailedResult,
     cause: unknown,
     phase: "preview" | "generate",
-    job: ArtJobStart | null,
   ): Promise<void> {
-    const stepIndex = result.stepIndex;
-    const headAssetId = result.summary.headAssetId;
     let currentConnection: string | null | undefined;
     try {
       const fresh = await this.doRefresh();
       currentConnection = fresh.campaign.imageConnectionId ?? null;
     } catch {
+      if (!this.isRecordCurrent(record)) return;
       currentConnection = this.context?.campaign.imageConnectionId;
     }
+    if (!this.isRecordCurrent(record)) return;
     if (record.connectionId !== null && currentConnection === null) {
-      await this.failConnectionLost(record, stepIndex, headAssetId, cause);
+      await this.failConnectionLost(record, result, cause);
       return;
     }
     if (
@@ -1164,114 +1162,106 @@ export class AutomaticPaintController {
       currentConnection !== undefined &&
       currentConnection !== record.connectionId
     ) {
-      this.haltHonestly(
+      const partial = this.isPartialFullBody(record, result);
+      this.parkHalted(
         record,
-        stepIndex,
-        headAssetId,
-        cause,
-        AUTO_CONTROLLER_COPY.haltedConnectionChanged,
-        job,
+        {
+          kind: partial ? "two_image_partial" : "halted",
+          message: partial
+            ? `${HEAD_SAVED_FULL_BODY_FAILED_COPY} The Image connection changed during automatic painting. No further image was requested.`
+            : AUTO_COPY.haltedConnectionChanged,
+          actionLabel: partial ? AUTO_COPY.twoImagePartialAction : AUTO_COPY.retryAction,
+          detail: paintCauseMessage(cause),
+        },
+        record.job,
       );
       return;
     }
     if (phase === "generate") {
-      await this.failGeneration(record, stepIndex, headAssetId, job, paintCauseMessage(cause));
+      await this.failWithStop(
+        record,
+        this.stepFailureDisplay(record, result, "generation", cause),
+        record.job,
+        "generation_failed",
+      );
       return;
     }
-    this.haltHonestly(record, stepIndex, headAssetId, cause, AUTO_CONTROLLER_COPY.haltedPreview, job);
+    this.parkHalted(record, this.stepFailureDisplay(record, result, "preview", cause), record.job);
   }
 
-  // Commit failure or background-heartbeat hold: retain the exact job and
-  // bytes, keep the heartbeat running so the reservation stays alive, and show
-  // commitFailed (or the two-image partial copy when the head already
-  // committed) with the Save action. No durable stop and no new generation.
-  private holdForSave(
-    record: RunRecord,
-    result: StepFailedResult,
-    outcome: { job: ArtJobStart; image: string; cause?: unknown },
-  ): void {
-    const stepIndex = result.stepIndex;
-    const headAssetId = result.summary.headAssetId;
-    this.held = {
-      target: record.target,
-      job: outcome.job,
-      image: outcome.image,
-      stepIndex,
-      headAssetId,
-      plan: record.plan,
-      atTurnId: record.atTurnId,
-    };
-    this.setActiveJob(outcome.job, record.campaignId);
-    const partial = headAssetId !== null;
-    const detail = "cause" in outcome ? paintCauseMessage(outcome.cause) : null;
-    this.setTargetStatus({
-      kind: partial ? "two_image_partial" : "commit_failed",
-      target: record.target,
-      message: partial ? AUTO_COPY.twoImagePartial : AUTO_COPY.commitFailed,
-      actionLabel: AUTO_COPY.commitFailedAction,
-      detail,
-    });
-    this.phase = "held";
+  // Commit failure or background-heartbeat hold: retain the exact job and bytes,
+  // keep the heartbeat running so the reservation stays alive, and show the Save
+  // action. No durable stop and no new generation.
+  private parkHeld(record: RunRecord, job: ArtJobStart, image: string, display: FailureDisplay): void {
+    record.disposition = "held";
+    record.job = job;
+    record.retainedImage = image;
+    record.review = null;
+    record.failure = null;
+    record.pausedReason = null;
+    this.setTargetStatus(record, display);
     this.emit();
   }
 
-  // A declined review makes no paid call and parks the queue in memory: no
-  // spin, no repeated reserve. resume(), a new head Turn, or the host review
-  // preference turning off clears the pause.
-  private handleDeclined(record: RunRecord): void {
+  // Parks a halted record with its own recovery data at the record's current step.
+  // The heartbeat stops and the active job drops; the failure keeps this run's own
+  // job for the explicit retry while unexpired.
+  private parkHalted(record: RunRecord, display: FailureDisplay, job: ArtJobStart | null): void {
     this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    this.settled.add(autoTargetKey(record.target));
-    this.clearTargetStatus(record.target);
-    this.phase = "paused";
-    this.notice = { kind: "review_declined", message: AUTO_CONTROLLER_COPY.pausedReview };
+    record.job = null;
+    record.retainedImage = null;
+    record.review = null;
+    record.disposition = "halted";
+    record.pausedReason = null;
+    record.failure = {
+      kind: display.kind,
+      message: display.message,
+      actionLabel: display.actionLabel,
+      detail: display.detail,
+      stepIndex: record.stepIndex,
+      headAssetId: record.headAssetId,
+      job,
+    };
+    this.setTargetStatus(record, display);
     this.emit();
   }
 
-  // Transient or malformed failure: fail closed in memory with an honest
-  // bounded error. No durable stop is recorded (no generation was attempted),
-  // and context updates never clear the halt, so no reserve/preview loop can
-  // form. The retained failure record drives the explicit retry hook.
-  private haltHonestly(
+  // Parks a paused record. A preserved job keeps its heartbeat running so the
+  // reservation stays alive for the explicit resume; a declined review drops its
+  // reservation (no paid call will follow it).
+  private parkPaused(
     record: RunRecord,
-    stepIndex: number,
-    headAssetId: string | null,
-    cause: unknown,
-    message: string,
+    reason: "review_declined" | "gate_closed",
     job: ArtJobStart | null,
+    message: string,
   ): void {
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    const detail = paintCauseMessage(cause);
-    this.setTargetStatus({
-      kind: "halted",
-      target: record.target,
+    if (job === null) {
+      this.stopHeartbeat();
+      record.job = null;
+    } else {
+      record.job = job;
+    }
+    record.disposition = "paused";
+    record.pausedReason = reason;
+    record.review = null;
+    record.retainedImage = null;
+    record.failure = null;
+    this.notice = { kind: reason, message };
+    this.setTargetStatus(record, {
+      kind: "paused",
       message,
-      actionLabel: AUTO_CONTROLLER_COPY.retryAction,
-      detail,
+      actionLabel: AUTO_COPY.resumeAction,
+      detail: null,
     });
-    this.failure = {
-      target: record.target,
-      kind: "halted",
-      message,
-      actionLabel: AUTO_CONTROLLER_COPY.retryAction,
-      detail,
-      plan: record.plan,
-      stepIndex,
-      headAssetId,
-      atTurnId: record.atTurnId,
-      job: job ?? this.failure?.job ?? null,
-    };
-    this.phase = "halted";
     this.emit();
   }
 
   // --- Durable stop recording and clearing -----------------------------------
 
-  // Records a stop through the art-auto CAS, preserving the enabled state and
-  // every claim (claims are server-side and never sent). One retry against the
-  // latest revision after a CAS miss; any failure fails closed in memory.
-  private async recordStop(reason: ArtAutoStopReason): Promise<boolean> {
+  // Records a stop through the art-auto CAS, preserving the enabled state and every
+  // claim (claims are server-side and never sent). One retry against the latest
+  // revision after a CAS miss; any failure fails closed in memory.
+  private async recordStop(record: RunRecord, reason: ArtAutoStopReason): Promise<boolean> {
     const view = this.context?.artAuto;
     if (view === null || view === undefined) return false;
     const stopped: ArtAutoStopped = { reason, at: this.deps.now() };
@@ -1283,20 +1273,21 @@ export class AutomaticPaintController {
       });
     try {
       const saved = await write(view);
-      this.mergeArtAuto(saved);
+      if (this.isRecordCurrent(record)) this.mergeArtAuto(saved, view.revision);
       return true;
     } catch (cause) {
-      if (!isRevisionConflict(cause)) return false;
+      if (!isRevisionConflict(cause) || !this.isRecordCurrent(record)) return false;
       try {
         await this.doRefresh();
       } catch {
         return false;
       }
+      if (!this.isRecordCurrent(record)) return false;
       const again = this.context?.artAuto;
       if (again === null || again === undefined) return false;
       try {
         const saved = await write(again);
-        this.mergeArtAuto(saved);
+        if (this.isRecordCurrent(record)) this.mergeArtAuto(saved, again.revision);
         return true;
       } catch {
         return false;
@@ -1304,18 +1295,18 @@ export class AutomaticPaintController {
     }
   }
 
-  // Clears a recorded stop through the defined API only (PUT stopped: null;
-  // claims untouched). Refreshes first so a server-side clear (manual commit,
-  // connection change) is seen and no redundant write happens.
+  // Clears a recorded stop through the defined API only (PUT stopped: null; claims
+  // untouched). Refreshes first so a server-side clear (manual commit, connection
+  // change) is seen and no redundant write happens.
   private async clearStoppedExplicitly(): Promise<void> {
     try {
       await this.doRefresh();
     } catch {
       // Fall through to the PUT with the known revision.
     }
+    if (this.disposed) return;
     const view = this.context?.artAuto;
     if (view === null || view === undefined || view.artAuto.stopped === null) {
-      this.stopped = null;
       this.emit();
       return;
     }
@@ -1326,82 +1317,124 @@ export class AutomaticPaintController {
         stopped: null,
       });
     try {
-      const saved = await clear(view);
-      this.mergeArtAuto(saved);
-      this.stopped = null;
+      this.mergeArtAuto(await clear(view), view.revision);
     } catch (cause) {
-      if (isRevisionConflict(cause)) {
-        try {
-          await this.doRefresh();
-          const again = this.context?.artAuto;
-          if (again !== null && again !== undefined && again.artAuto.stopped !== null) {
-            const saved = await clear(again);
-            this.mergeArtAuto(saved);
-            this.stopped = null;
-          }
-        } catch {
-          // Honest: the stop stays recorded and visible.
-        }
+      if (!isRevisionConflict(cause)) return;
+      try {
+        await this.doRefresh();
+      } catch {
+        return;
+      }
+      if (this.disposed) return;
+      const again = this.context?.artAuto;
+      if (again === null || again === undefined || again.artAuto.stopped === null) return;
+      try {
+        this.mergeArtAuto(await clear(again), again.revision);
+      } catch {
+        // Honest: the stop stays recorded and visible.
       }
     }
     this.emit();
   }
 
-  private mergeArtAuto(saved: ArtAutoView): void {
+  // Fenced merge of a PUT response: only merges when the live context still carries
+  // the exact revision the write was based on, so a newer caller push or refresh is
+  // never regressed by an older write completing late.
+  private mergeArtAuto(saved: ArtAutoView, baseRevision: number): void {
     if (this.context === null) return;
+    if (this.context.artAuto === null || this.context.artAuto.revision !== baseRevision) return;
     this.context = { ...this.context, artAuto: saved };
-    this.stopped = saved.artAuto.stopped;
   }
 
+  // Epoch-fenced refresh: only the latest initiated refresh merges, and only the
+  // server-owned fields merge into the LATEST context — caller-owned gates, head,
+  // and review values are never restored from a stale snapshot.
   private async doRefresh(): Promise<AutoRefreshedState> {
     const ctx = this.context;
     if (ctx === null) throw new Error("No campaign context.");
+    const epoch = ++this.refreshEpoch;
     const fresh = await this.deps.refresh(ctx.headTurn?.id ?? null);
-    this.context = {
-      ...ctx,
-      campaignRevision: fresh.campaignRevision,
-      campaign: fresh.campaign,
-      artView: fresh.artView,
-      artAuto: fresh.artAuto,
-    };
-    this.emit();
+    if (!this.disposed && epoch === this.refreshEpoch && this.context !== null) {
+      this.context = {
+        ...this.context,
+        campaignRevision: fresh.campaignRevision,
+        campaign: fresh.campaign,
+        artView: fresh.artView,
+        artAuto: fresh.artAuto,
+      };
+      this.emit();
+    }
     return fresh;
   }
 
   // --- View state ------------------------------------------------------------
 
-  private switchCampaign(ctx: AutoPaintContext): void {
-    // No cross-campaign leakage: drop every per-campaign trace. An in-flight
-    // run drains as stale (its job is no longer current) before new work starts.
-    this.stopHeartbeat();
-    this.setActiveJob(null, null);
-    const gate = this.reviewGate;
-    this.reviewGate = null;
-    if (gate !== null) gate.resolve(false);
-    this.held = null;
-    this.failure = null;
-    this.stopped = null;
-    this.notice = null;
-    this.targetStatuses = {};
+  // A new head Turn (a new Turn or a sibling line) resets the in-memory per-target
+  // cache: every target is re-evaluated and the chain-scoped server claims decide
+  // durable suppression. The parked or running record's own status line survives.
+  private onHeadChanged(): void {
     this.settled.clear();
-    this.lastAnnouncement = null;
-    this.context = ctx;
-    this.phase = "idle";
-    this.emit();
-    this.requestPump();
+    const keepKey = this.current !== null ? autoTargetKey(this.current.target) : null;
+    for (const key of Object.keys(this.targetStatuses)) {
+      if (key !== keepKey) delete this.targetStatuses[key];
+    }
   }
 
-  private setRunningStatus(target: ArtAssignmentTarget, startedAt: number): void {
-    this.targetStatuses[autoTargetKey(target)] = {
+  // Caches a settlement only while the head still matches the run's planning head;
+  // after a head change the server claims decide instead.
+  private noteSettled(record: RunRecord): void {
+    if (record.headTurnId !== (this.context?.headTurn?.id ?? null)) return;
+    this.settled.add(autoTargetKey(record.target));
+  }
+
+  // Clears the record and its target status line. With keepFailureHistory, a
+  // durable failure kind (generation, partial, connection, commit) stays on the
+  // target as honest history, but its action label is stripped: the action
+  // belonged to the cleared record and must not remain as a dead button.
+  private clearCurrent(record: RunRecord, keepFailureHistory = false): void {
+    this.stopHeartbeat();
+    record.job = null;
+    record.retainedImage = null;
+    const review = record.review;
+    record.review = null;
+    if (review !== null) review.resolve(false);
+    if (this.current === record) this.current = null;
+    const key = autoTargetKey(record.target);
+    if (keepFailureHistory && record.failure !== null && FAILURE_HISTORY_KINDS.has(record.failure.kind)) {
+      const status = this.targetStatuses[key];
+      if (status !== undefined) this.targetStatuses[key] = { ...status, actionLabel: null };
+    } else {
+      delete this.targetStatuses[key];
+    }
+  }
+
+  private setRunningStatus(record: RunRecord): void {
+    const personName = this.personNameFor(record.target);
+    this.targetStatuses[autoTargetKey(record.target)] = {
       kind: "running",
-      target,
-      personName: this.personNameFor(target),
-      startedAt,
+      target: record.target,
+      personName,
+      message: automaticRunningCopy({
+        target: record.target,
+        personName,
+        elapsedMs: this.deps.nowMs() - record.startedAt,
+      }),
+      actionLabel: null,
+      detail: null,
+      startedAt: record.startedAt,
     };
   }
 
-  private setTargetStatus(status: AutoTargetStatus): void {
-    this.targetStatuses[autoTargetKey(status.target)] = status;
+  private setTargetStatus(record: RunRecord, display: FailureDisplay): void {
+    this.targetStatuses[autoTargetKey(record.target)] = {
+      kind: display.kind,
+      target: record.target,
+      personName: this.personNameFor(record.target),
+      message: display.message,
+      actionLabel: display.actionLabel,
+      detail: display.detail,
+      startedAt: null,
+    };
   }
 
   private clearTargetStatus(target: ArtAssignmentTarget): void {
@@ -1409,14 +1442,13 @@ export class AutomaticPaintController {
   }
 
   private personNameFor(target: ArtAssignmentTarget): string | null {
-    if (target.kind === "place") return null;
-    if (target.id === PLAYER_REF) return null;
+    if (target.kind === "place" || target.id === PLAYER_REF) return null;
     const npcs = this.context?.headTurn?.stateAfter.npcs ?? [];
     return npcs.find((npc) => npc.id === target.id)?.name ?? null;
   }
 
-  // One generic announcement per completion. The copy never names the target,
-  // so an unread place or person is never leaked through the live region.
+  // One generic announcement per completion. The copy never names the target, so
+  // an unread place or person is never leaked through the live region.
   private announce(): void {
     this.announcementSeq += 1;
     this.lastAnnouncement = {
@@ -1426,26 +1458,60 @@ export class AutomaticPaintController {
     };
   }
 
+  private derivedPhase(stopped: ArtAutoStopped | null): AutoControllerPhase {
+    if (this.disposed) return "disposed";
+    const record = this.current;
+    if (record === null) return stopped !== null ? "stopped" : "idle";
+    switch (record.disposition) {
+      case "running":
+        return "running";
+      case "ready_review":
+        return "ready_review";
+      case "held":
+        return "held";
+      case "paused":
+        return "paused";
+      case "halted":
+        return stopped !== null ? "stopped" : "halted";
+    }
+  }
+
   private buildSnapshot(): AutoControllerState {
-    const gate = this.reviewGate;
+    const record = this.current;
+    const stopped = this.context?.artAuto?.artAuto.stopped ?? null;
     return {
-      phase: this.phase,
-      campaignId: this.context?.campaignId ?? null,
-      activeTarget: this.activeTarget,
+      phase: this.derivedPhase(stopped),
+      campaignId: this.campaignId,
+      activeTarget: record === null ? null : record.target,
       review:
-        gate === null
-          ? null
-          : {
-              target: gate.target,
-              job: gate.job,
-              prompt: gate.prompt,
-              negativePrompt: gate.negativePrompt,
-              stepIndex: gate.stepIndex,
-            },
-      held: this.held,
-      failure: this.failure,
-      stopped: this.stopped,
-      notice: this.notice,
+        record?.review != null && record.job !== null
+          ? {
+              target: record.target,
+              job: record.job,
+              prompt: record.review.prompt,
+              negativePrompt: record.review.negativePrompt,
+              stepIndex: record.stepIndex,
+            }
+          : null,
+      held:
+        record !== null &&
+        record.disposition === "held" &&
+        record.job !== null &&
+        record.retainedImage !== null
+          ? {
+              target: record.target,
+              job: record.job,
+              image: record.retainedImage,
+              stepIndex: record.stepIndex,
+              headAssetId: record.headAssetId,
+            }
+          : null,
+      failure:
+        record?.failure != null
+          ? { target: record.target, atTurnId: record.atTurnId, ...record.failure }
+          : null,
+      stopped,
+      notice: this.notice ?? (stopped !== null ? noticeForStopped(stopped) : null),
       targetStatuses: { ...this.targetStatuses },
       lastAnnouncement: this.lastAnnouncement,
     };

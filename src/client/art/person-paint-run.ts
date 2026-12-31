@@ -279,6 +279,15 @@ export interface PaintRunDeps {
   // exact job being driven, so a late old run can never retain bytes, commit,
   // or fire current-step callbacks after a replacement job is installed.
   isCurrent: (job: ArtJobStart) => boolean;
+  // Optional gate hooks for automatic drivers. canStartStep is checked
+  // immediately before each step's reserve (step continuation); canStartPaid
+  // is checked immediately before the review park and again immediately
+  // before the paid request. A false answer stops the run with a gate-closed
+  // outcome that preserves any existing reservation; paid work that already
+  // started still settles through isCurrent. When absent, behavior is
+  // unchanged (the manual Paint dialog passes no hooks).
+  canStartStep?: () => boolean;
+  canStartPaid?: () => boolean;
   reviewBeforeSend: () => boolean;
   heartbeat: (job: ArtJobStart) => Promise<void>;
   preview: (job: ArtJobStart) => Promise<unknown>;
@@ -301,6 +310,7 @@ export type PaintStepFailure =
   | { status: "preview-error"; job: ArtJobStart; cause: unknown }
   | { status: "review-declined"; job: ArtJobStart }
   | { status: "step-callback-error"; job: ArtJobStart; cause: unknown }
+  | { status: "gate-closed"; job: ArtJobStart | null }
   | { status: "stale" };
 
 export interface PaintRunSummary {
@@ -355,12 +365,20 @@ async function driveJobToCommit(
     return { status: "preview-error", job, cause };
   }
   if (!deps.isCurrent(job)) return { status: "stale" };
+  // Gate checkpoint before the review park: a closed gate stops the run here
+  // with the reservation preserved, so no review prompt opens over a closed
+  // gate and no paid request can follow one.
+  if (deps.canStartPaid && !deps.canStartPaid()) return { status: "gate-closed", job };
   if (decision.action === "review") {
     deps.onPhase("review", stepIndex);
     const confirmed = await deps.confirmReview(job, decision.prompt, decision.negativePrompt);
     if (!confirmed) return { status: "review-declined", job };
     if (!deps.isCurrent(job)) return { status: "stale" };
   }
+  // Gate checkpoint immediately before the paid request: a gate that closed
+  // during a deferred preview or a parked review stops the run here with the
+  // reservation preserved for an honest later resume.
+  if (deps.canStartPaid && !deps.canStartPaid()) return { status: "gate-closed", job };
   let retainedImage: string | null = null;
   let committedResult: ArtCommitResult | null = null;
   let committedUsedFallback = false;
@@ -439,6 +457,18 @@ export async function runPaintPlan(input: {
     headAssetId: input.headAssetId ?? null,
   };
   for (let stepIndex = startStepIndex; stepIndex < input.plan.length; stepIndex += 1) {
+    // Gate checkpoint before each step's reserve (step continuation),
+    // including the head-to-full-body boundary. A closed gate stops the run
+    // here with any re-driven reservation preserved for an honest resume.
+    if (deps.canStartStep && !deps.canStartStep()) {
+      const heldJob = stepIndex === startStepIndex ? (input.firstJob ?? null) : null;
+      return {
+        status: "step-failed",
+        summary,
+        stepIndex,
+        outcome: { status: "gate-closed", job: heldJob },
+      };
+    }
     const step = input.plan[stepIndex]!;
     let job: ArtJobStart;
     if (stepIndex === startStepIndex && input.firstJob) {

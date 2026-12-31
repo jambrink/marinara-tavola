@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  AUTO_CONTROLLER_COPY,
   AutomaticPaintController,
   AutomaticTargetSkip,
   autoTargetKey,
@@ -14,10 +13,14 @@ import { ART_AUTO_CAPACITY_STOPPED_COPY } from "../src/core/art-auto.ts";
 
 // Deterministic controller tests: every dep is a fake, the clock and the
 // heartbeat timers are manual, and deferred promises hold paid work exactly
-// where a test needs it. No browser, no network, no Engine.
+// where a test needs it. No browser, no network, no Engine. Every test that
+// resolves a deferred late continuation waits for quiescence (no in-flight
+// dep calls and stable state across rounds) before asserting, so a late
+// continuation can never pass unobserved.
 
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000002";
 const OTHER_TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000099";
+const THIRD_TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000077";
 const AT = "2026-12-31T00:00:00.000Z";
 const EXPIRES_MS = 60_000;
 
@@ -39,10 +42,26 @@ async function waitFor(condition, rounds = 200) {
   assert.ok(condition(), "condition was not met in time");
 }
 
-// --- Fixtures ---------------------------------------------------------------
+// Waits until no dep call is in flight and the call counts plus the phase are
+// stable across three rounds, so every late continuation has definitely run.
+async function waitForQuiescence(rig, rounds = 100) {
+  let last = null;
+  let stable = 0;
+  for (let index = 0; index < rounds; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+    const mark = `${rig.inflight()}:${JSON.stringify(Object.values(rig.calls).map((c) => c.length))}:${rig.controller.getState().phase}`;
+    if (mark === last) {
+      stable += 1;
+      if (stable >= 3 && rig.inflight() === 0) return;
+    } else {
+      stable = 0;
+      last = mark;
+    }
+  }
+  assert.fail("quiescence was not reached");
+}
 
-const npc = (id, known = true) => ({ id, name: `Person ${id}`, knownToPlayer: known, status: "active" });
-const portrait = (urls, figureUrls = []) => ({ urls, source: "assignment", faceFraming: null, figureUrls });
+// --- Fixtures ---------------------------------------------------------------
 
 function headTurn(over = {}) {
   return {
@@ -60,12 +79,14 @@ function artView(over = {}) {
   return { turnId: TURN_ID, placeKey: "river dock", place: null, portraits: {}, ...over };
 }
 
+const portrait = (urls, figureUrls = []) => ({ urls, source: "assignment", faceFraming: null, figureUrls });
+
 // Context variants: which targets the planner binds.
 function onlyPlaceArt() {
   return artView({ portraits: { player: portrait(["u"]), "npc:1": portrait(["u"]) } });
 }
-function onlyNpcArt() {
-  return artView({ place: { url: "/art/place" }, portraits: { player: portrait(["u"]) } });
+function onlyNpcArt(turnId = TURN_ID) {
+  return artView({ turnId, place: { url: "/art/place" }, portraits: { player: portrait(["u"]) } });
 }
 
 function makeJob(n, assetKind) {
@@ -108,15 +129,30 @@ function makeRig(script = {}) {
     refresh: [],
   };
   const timers = new Map();
+  const claims = [];
   let timerHandle = 0;
   let jobCounter = 0;
   let active = 0;
   let maxActive = 0;
   let clockMs = 0;
+  let inflight = 0;
+
+  const track =
+    (fn) =>
+    async (...args) => {
+      inflight += 1;
+      try {
+        return await fn(...args);
+      } finally {
+        inflight -= 1;
+      }
+    };
 
   const rig = {
     calls,
     timers,
+    claims,
+    inflight: () => inflight,
     maxActive: () => maxActive,
     timerCount: () => timers.size,
     beatAll: () => {
@@ -143,7 +179,6 @@ function makeRig(script = {}) {
     },
     buildContext() {
       return {
-        campaignId: "camp-1",
         campaignRevision: rig.server.campaignRevision,
         headTurn: rig.live.headTurn,
         artView: rig.server.artView,
@@ -163,55 +198,85 @@ function makeRig(script = {}) {
     },
   };
 
+  const deferAt = (list, count) => (script[list] ?? []).includes(count);
+
   rig.deps = {
-    reserveAutomatic: async (target, atTurnId, options) => {
+    reserveAutomatic: track(async (target, atTurnId, options) => {
       calls.reserveAuto.push({ target, atTurnId, options });
       if (script.reserveAutoError) throw script.reserveAutoError;
+      if (deferAt("reserveAutoFailsAt", calls.reserveAuto.length)) throw new Error("reserve failed");
       if (script.alreadyClaimed) return { outcome: "already_claimed", claim: { target, atTurnId } };
+      // Chain-scoped claim emulation matching the server rule: a person claim
+      // counts only on its atTurnId chain; a place claim counts campaign-wide.
+      // A full-body continuation reuses the person claim instead of matching it.
+      if (options.framing !== "full-body") {
+        const chain = script.chainOf ? script.chainOf(atTurnId) : new Set([atTurnId]);
+        const match = claims.find((claim) =>
+          claim.target.kind === "place"
+            ? target.kind === "place" && claim.target.placeKey === target.placeKey
+            : target.kind === "person" && claim.target.id === target.id && chain.has(claim.atTurnId),
+        );
+        if (match) return { outcome: "already_claimed", claim: match };
+      }
       jobCounter += 1;
       const job = makeJob(jobCounter, assetKindFor(target, options));
+      if (options.framing !== "full-body") claims.push({ target, atTurnId });
       return { outcome: "reserved", job, claim: { target, atTurnId } };
-    },
-    reserveManual: async (target, atTurnId, options) => {
+    }),
+    reserveManual: track(async (target, atTurnId, options) => {
       calls.reserveManual.push({ target, atTurnId, options });
       jobCounter += 1;
       return makeJob(jobCounter, assetKindFor(target, options));
-    },
-    heartbeat: async (job) => {
+    }),
+    heartbeat: track(async (job) => {
       calls.heartbeat.push(job.jobId);
       if (rig.failHeartbeat) throw new Error("heartbeat failed");
-    },
-    preview: async (job) => {
+      if (deferAt("heartbeatFailsAt", calls.heartbeat.length)) throw new Error("heartbeat failed");
+    }),
+    preview: track(async (job) => {
       calls.preview.push(job.jobId);
       if (script.previewError) throw script.previewError;
+      if (deferAt("previewFailsAt", calls.preview.length)) throw new Error("preview failed");
+      if (script.previewDeferred && calls.preview.length === 1) await script.previewDeferred.promise;
       return { prompt: "stock preview" };
-    },
-    generate: async (job) => {
+    }),
+    generate: track(async (job) => {
       calls.generate.push(job.jobId);
       active += 1;
       maxActive = Math.max(maxActive, active);
       try {
-        if (script.generateFailsAt === calls.generate.length) throw new Error("generation failed");
+        if (deferAt("generateFailsAt", calls.generate.length)) throw new Error("generation failed");
         if (script.generateDeferred) return await script.generateDeferred.promise;
         return { image: `data:image/png;base64,${job.jobId}`, prompt: job.expectedPrompt };
       } finally {
         active -= 1;
       }
-    },
-    commitAtRevision: async (job, image, revision) => {
+    }),
+    commitAtRevision: track(async (job, image, revision) => {
       calls.commit.push({ jobId: job.jobId, image, revision });
+      if (script.commitError) throw script.commitError;
       if (script.commitConflictsOnce && calls.commit.length === 1) {
         throw { mapped: { kind: "conflict", currentRevision: 9, message: "conflict" } };
       }
-      if (script.commitFailsAt === calls.commit.length) throw new Error("commit failed");
+      if (deferAt("commitFailsAt", calls.commit.length)) throw new Error("commit failed");
+      if (script.closeGateAfterCommit === calls.commit.length) {
+        rig.live.paintDialogOpen = true;
+        rig.push({});
+      }
       return {
         asset: { id: job.assetId, kind: job.assetKind, url: `/art/${job.assetId}` },
         revision,
       };
-    },
-    putArtAuto: async (input) => {
+    }),
+    putArtAuto: track(async (input) => {
       calls.putArtAuto.push(input);
       if (script.putArtAutoError) throw script.putArtAutoError;
+      if (script.putArtAutoDeferred && calls.putArtAuto.length === 1) {
+        await script.putArtAutoDeferred.promise;
+      }
+      if (script.putArtAutoConflictsOnce && calls.putArtAuto.length === 1) {
+        throw { mapped: { kind: "conflict", currentRevision: 9, message: "conflict" } };
+      }
       const current = rig.server.artAuto;
       const next = {
         artAuto: {
@@ -223,17 +288,22 @@ function makeRig(script = {}) {
       };
       rig.server.artAuto = next;
       return next;
-    },
-    refresh: async (headTurnId) => {
+    }),
+    refresh: track(async (headTurnId) => {
       calls.refresh.push(headTurnId);
-      if (script.refreshError) throw script.refreshError;
-      return {
+      // Snapshot the server state at call time so overlapping refreshes carry
+      // distinct data and epoch fencing is observable.
+      const snap = {
         campaignRevision: rig.server.campaignRevision,
         campaign: rig.server.campaign,
         artView: rig.server.artView,
         artAuto: rig.server.artAuto,
       };
-    },
+      if (script.refreshError) throw script.refreshError;
+      const deferreds = script.refreshDeferreds ?? [];
+      if (calls.refresh.length <= deferreds.length) await deferreds[calls.refresh.length - 1].promise;
+      return snap;
+    }),
     now: () => new Date(clockMs).toISOString(),
     nowMs: () => clockMs,
     setInterval: (callback) => {
@@ -246,7 +316,7 @@ function makeRig(script = {}) {
     },
   };
 
-  rig.controller = new AutomaticPaintController(rig.deps);
+  rig.controller = new AutomaticPaintController("camp-1", rig.deps);
   return rig;
 }
 
@@ -274,11 +344,18 @@ test("classifyAutoReserveFailure maps every structural signal", () => {
   assert.deepEqual(classifyAutoReserveFailure(null), { kind: "transient" });
 });
 
+test("controller is campaign-scoped: the constructor binds the campaign id", async () => {
+  const rig = makeRig();
+  rig.push();
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().campaignId, "camp-1");
+});
+
 test("queue runs targets in planner order, one in flight, heartbeat before each paid request", async () => {
   const rig = makeRig();
   rig.push();
   await waitFor(() => rig.calls.generate.length === 3 && rig.controller.getState().phase === "idle");
-  // Planner order: place, player, then the introduced present person.
+  await waitForQuiescence(rig);
   assert.deepEqual(
     rig.calls.reserveAuto.map((call) => call.target),
     [
@@ -288,33 +365,30 @@ test("queue runs targets in planner order, one in flight, heartbeat before each 
     ],
   );
   assert.equal(rig.maxActive(), 1, "one generation in flight across the whole queue");
-  // Heartbeat immediately before every paid request (background timers are
-  // manual here, so these are exactly the pre-request heartbeats).
   assert.deepEqual(rig.calls.heartbeat, rig.calls.generate);
   assert.equal(rig.calls.commit.length, 3);
-  // One generic announcement per completion; the copy never names a target.
   const state = rig.controller.getState();
   assert.equal(state.lastAnnouncement.message, "Painting ready.");
   assert.equal(state.lastAnnouncement.seq, 3);
   assert.ok(!state.lastAnnouncement.message.includes("Maren"));
-  assert.ok(!state.lastAnnouncement.message.includes("river dock"));
   assert.deepEqual(state.targetStatuses, {}, "settled targets keep no status");
   // A context update re-plans but never re-schedules a settled target.
   rig.push();
-  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 3, "no repeated reserve for settled targets");
 });
 
 test("already_claimed and ineligible reserves skip the target with no stop and no spin", async () => {
   const claimed = makeRig({ alreadyClaimed: true });
   claimed.push();
-  await waitFor(() => claimed.controller.getState().phase === "idle");
+  await waitForQuiescence(claimed);
   assert.equal(claimed.calls.generate.length, 0);
   assert.equal(claimed.calls.preview.length, 0);
   assert.equal(claimed.calls.putArtAuto.length, 0, "a skip records no stop");
   assert.equal(claimed.calls.reserveAuto.length, 3, "each planned target was tried once");
+  assert.equal(claimed.controller.getState().phase, "idle");
   claimed.push();
-  await waitFor(() => claimed.controller.getState().phase === "idle");
+  await waitForQuiescence(claimed);
   assert.equal(claimed.calls.reserveAuto.length, 3, "settled skips are not re-reserved");
 
   const ineligible = makeRig({
@@ -323,7 +397,7 @@ test("already_claimed and ineligible reserves skip the target with no stop and n
     },
   });
   ineligible.push();
-  await waitFor(() => ineligible.controller.getState().phase === "idle");
+  await waitForQuiescence(ineligible);
   assert.equal(ineligible.calls.generate.length, 0);
   assert.equal(ineligible.calls.putArtAuto.length, 0);
   assert.equal(ineligible.controller.getState().phase, "idle");
@@ -335,6 +409,7 @@ test("two-image person sequence reserves head then full body with the head refer
   rig.live.portraitMode = { status: "ready", mode: "two" };
   rig.push();
   await waitFor(() => rig.calls.generate.length === 2 && rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.deepEqual(
     rig.calls.reserveAuto.map((call) => call.options),
     [
@@ -343,7 +418,7 @@ test("two-image person sequence reserves head then full body with the head refer
     ],
   );
   assert.deepEqual(rig.calls.generate, ["job-1", "job-2"]);
-  assert.equal(rig.maxActive(), 1, "one generation in flight across the two-image sequence");
+  assert.equal(rig.maxActive(), 1);
   assert.deepEqual(rig.calls.heartbeat, ["job-1", "job-2"]);
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
 });
@@ -362,12 +437,13 @@ test("review hold parks before the paid call with exact job and prompt; confirm 
   assert.equal(held.review.prompt, "prompt-1");
   assert.equal(held.review.negativePrompt, "neg");
   assert.equal(held.targetStatuses[autoTargetKey(held.review.target)].kind, "ready_review");
-  // Moving inside Tavola (a context update) must not reset the job/review state.
+  // Moving inside Tavola (a context update) must not reset the parked review.
   rig.push({ paintDialogOpen: false });
-  assert.equal(rig.controller.getState().review.job.jobId, "job-1");
   assert.equal(rig.controller.getState().phase, "ready_review");
+  assert.equal(rig.controller.getState().review.prompt, "prompt-1");
   rig.controller.confirmReview();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.deepEqual(rig.calls.generate, ["job-1"]);
   assert.equal(rig.calls.commit.length, 1);
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
@@ -380,14 +456,15 @@ test("declined review makes no paid call, parks the queue, and never spins", asy
   await waitFor(() => rig.controller.getState().phase === "ready_review");
   rig.controller.declineReview();
   await waitFor(() => rig.controller.getState().phase === "paused");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.generate.length, 0);
   const reserves = rig.calls.reserveAuto.length;
   // Ordinary context updates keep the pause: no reserve spin.
   rig.push();
   rig.push({ lookArtShown: true });
-  await waitFor(() => rig.controller.getState().phase === "paused");
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().phase, "paused");
   assert.equal(rig.calls.reserveAuto.length, reserves, "no repeated reserve after a decline");
-  assert.equal(rig.calls.generate.length, 0);
   // Resume clears the pause; the next target parks at its own review gate.
   await rig.controller.resume();
   await waitFor(() => rig.controller.getState().phase === "ready_review");
@@ -396,10 +473,11 @@ test("declined review makes no paid call, parks the queue, and never spins", asy
 });
 
 test("generation failure records a durable stop, never auto-retries, and the manual retry clears it", async () => {
-  const rig = makeRig({ generateFailsAt: 1 });
+  const rig = makeRig({ generateFailsAt: [1] });
   rig.server.artView = onlyPlaceArt();
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
   assert.equal(status.kind, "generation_failed");
@@ -414,10 +492,10 @@ test("generation failure records a durable stop, never auto-retries, and the man
   assert.equal("claims" in rig.calls.putArtAuto[0], false, "claims are never client-sent");
   // Context updates do not retry: no new reserve while stopped.
   rig.push();
-  await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 1);
   // A reload-equivalent recreation reads the stopped document and runs nothing.
-  const recreated = new AutomaticPaintController(rig.deps);
+  const recreated = new AutomaticPaintController("camp-1", rig.deps);
   recreated.updateContext(rig.buildContext());
   await waitFor(() => recreated.getState().phase === "stopped");
   assert.equal(rig.calls.reserveAuto.length, 1, "recreation reserves nothing while stopped");
@@ -427,6 +505,7 @@ test("generation failure records a durable stop, never auto-retries, and the man
   rig.advance(EXPIRES_MS + 1);
   await rig.controller.retryFailedStep();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveManual.length, 1, "expired reservation falls back to a manual reserve");
   assert.equal(rig.calls.reserveAuto.length, 1, "the retry did not re-reserve automatically");
   assert.equal(rig.calls.generate.length, 2);
@@ -437,15 +516,16 @@ test("generation failure records a durable stop, never auto-retries, and the man
 });
 
 test("full-body generation failure keeps the head and offers a full-body-only retry that reuses the job", async () => {
-  const rig = makeRig({ generateFailsAt: 2 });
+  const rig = makeRig({ generateFailsAt: [2] });
   rig.server.artView = onlyNpcArt();
   rig.live.portraitMode = { status: "ready", mode: "two" };
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
   assert.equal(status.kind, "two_image_partial");
-  assert.equal(status.message, HEAD_SAVED_FULL_BODY_FAILED_COPY);
+  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
   assert.equal(status.actionLabel, "Paint the full body");
   assert.equal(state.failure.headAssetId, "asset-1", "the committed head is kept");
   assert.equal(state.failure.stepIndex, 1);
@@ -454,6 +534,7 @@ test("full-body generation failure keeps the head and offers a full-body-only re
   // re-driven for the full-body step only, with no new reserve.
   await rig.controller.retryFailedStep();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 2, "no new reserve during the reuse retry");
   assert.equal(rig.calls.reserveManual.length, 0);
   assert.deepEqual(rig.calls.generate, ["job-1", "job-2", "job-2"]);
@@ -470,6 +551,7 @@ test("confirmed connection loss shows connectionGone and records connection_lost
   rig.server.artView = onlyPlaceArt();
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
   assert.equal(status.kind, "connection_gone");
@@ -484,11 +566,10 @@ test("a generate failure with the connection removed server-side is confirmed lo
   rig.server.artView = onlyPlaceArt();
   rig.push();
   await waitFor(() => rig.calls.generate.length === 1);
-  // The connection is removed while the paid request runs; the refresh read
-  // after the failure confirms it, so the stop is connection_lost.
   rig.server.campaign = { ...rig.server.campaign, imageConnectionId: null };
   generation.reject(new Error("generation failed"));
   await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   assert.deepEqual(rig.calls.putArtAuto[0].stopped.reason, "connection_lost");
   const status =
     rig.controller.getState().targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
@@ -498,8 +579,6 @@ test("a generate failure with the connection removed server-side is confirmed lo
 test("capacity automatic_stopped is adopted from the server with no duplicate request", async () => {
   const rig = makeRig();
   rig.server.artView = onlyPlaceArt();
-  // Emulate the server: the reserve records the capacity stop durably, then
-  // answers automatic_stopped; the client adopts the state through a refresh.
   rig.deps.reserveAutomatic = async (target, atTurnId, options) => {
     rig.calls.reserveAuto.push({ target, atTurnId, options });
     rig.server.artAuto = {
@@ -512,6 +591,7 @@ test("capacity automatic_stopped is adopted from the server with no duplicate re
   };
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   assert.equal(state.stopped.reason, "capacity_reached");
   assert.equal(state.notice.message, AUTO_COPY.capacityStopped);
@@ -526,6 +606,7 @@ test("commit CAS conflict retries the same job and bytes after a refresh, never 
   rig.server.campaignRevision = 9;
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.generate.length, 1, "exactly one paid request");
   assert.equal(rig.calls.commit.length, 2);
   assert.equal(rig.calls.commit[0].jobId, rig.calls.commit[1].jobId, "same job");
@@ -539,23 +620,25 @@ test("commit CAS conflict retries the same job and bytes after a refresh, never 
 });
 
 test("commit failure holds the exact job and bytes; Save commits them with no new generation", async () => {
-  const rig = makeRig({ commitFailsAt: 2 });
+  const rig = makeRig({ commitFailsAt: [2] });
   rig.server.artView = onlyNpcArt();
   rig.live.portraitMode = { status: "ready", mode: "two" };
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   assert.equal(state.held.job.jobId, "job-2");
   assert.equal(state.held.image, "data:image/png;base64,job-2");
   assert.equal(state.held.headAssetId, "asset-1");
   const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
   assert.equal(status.kind, "two_image_partial");
-  assert.equal(status.actionLabel, "Save painting");
+  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
   assert.equal(rig.timerCount(), 1, "the heartbeat keeps the reservation alive while held");
   assert.equal(rig.calls.putArtAuto.length, 0, "a commit failure records no stop");
   const generates = rig.calls.generate.length;
   await rig.controller.saveHeldPainting();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.generate.length, generates, "Save made no new generation");
   const lastCommit = rig.calls.commit[rig.calls.commit.length - 1];
   assert.equal(lastCommit.jobId, "job-2", "Save committed the same job");
@@ -565,7 +648,7 @@ test("commit failure holds the exact job and bytes; Save commits them with no ne
 });
 
 test("a recovered head continues to the full body through the same automatic run", async () => {
-  const rig = makeRig({ commitFailsAt: 1 });
+  const rig = makeRig({ commitFailsAt: [1] });
   rig.server.artView = onlyNpcArt();
   rig.live.portraitMode = { status: "ready", mode: "two" };
   rig.push();
@@ -575,8 +658,7 @@ test("a recovered head continues to the full body through the same automatic run
   assert.equal(status.actionLabel, "Save painting");
   await rig.controller.saveHeldPainting();
   await waitFor(() => rig.controller.getState().phase === "idle");
-  // The saved head continued: a fresh automatic full-body reserve naming the
-  // recovered head asset, one more generation, one completion announcement.
+  await waitForQuiescence(rig);
   assert.deepEqual(
     rig.calls.reserveAuto.map((call) => call.options),
     [
@@ -596,7 +678,7 @@ test("gate close during paid work lets the request settle honestly and starts no
   rig.push({ paintDialogOpen: true });
   generation.resolve({ image: "data:image/png;base64,late", prompt: "prompt-1" });
   await waitFor(() => rig.calls.commit.length === 1);
-  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.commit.length, 1, "the started paid request settled honestly");
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
   assert.equal(rig.calls.reserveAuto.length, 1, "no next target while the dialog is open");
@@ -605,67 +687,23 @@ test("gate close during paid work lets the request settle honestly and starts no
   await waitFor(() => rig.calls.reserveAuto.length === 2);
 });
 
-test("dispose mid-generation makes the late result stale: no commit, no retain, no announcement", async () => {
-  const generation = deferred();
-  const rig = makeRig({ generateDeferred: generation });
-  rig.server.artView = onlyPlaceArt();
-  rig.push();
-  await waitFor(() => rig.calls.generate.length === 1);
-  assert.equal(rig.timerCount(), 1);
-  rig.controller.dispose();
-  assert.equal(rig.timerCount(), 0, "timers cleaned up on unmount");
-  generation.resolve({ image: "data:image/png;base64,late", prompt: "prompt-1" });
-  await waitFor(() => rig.controller.getState().phase === "disposed");
-  assert.equal(rig.calls.commit.length, 0, "a stale job never commits");
-  assert.equal(rig.controller.getState().held, null, "a stale job never retains bytes");
-  assert.equal(rig.controller.getState().lastAnnouncement, null);
-
-  // Disposing a parked review declines it: no paid call.
-  const review = makeRig();
-  review.live.reviewBeforeSend = true;
-  review.push();
-  await waitFor(() => review.controller.getState().phase === "ready_review");
-  review.controller.dispose();
-  await waitFor(() => review.controller.getState().phase === "disposed");
-  assert.equal(review.calls.generate.length, 0);
-});
-
-test("a campaign switch drops all per-campaign state and drains the old run as stale", async () => {
-  const generation = deferred();
-  const rig = makeRig({ generateDeferred: generation });
-  rig.push();
-  await waitFor(() => rig.calls.generate.length === 1);
-  rig.server.artAuto = {
-    artAuto: { paintAutomatically: false, claims: [], stopped: null },
-    revision: 2,
-  };
-  rig.push({ headTurn: headTurn({ id: OTHER_TURN_ID }) });
-  rig.controller.updateContext({ ...rig.buildContext(), campaignId: "camp-2" });
-  const switched = rig.controller.getState();
-  assert.equal(switched.campaignId, "camp-2");
-  assert.deepEqual(switched.targetStatuses, {}, "no cross-campaign status leakage");
-  assert.equal(switched.failure, null);
-  generation.resolve({ image: "data:image/png;base64,late", prompt: "prompt-1" });
-  await waitFor(() => rig.controller.getState().phase === "idle");
-  assert.equal(rig.calls.commit.length, 0, "the old campaign's run never commits");
-  assert.equal(rig.calls.reserveAuto.length, 1, "the new campaign's gate (disabled) starts nothing");
-});
-
 test("Portraits read fails closed: person targets wait for a ready read, place targets never do", async () => {
   const rig = makeRig();
   rig.live.portraitMode = { status: "loading" };
   rig.push();
   await waitFor(() => rig.calls.generate.length === 1 && rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.deepEqual(
     rig.calls.reserveAuto.map((call) => call.target),
     [{ kind: "place", placeKey: "river dock" }],
     "only the place ran while Portraits was unread",
   );
   rig.push({ portraitMode: { status: "error", message: "unreadable" } });
-  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 1, "an error read still runs no person target");
   rig.push({ portraitMode: { status: "ready", mode: "one" } });
   await waitFor(() => rig.calls.generate.length === 3 && rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.deepEqual(rig.calls.reserveAuto.map((call) => call.target).slice(1), [
     { kind: "person", id: "player" },
     { kind: "person", id: "npc:1" },
@@ -677,11 +715,11 @@ test("null or stale art plans nothing: no reserve, preview, or paid call", async
   rig.push({ headTurn: null });
   rig.server.artView = null;
   rig.push();
-  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 0);
   rig.server.artView = artView({ turnId: OTHER_TURN_ID });
   rig.push({ headTurn: headTurn() });
-  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 0, "a turn-mismatched art read plans nothing");
   assert.equal(rig.calls.generate.length, 0);
 });
@@ -691,14 +729,15 @@ test("transient reserve failure halts honestly with no durable stop and no loop"
   rig.server.artView = onlyPlaceArt();
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
   assert.equal(status.kind, "halted");
-  assert.equal(status.message, AUTO_CONTROLLER_COPY.haltedReserve);
+  assert.equal(status.message, AUTO_COPY.haltedReserve);
   assert.equal(status.actionLabel, "Paint again");
   assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a transient failure");
   rig.push();
-  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveAuto.length, 1, "context updates never clear the halt (no loop)");
   // The explicit retry hook re-drives through a manual reserve and completes.
   rig.deps.reserveAutomatic = async () => {
@@ -706,6 +745,7 @@ test("transient reserve failure halts honestly with no durable stop and no loop"
   };
   await rig.controller.retryFailedStep();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveManual.length, 1);
   assert.equal(rig.calls.generate.length, 1);
   assert.equal(rig.controller.getState().failure, null);
@@ -722,6 +762,7 @@ test("background heartbeat failure during the paid request holds the returned by
   await waitFor(() => rig.timerCount() === 1);
   generation.resolve({ image: "data:image/png;base64,held", prompt: "prompt-1" });
   await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
   const state = rig.controller.getState();
   assert.equal(state.held.image, "data:image/png;base64,held");
   const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
@@ -731,7 +772,461 @@ test("background heartbeat failure during the paid request holds the returned by
   rig.failHeartbeat = false;
   await rig.controller.saveHeldPainting();
   await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
   assert.equal(rig.calls.commit.length, 1);
   assert.equal(rig.calls.commit[0].image, "data:image/png;base64,held", "same bytes committed");
   assert.equal(rig.calls.generate.length, 1, "no new generation");
+});
+
+// --- Regression: pre-paid gates (review finding 2) ---------------------------
+
+test("deferred preview gate closure: no paid call, job preserved, resume continues", async () => {
+  const preview = deferred();
+  const rig = makeRig({ previewDeferred: preview });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.preview.length === 1);
+  rig.push({ paintDialogOpen: true });
+  preview.resolve();
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 0, "no paid request after the gate closed");
+  assert.equal(rig.calls.commit.length, 0);
+  assert.equal(rig.controller.getState().phase, "paused");
+  assert.equal(rig.controller.getState().notice.kind, "gate_closed");
+  // Reopening the gate and resuming re-drives the preserved job (no new reserve).
+  rig.push({ paintDialogOpen: false });
+  await rig.controller.resume();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, 1, "resume re-drove the preserved job");
+  assert.deepEqual(rig.calls.generate, ["job-1"]);
+  assert.equal(rig.calls.commit.length, 1);
+});
+
+test("parked review gate closure on confirm: no paid call, honest park, resume re-parks review", async () => {
+  const rig = makeRig();
+  rig.server.artView = onlyPlaceArt();
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  rig.push({ paintDialogOpen: true });
+  rig.controller.confirmReview();
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 0, "confirm against a closed gate makes no paid call");
+  assert.equal(rig.controller.getState().phase, "paused");
+  assert.equal(rig.controller.getState().notice.kind, "gate_closed");
+  rig.push({ paintDialogOpen: false });
+  // Resume re-drives the preserved job; the re-driven run parks at review
+  // again, so resume stays pending until the review is confirmed.
+  void rig.controller.resume();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  assert.equal(rig.calls.generate.length, 0, "the re-driven run parks at review again");
+  rig.controller.confirmReview();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.deepEqual(rig.calls.generate, ["job-1"]);
+  assert.equal(rig.calls.commit.length, 1);
+});
+
+test("inter-step gate closure between head and full body: no second reserve, head preserved", async () => {
+  const rig = makeRig({ closeGateAfterCommit: 1 });
+  rig.server.artView = onlyNpcArt();
+  rig.live.portraitMode = { status: "ready", mode: "two" };
+  rig.push();
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.commit.length, 1, "the head committed");
+  assert.equal(rig.calls.generate.length, 1, "no full-body generation against the closed gate");
+  assert.equal(rig.calls.reserveAuto.length, 1, "no full-body reserve against the closed gate");
+  assert.equal(rig.controller.getState().phase, "paused");
+  assert.equal(rig.controller.getState().notice.kind, "gate_closed");
+  // Reopening and resuming continues at the full-body step with the head reference.
+  rig.push({ paintDialogOpen: false });
+  await rig.controller.resume();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, 2);
+  assert.deepEqual(rig.calls.reserveAuto[1].options, {
+    framing: "full-body",
+    referenceAssetId: "asset-1",
+  });
+  assert.equal(rig.calls.generate.length, 2);
+  assert.equal(rig.calls.commit.length, 2);
+  assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
+});
+
+// --- Regression: stale async merge (review finding 3) ------------------------
+
+test("deferred refresh merges server fields into the latest context without restoring caller gates", async () => {
+  const refresh = deferred();
+  const rig = makeRig({ refreshDeferreds: [refresh] });
+  rig.push();
+  await waitFor(() => rig.calls.refresh.length === 1);
+  // The player opens a manual dialog while the completion refresh is in flight.
+  rig.push({ paintDialogOpen: true });
+  refresh.resolve();
+  await waitForQuiescence(rig);
+  assert.equal(
+    rig.calls.reserveAuto.length,
+    1,
+    "the newer caller gate was not reverted by the stale refresh",
+  );
+  assert.equal(rig.controller.getState().phase, "idle");
+  rig.push({ paintDialogOpen: false });
+  await waitFor(() => rig.calls.reserveAuto.length === 2);
+});
+
+test("refresh epoch fencing: an older overlapping refresh never overwrites a newer merge", async () => {
+  const first = deferred();
+  const second = deferred();
+  const rig = makeRig({
+    refreshDeferreds: [first, second],
+    generateFailsAt: [1],
+    putArtAutoError: new Error("put failed"),
+  });
+  rig.server.artView = onlyPlaceArt();
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  // Resume starts refresh #1 (epoch 1), snapshotting the unstopped document.
+  void rig.controller.resume();
+  await waitFor(() => rig.calls.refresh.length === 1);
+  // The newer read (refresh #2, started by the failed generation inside
+  // connection confirmation) snapshots the capacity-stopped document.
+  rig.server.artAuto = {
+    artAuto: { paintAutomatically: true, claims: [], stopped: { reason: "capacity_reached", at: AT } },
+    revision: 5,
+  };
+  rig.controller.confirmReview();
+  await waitFor(() => rig.calls.refresh.length === 2);
+  second.resolve();
+  await waitFor(() => rig.controller.getState().stopped !== null);
+  first.resolve();
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  assert.equal(state.stopped.reason, "capacity_reached", "the older refresh was discarded");
+  assert.equal(state.phase, "stopped");
+  assert.equal(rig.calls.generate.length, 1);
+});
+
+test("putArtAuto merge fencing: a late stop write never regresses a newer context", async () => {
+  const put = deferred();
+  const rig = makeRig({ generateFailsAt: [1], putArtAutoDeferred: put });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.putArtAuto.length === 1);
+  // A newer context push arrives while the stop write is in flight.
+  rig.server.artAuto = {
+    artAuto: { paintAutomatically: true, claims: [], stopped: null },
+    revision: 5,
+  };
+  rig.push({});
+  put.resolve();
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  assert.equal(state.stopped, null, "the late write was fenced out by the revision check");
+  assert.equal(state.phase, "halted", "the record stays parked without a derived stop");
+});
+
+// --- Regression: wrong-job retry and occupancy (review findings 1 and 4) -----
+
+test("two consecutive failures then retry: recovery is never inherited across targets", async () => {
+  const rig = makeRig({ heartbeatFailsAt: [1], generateFailsAt: [1], reserveAutoFailsAt: [2] });
+  // Place and player are planned; npc:1 already has art.
+  rig.server.artView = artView({ portraits: { "npc:1": portrait(["u"]) } });
+  rig.push();
+  // Failure 1: the place run's pre-request heartbeat fails with its job retained.
+  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().failure.job.jobId, "job-1");
+  assert.equal(rig.controller.getState().failure.kind, "halted");
+  // Resume re-drives the place job; its generation then fails (durable stop).
+  await rig.controller.resume();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.putArtAuto[0].stopped.reason, "generation_failed");
+  // Resume clears the stop and the pump moves to the player target, whose
+  // reserve fails transiently with no job of its own.
+  await rig.controller.resume();
+  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
+  const placeStatus =
+    rig.controller.getState().targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
+  assert.equal(placeStatus.kind, "generation_failed", "the failure line stays as history");
+  assert.equal(placeStatus.actionLabel, null, "a cleared record leaves no dead action button");
+  const failure = rig.controller.getState().failure;
+  assert.equal(failure.target.id, "player");
+  assert.equal(failure.job, null, "the player failure inherited no job from the place failure");
+  // The retry reserves manually for the player and never re-drives job-1.
+  await rig.controller.retryFailedStep();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveManual.length, 1);
+  assert.equal(rig.calls.reserveManual[0].target.id, "player");
+  assert.deepEqual(rig.calls.generate, ["job-1", "job-2"]);
+});
+
+test("Retry and Save are mutually exclusive with active work and with each other", async () => {
+  // Parked held: Retry no-ops; two concurrent Saves produce one commit sequence.
+  const held = makeRig({ commitFailsAt: [1] });
+  held.server.artView = onlyPlaceArt();
+  held.push();
+  await waitFor(() => held.controller.getState().phase === "held");
+  await waitForQuiescence(held);
+  void held.controller.retryFailedStep();
+  await waitForQuiescence(held);
+  assert.equal(held.calls.reserveManual.length, 0, "Retry no-ops while held");
+  assert.equal(held.calls.generate.length, 1);
+  void held.controller.saveHeldPainting();
+  void held.controller.saveHeldPainting();
+  await waitFor(() => held.controller.getState().phase === "idle");
+  await waitForQuiescence(held);
+  assert.equal(held.calls.commit.length, 2, "exactly one Save commit sequence ran");
+  assert.equal(held.calls.generate.length, 1, "no new generation");
+  // Active run: both actions no-op.
+  const generation = deferred();
+  const running = makeRig({ generateDeferred: generation });
+  running.push();
+  await waitFor(() => running.calls.generate.length === 1);
+  void running.controller.saveHeldPainting();
+  void running.controller.retryFailedStep();
+  generation.resolve({ image: "data:image/png;base64,x", prompt: "prompt-1" });
+  await waitForQuiescence(running);
+  assert.equal(running.calls.reserveManual.length, 0);
+  assert.equal(running.calls.commit.length, 1, "the active run completed undisturbed");
+});
+
+test("failure handling keeps the run occupied through durable-stop work", async () => {
+  const put = deferred();
+  const rig = makeRig({ generateFailsAt: [1], putArtAutoDeferred: put });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.putArtAuto.length === 1);
+  // While the stop write is in flight the record still occupies the controller:
+  // a context push must not start the next paid target.
+  rig.push({});
+  for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(rig.calls.reserveAuto.length, 1, "no next target started during stop recording");
+  put.resolve();
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().phase, "stopped");
+  assert.equal(rig.calls.reserveAuto.length, 1);
+});
+
+// --- Regression: chain scope (review finding 5) ------------------------------
+
+test("sibling line re-evaluates the same NPC id; the same chain stays claimed", async () => {
+  const rig = makeRig({ chainOf: (id) => new Set([id]) });
+  rig.server.artView = onlyNpcArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, 1);
+  assert.equal(rig.calls.generate.length, 1);
+  // A sibling line head with the same NPC id (a different person): the
+  // in-memory settled cache resets on the head change and the chain-scoped
+  // server claim does not match, so the target is planned and painted again.
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = onlyNpcArt(OTHER_TURN_ID);
+  rig.push({});
+  await waitFor(() => rig.calls.generate.length === 2);
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, 2, "the sibling line re-planned the same NPC id");
+  assert.equal(rig.calls.reserveAuto[1].atTurnId, OTHER_TURN_ID);
+  // A descendant head on the SAME chain: the server claim matches and skips.
+  rig.live.headTurn = headTurn({ id: THIRD_TURN_ID });
+  rig.server.artView = onlyNpcArt(THIRD_TURN_ID);
+  rig.deps.reserveAutomatic = (() => {
+    const original = rig.deps.reserveAutomatic;
+    return async (target, atTurnId, options) => {
+      if (atTurnId === THIRD_TURN_ID) {
+        rig.calls.reserveAuto.push({ target, atTurnId, options });
+        return { outcome: "already_claimed", claim: { target, atTurnId: TURN_ID } };
+      }
+      return original(target, atTurnId, options);
+    };
+  })();
+  rig.push({});
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, 3, "the same-chain head tried the reserve once");
+  assert.equal(rig.calls.generate.length, 2, "the chain-scoped claim suppressed the duplicate");
+  assert.equal(rig.controller.getState().phase, "idle");
+});
+
+// --- Regression: partial-head copy (review finding 6) ------------------------
+
+test("full-body reserve failure after a committed head uses the shared partial policy", async () => {
+  const rig = makeRig({ reserveAutoFailsAt: [2] });
+  rig.server.artView = onlyNpcArt();
+  rig.live.portraitMode = { status: "ready", mode: "two" };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+  assert.equal(status.kind, "two_image_partial");
+  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.ok(!/unchanged/iu.test(status.message), "never claims existing art is unchanged");
+  assert.equal(status.actionLabel, "Paint the full body");
+  assert.equal(state.failure.headAssetId, "asset-1");
+  assert.equal(state.failure.stepIndex, 1);
+  assert.equal(rig.calls.putArtAuto.length, 0, "a transient reserve failure records no stop");
+  // The retry continues at the full-body step with the head reference.
+  await rig.controller.retryFailedStep();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveManual.length, 1);
+  assert.deepEqual(rig.calls.reserveManual[0].options, {
+    framing: "full-body",
+    referenceAssetId: "asset-1",
+  });
+});
+
+test("full-body preview failure after a committed head uses the shared partial policy", async () => {
+  const rig = makeRig({ previewFailsAt: [2] });
+  rig.server.artView = onlyNpcArt();
+  rig.live.portraitMode = { status: "ready", mode: "two" };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+  assert.equal(status.kind, "two_image_partial");
+  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.ok(!/unchanged/iu.test(status.message));
+  assert.equal(status.actionLabel, "Paint the full body");
+  assert.equal(state.failure.headAssetId, "asset-1");
+  assert.ok(state.failure.job !== null, "the full-body job is preserved for the retry");
+  assert.equal(rig.calls.putArtAuto.length, 0, "a preview failure records no durable stop");
+});
+
+test("full-body connection failure after a committed head never claims art unchanged", async () => {
+  const rig = makeRig();
+  rig.server.artView = onlyNpcArt();
+  rig.live.portraitMode = { status: "ready", mode: "two" };
+  // The head reserve succeeds; only the full-body reserve sees the error.
+  let reserves = 0;
+  const base = rig.deps.reserveAutomatic;
+  rig.deps.reserveAutomatic = async (target, atTurnId, options) => {
+    reserves += 1;
+    if (reserves === 2) {
+      throw {
+        mapped: { code: "connection_missing", kind: "request", message: "Choose an Image connection" },
+      };
+    }
+    return base(target, atTurnId, options);
+  };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+  assert.equal(status.kind, "connection_gone");
+  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+  assert.ok(!/unchanged/iu.test(status.message));
+  assert.equal(status.actionLabel, null);
+  assert.equal(state.failure.headAssetId, "asset-1", "the committed head is preserved");
+  assert.deepEqual(rig.calls.putArtAuto[0].stopped.reason, "connection_lost");
+});
+
+// --- Regression: permanent commit refusals (review finding 7) ----------------
+
+test("permanent commit refusals offer no Save and preserve the committed head", async () => {
+  for (const commitError of [
+    { mapped: { kind: "validation", message: "invalid image" } },
+    { mapped: { kind: "conflict", message: "target changed" } },
+  ]) {
+    const rig = makeRig();
+    rig.server.artView = onlyNpcArt();
+    rig.live.portraitMode = { status: "ready", mode: "two" };
+    // The head commit succeeds; every full-body commit is refused permanently
+    // (a conflict also exhausts the shared one-time CAS recovery).
+    let commits = 0;
+    const base = rig.deps.commitAtRevision;
+    rig.deps.commitAtRevision = async (job, image, revision) => {
+      commits += 1;
+      if (commits >= 2) throw commitError;
+      return base(job, image, revision);
+    };
+    rig.push();
+    await waitFor(() => rig.controller.getState().phase === "halted");
+    await waitForQuiescence(rig);
+    const state = rig.controller.getState();
+    assert.equal(state.held, null, "no held bytes are offered for a permanent refusal");
+    assert.equal(state.failure.actionLabel, null, "no endless Save offering");
+    assert.equal(state.failure.headAssetId, "asset-1", "the committed head is preserved");
+    const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+    assert.equal(status.actionLabel, null);
+    assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+    // Save is a no-op against the parked halted record.
+    const commitsBefore = rig.calls.commit.length;
+    await rig.controller.saveHeldPainting();
+    await waitForQuiescence(rig);
+    assert.equal(rig.calls.commit.length, commitsBefore, "Save no-ops without held bytes");
+  }
+});
+
+// --- Regression: stop recording and Resume (review finding 8) ----------------
+
+test("stop CAS conflict retries once against the latest revision; a failed stop stays honest", async () => {
+  const conflicted = makeRig({ generateFailsAt: [1], putArtAutoConflictsOnce: true });
+  conflicted.server.artView = onlyPlaceArt();
+  conflicted.push();
+  await waitFor(() => conflicted.controller.getState().phase === "stopped");
+  await waitForQuiescence(conflicted);
+  assert.equal(conflicted.calls.putArtAuto.length, 2, "one CAS retry against the latest revision");
+  assert.equal(conflicted.controller.getState().stopped.reason, "generation_failed");
+
+  const failed = makeRig({ generateFailsAt: [1], putArtAutoError: new Error("put failed") });
+  failed.server.artView = onlyPlaceArt();
+  failed.push();
+  await waitFor(() => failed.controller.getState().phase === "halted");
+  await waitForQuiescence(failed);
+  assert.equal(failed.controller.getState().notice.message, AUTO_COPY.stopUnrecorded);
+  assert.equal(failed.controller.getState().stopped, null, "no stop was recorded");
+});
+
+test("unsuccessful Resume keeps the stop recorded and starts nothing", async () => {
+  const rig = makeRig({ putArtAutoError: new Error("put failed") });
+  rig.server.artAuto = {
+    artAuto: { paintAutomatically: true, claims: [], stopped: { reason: "capacity_reached", at: AT } },
+    revision: 3,
+  };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  await rig.controller.resume();
+  await waitForQuiescence(rig);
+  const state = rig.controller.getState();
+  assert.equal(state.phase, "stopped");
+  assert.equal(state.stopped.reason, "capacity_reached", "the stop stays recorded and visible");
+  assert.equal(rig.calls.reserveAuto.length, 0, "nothing starts while the stop stands");
+});
+
+// --- Regression: quiescence-aware dispose (review finding 8) -----------------
+
+test("dispose mid-generation makes the late result stale: no commit, no retain, no announcement", async () => {
+  const generation = deferred();
+  const rig = makeRig({ generateDeferred: generation });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.generate.length === 1);
+  assert.equal(rig.timerCount(), 1);
+  rig.controller.dispose();
+  assert.equal(rig.timerCount(), 0, "timers cleaned up on unmount");
+  generation.resolve({ image: "data:image/png;base64,late", prompt: "prompt-1" });
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().phase, "disposed");
+  assert.equal(rig.calls.commit.length, 0, "a stale job never commits");
+  assert.equal(rig.controller.getState().held, null, "a stale job never retains bytes");
+  assert.equal(rig.controller.getState().lastAnnouncement, null);
+  assert.deepEqual(rig.controller.getState().targetStatuses, {}, "no stale status line survives");
+
+  // Disposing a parked review declines it: no paid call.
+  const review = makeRig();
+  review.live.reviewBeforeSend = true;
+  review.push();
+  await waitFor(() => review.controller.getState().phase === "ready_review");
+  review.controller.dispose();
+  await waitForQuiescence(review);
+  assert.equal(review.controller.getState().phase, "disposed");
+  assert.equal(review.calls.generate.length, 0);
 });

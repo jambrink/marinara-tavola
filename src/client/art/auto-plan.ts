@@ -151,6 +151,27 @@ export const AUTO_COPY = Object.freeze({
   noConnectionSettings: "Automatic painting needs an Image connection.",
   stoppedSettings: "Automatic painting stopped after a failed painting.",
   resumeAction: "Resume",
+  // Halt and pause copy for states the design table does not name. Every
+  // string is honest about what did and did not happen (no charge claims when
+  // no paid call ran). halted* messages apply only when no head committed;
+  // partial failures use the shared personPaintErrorDisplay policy instead.
+  haltedReserve: "Automatic painting could not start. No image was requested and existing art is unchanged.",
+  haltedHeartbeat:
+    "Automatic painting could not keep the reservation. No image was requested and existing art is unchanged.",
+  haltedPreview:
+    "Automatic painting could not check the Image connection. No image was requested and existing art is unchanged.",
+  haltedConnectionChanged:
+    "The Image connection changed during automatic painting. No further image was requested.",
+  haltedRefresh:
+    "The painting was saved, but the campaign view could not refresh. Reload the campaign to see the new art.",
+  adoptRefreshFailed:
+    "Automatic painting stopped, but its state could not be refreshed. Reload the campaign.",
+  stopUnrecorded:
+    "Automatic painting stopped, but the stop could not be saved. Reload the campaign to refresh its state.",
+  gatePaused: "Automatic painting paused because a run gate closed. Resume to continue.",
+  pausedReview: "Automatic painting paused after a declined prompt review. Resume to continue.",
+  paused: "Automatic painting paused.",
+  retryAction: "Paint again",
   // Explanatory Off-state copy for Campaign settings. States the policy only;
   // the document has no origin field, so this must not claim a specific
   // campaign was imported.
@@ -186,7 +207,9 @@ export type AutoStatusKind =
   | "commit_failed"
   | "two_image_partial"
   | "connection_gone"
-  | "capacity_stopped";
+  | "capacity_stopped"
+  | "halted"
+  | "paused";
 
 export type AutoStatusInput =
   | {
@@ -241,5 +264,9 @@ export function autoStatusView(input: AutoStatusInput): AutoStatusView {
       return { kind: input.kind, message: AUTO_COPY.connectionGone, actionLabel: null };
     case "capacity_stopped":
       return { kind: input.kind, message: AUTO_COPY.capacityStopped, actionLabel: null };
+    case "halted":
+      return { kind: input.kind, message: AUTO_COPY.haltedReserve, actionLabel: AUTO_COPY.retryAction };
+    case "paused":
+      return { kind: input.kind, message: AUTO_COPY.paused, actionLabel: AUTO_COPY.resumeAction };
   }
 }
