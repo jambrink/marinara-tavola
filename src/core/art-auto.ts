@@ -1,5 +1,14 @@
 import { canonicalJsonLength, codePointsAtMost } from "./canonical.ts";
-import { ART_LIMITS, placeKeyForLocation, type ArtAssignmentTarget } from "./art.ts";
+import {
+  ART_LIMITS,
+  eligibleFaceAssignment,
+  eligibleFigureAssignment,
+  eligibleFullBodyAssignment,
+  eligiblePlaceAssignment,
+  placeKeyForLocation,
+  type ArtAssignmentTarget,
+  type CampaignArt,
+} from "./art.ts";
 import { isValidTurnId } from "./ids.ts";
 import {
   errorLimitOf,
@@ -274,4 +283,90 @@ export type ArtAutoClaimAppendResult =
 export function appendArtAutoClaim(document: TavolaArtAuto, claim: ArtAutoClaim): ArtAutoClaimAppendResult {
   if (document.claims.length >= ART_AUTO_LIMITS.claimsMax) return { ok: false, code: "claims_full" };
   return { ok: true, value: { ...document, claims: [...document.claims, claim] } };
+}
+
+// The reserve body mode. Absent means manual, so every existing client keeps
+// its behavior; automatic runs under the campaign queue with the claim,
+// capacity, and stop rules below.
+export const ART_RESERVE_MODES = ["manual", "automatic"] as const;
+export type ArtReserveMode = (typeof ART_RESERVE_MODES)[number];
+
+export function parseArtReserveMode(value: unknown): ArtReserveMode | null {
+  if (value === undefined) return "manual";
+  if (value === "manual" || value === "automatic") return value;
+  return null;
+}
+
+// The exact binding copy returned when automatic painting stops at capacity.
+export const ART_AUTO_CAPACITY_STOPPED_COPY =
+  "Automatic painting has stopped: this campaign has reached its painting limit. You can still paint by hand from each Paint control.";
+
+export function capacityReachedStopped(at: string): ArtAutoStopped {
+  return { reason: "capacity_reached", at };
+}
+
+// The reserve-route message for a stopped record. The capacity reason carries
+// the exact binding copy; the other reasons name their cause.
+export function artAutoStoppedMessage(stopped: ArtAutoStopped): string {
+  switch (stopped.reason) {
+    case "capacity_reached":
+      return ART_AUTO_CAPACITY_STOPPED_COPY;
+    case "generation_failed":
+      return "Automatic painting stopped after a failed painting.";
+    case "connection_lost":
+      return "Automatic painting stopped because the Image connection is unavailable.";
+  }
+}
+
+// The matching automatic claim for a target under the claim scope rules. A
+// place claim counts campaign-wide on the canonical placeKey, so another line
+// reaching the same exact place is already claimed. A person claim counts only
+// when its atTurnId is on the viewed Turn's chain: an ancestor claim blocks
+// every descendant, while the same NPC id on a sibling line or a claim made on
+// a descendant Turn does not block the viewed Turn.
+export function findMatchingArtAutoClaim(
+  claims: readonly ArtAutoClaim[],
+  target: ArtAssignmentTarget,
+  chainTurnIds: ReadonlySet<string>,
+): ArtAutoClaim | null {
+  for (const claim of claims) {
+    const claimTarget = claim.target;
+    if (claimTarget.kind === "place" && target.kind === "place") {
+      if (claimTarget.placeKey === target.placeKey) return claim;
+      continue;
+    }
+    if (claimTarget.kind === "person" && target.kind === "person") {
+      if (claimTarget.id === target.id && chainTurnIds.has(claim.atTurnId)) return claim;
+    }
+  }
+  return null;
+}
+
+// Whether an initial automatic reserve must refuse because the target already
+// has eligible art: the exact place has an eligible place assignment, or the
+// person has an eligible portrait or figure assignment on the viewed Turn's
+// chain. The two-image full-body continuation is excluded from this rule
+// because the just-committed head is expected art; it uses
+// automaticFullBodyAlreadyPainted instead.
+export function automaticTargetAlreadyPainted(
+  art: CampaignArt,
+  target: ArtAssignmentTarget,
+  chainTurnIds: ReadonlySet<string>,
+): boolean {
+  if (target.kind === "place") return eligiblePlaceAssignment(art, target.placeKey) !== null;
+  return (
+    eligibleFaceAssignment(art, target.id, chainTurnIds) !== null ||
+    eligibleFigureAssignment(art, target.id, chainTurnIds) !== null
+  );
+}
+
+// Whether a person already has an eligible full-body figure on the viewed
+// Turn's chain, so a repeat automatic full-body continuation fails closed
+// instead of spending a second paid call.
+export function automaticFullBodyAlreadyPainted(
+  art: CampaignArt,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): boolean {
+  return eligibleFullBodyAssignment(art, personId, chainTurnIds) !== null;
 }

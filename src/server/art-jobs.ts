@@ -20,6 +20,20 @@ import {
   type OwnerRef,
 } from "../core/art.ts";
 import {
+  ART_AUTO_LIMITS,
+  appendArtAutoClaim,
+  artAutoStoppedMessage,
+  automaticFullBodyAlreadyPainted,
+  automaticTargetAlreadyPainted,
+  capacityReachedStopped,
+  findMatchingArtAutoClaim,
+  parseArtReserveMode,
+  type ArtAutoClaim,
+  type ArtAutoStopped,
+  type ArtReserveMode,
+  type TavolaArtAuto,
+} from "../core/art-auto.ts";
+import {
   expectedTavolaPrompt,
   figureEngineRequest,
   firstPublicScenePassage,
@@ -35,6 +49,7 @@ import { isPositiveInteger } from "../core/issues.ts";
 import { PLAYER_REF } from "../core/limits.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import type { ArtHost } from "./art.ts";
+import type { CapabilityDocumentRecord } from "./host-types.ts";
 import {
   ART_COMMIT_BODY_MAX_BYTES,
   decodeArtImageDataUrl,
@@ -60,6 +75,8 @@ export interface ArtReservation {
   atTurnId: string;
   /** null for place and legacy portrait requests; set for figure requests. */
   framing: ArtFraming | null;
+  /** manual reservations keep the existing behavior; automatic ones carry a durable claim. */
+  mode: ArtReserveMode;
   request: TavolaImageRequest;
   expectedPrompt: string;
   heartbeatAtMs: number;
@@ -108,6 +125,7 @@ export class ArtReservationBook {
     target: ArtAssignmentTarget;
     atTurnId: string;
     framing: ArtFraming | null;
+    mode: ArtReserveMode;
     request: TavolaImageRequest;
   }): { ok: true; row: ArtReservation } | { ok: false } {
     const now = this.now();
@@ -124,6 +142,7 @@ export class ArtReservationBook {
       target: structuredClone(input.target),
       atTurnId: input.atTurnId,
       framing: input.framing,
+      mode: input.mode,
       request: input.request,
       expectedPrompt: expectedTavolaPrompt(input.request),
       heartbeatAtMs: now,
@@ -444,10 +463,152 @@ async function readCommittedHeadReference(
   return { ok: true, base64: Buffer.from(bytes).toString("base64") };
 }
 
+function automaticUnavailableResult(): RouteResult {
+  return {
+    status: 409,
+    body: {
+      error: ROUTE_ERROR_CODES.automaticUnavailable,
+      message: "Automatic painting is not set up for this campaign.",
+    },
+  };
+}
+
+function automaticDisabledResult(): RouteResult {
+  return {
+    status: 409,
+    body: {
+      error: ROUTE_ERROR_CODES.automaticDisabled,
+      message: "Automatic painting is off for this campaign.",
+    },
+  };
+}
+
+function automaticStoppedResult(stopped: ArtAutoStopped): RouteResult {
+  return {
+    status: 409,
+    body: {
+      error: ROUTE_ERROR_CODES.automaticStopped,
+      message: artAutoStoppedMessage(stopped),
+      stopped,
+    },
+  };
+}
+
+function automaticTargetIneligibleResult(message: string, reason: string): RouteResult {
+  return {
+    status: 409,
+    body: { error: ROUTE_ERROR_CODES.automaticTargetIneligible, message, reason },
+  };
+}
+
+function storedArtAutoInvalidResult(): RouteResult {
+  return {
+    status: 500,
+    body: {
+      error: ROUTE_ERROR_CODES.storedInvalid,
+      message: "The stored automatic painting document is not valid.",
+    },
+  };
+}
+
+function alreadyClaimedResult(claim: ArtAutoClaim): RouteResult {
+  return { status: 200, body: { outcome: "already_claimed", claim } };
+}
+
+// Records the durable capacity stop on the art-auto document, preserving the
+// enabled state and every claim. Best-effort across a CAS miss: one retry
+// against the latest revision still writes the stop whenever it is not already
+// set. The reserve fails closed either way, so a missed stop record never
+// permits a reservation or a paid call.
+async function recordAutomaticCapacityStop(
+  host: ArtHost,
+  campaignId: string,
+  record: CapabilityDocumentRecord,
+  artAuto: TavolaArtAuto,
+): Promise<ArtAutoStopped> {
+  const now = host.now?.() ?? new Date().toISOString();
+  const stopped = capacityReachedStopped(now);
+  const write = (doc: TavolaArtAuto, revision: number) =>
+    host.store.updateArtAuto({ ...doc, stopped }, campaignId, revision, now);
+  const saved = await write(artAuto, record.revision).catch(() => null);
+  if (saved) return stopped;
+  const again = await host.store.readArtAutoRecord(campaignId).catch(() => null);
+  if (
+    again &&
+    again.ok &&
+    again.record !== null &&
+    again.artAuto !== null &&
+    again.artAuto.stopped === null
+  ) {
+    await write(again.artAuto, again.record.revision).catch(() => null);
+  }
+  return stopped;
+}
+
+// Durably appends an automatic claim through CAS under the campaign queue
+// before any Engine request is returned. A CAS miss re-reads once: a
+// concurrent writer's matching claim becomes the already-claimed outcome, and
+// anything else fails closed with a conflict and no reservation, so a claim
+// CAS miss never returns an unclaimed paid request.
+async function appendAutomaticClaim(
+  host: ArtHost,
+  campaignId: string,
+  record: CapabilityDocumentRecord,
+  artAuto: TavolaArtAuto,
+  claim: ArtAutoClaim,
+  chainTurnIds: ReadonlySet<string>,
+): Promise<{ ok: true } | { ok: false; result: RouteResult }> {
+  const now = host.now?.() ?? new Date().toISOString();
+  const appended = appendArtAutoClaim(artAuto, claim);
+  if (!appended.ok) {
+    const stopped = await recordAutomaticCapacityStop(host, campaignId, record, artAuto);
+    return { ok: false, result: automaticStoppedResult(stopped) };
+  }
+  const saved = await host.store.updateArtAuto(appended.value, campaignId, record.revision, now);
+  if (saved) return { ok: true };
+  const again = await host.store.readArtAutoRecord(campaignId).catch(() => null);
+  if (again && again.ok && again.artAuto !== null) {
+    const concurrent = findMatchingArtAutoClaim(again.artAuto.claims, claim.target, chainTurnIds);
+    if (concurrent) return { ok: false, result: alreadyClaimedResult(concurrent) };
+  }
+  return {
+    ok: false,
+    result: artError(
+      409,
+      ROUTE_ERROR_CODES.conflict,
+      "The automatic painting state changed. Retry the reserve.",
+    ),
+  };
+}
+
+// A successful MANUAL painting commit clears a valid existing stopped record
+// while preserving the enabled state and every claim. Automatic commits never
+// use this recovery rule. A missing, uninitialized, or malformed art-auto
+// document never blocks the manual commit, and a failed follow-up write leaves
+// the committed art and the stop record honest.
+async function clearStoppedAfterManualCommit(host: ArtHost, campaignId: string): Promise<void> {
+  try {
+    const read = await host.store.readArtAutoRecord(campaignId);
+    if (!read.ok || read.record === null || read.artAuto === null || read.artAuto.stopped === null) return;
+    await host.store.updateArtAuto(
+      { ...read.artAuto, stopped: null },
+      campaignId,
+      read.record.revision,
+      host.now?.() ?? new Date().toISOString(),
+    );
+  } catch {
+    // Best-effort recovery: the manual commit result stands either way.
+  }
+}
+
 export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: unknown): Promise<RouteResult> {
   if (jsonByteLength(body) > ART_SMALL_BODY_MAX_BYTES) return bodyTooLarge();
-  const checked = plainBodyValidator(body, ["target", "atTurnId", "framing", "referenceAssetId"]);
+  const checked = plainBodyValidator(body, ["target", "atTurnId", "framing", "referenceAssetId", "mode"]);
   if (!checked.ok || checked.issues.length > 0) return invalidBodyResult(checked.issues);
+  const mode = parseArtReserveMode(checked.body.mode);
+  if (mode === null) {
+    return invalidBodyResult([{ path: "mode", code: "mode.invalid", message: "" }]);
+  }
   const target = parseTarget(checked.body.target);
   const atTurnId = checked.body.atTurnId;
   if (!validCampaignAndTurnIds(campaignId, atTurnId) || !target) {
@@ -504,6 +665,65 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
       );
     }
 
+    // Automatic mode runs under the campaign queue with the durable claim,
+    // capacity, and stop rules. Every gate fails closed with a mapped error and
+    // no reservation or paid call; manual mode skips all of them.
+    let artAutoRecord: CapabilityDocumentRecord | null = null;
+    let artAuto: TavolaArtAuto | null = null;
+    let chainTurnIds: ReadonlySet<string> = new Set();
+    let existingClaim: ArtAutoClaim | null = null;
+    // A full-body figure always names the committed head it references, so an
+    // automatic full-body request is the two-image continuation of the claim
+    // the initial head request recorded.
+    const continuation = mode === "automatic" && framing === "full-body";
+    if (mode === "automatic") {
+      const read = await host.store.readArtAutoRecord(cid);
+      if (!read.ok) return storedArtAutoInvalidResult();
+      if (read.record === null || read.artAuto === null) return automaticUnavailableResult();
+      if (!read.artAuto.paintAutomatically) return automaticDisabledResult();
+      if (read.artAuto.stopped !== null) return automaticStoppedResult(read.artAuto.stopped);
+      artAutoRecord = read.record;
+      artAuto = read.artAuto;
+      chainTurnIds = chainTurnIdsForTurn(targetTurn.nodes, tid);
+      if (target.kind === "person") {
+        const owner =
+          target.id === PLAYER_REF ? campaign.playerOwner : (campaign.npcLinks[target.id] ?? null);
+        if (owner !== null) {
+          return automaticTargetIneligibleResult(
+            "Linked characters and personas are never painted automatically. Paint them by hand from the Paint control.",
+            "linked_owner",
+          );
+        }
+      }
+      existingClaim = findMatchingArtAutoClaim(artAuto.claims, target, chainTurnIds);
+      if (continuation) {
+        // The continuation reuses the initial request's person claim: it
+        // validates it without appending a duplicate or returning
+        // already-claimed, and refuses when the proper prior claim is missing.
+        if (existingClaim === null) {
+          return automaticTargetIneligibleResult(
+            "The full-body painting needs the earlier automatic head painting for this person.",
+            "claim_missing",
+          );
+        }
+        if (
+          target.kind === "person" &&
+          automaticFullBodyAlreadyPainted(campaign.art, target.id, chainTurnIds)
+        ) {
+          return automaticTargetIneligibleResult("This person already has a full-body painting.", "has_art");
+        }
+      } else {
+        if (existingClaim !== null) return alreadyClaimedResult(existingClaim);
+        if (automaticTargetAlreadyPainted(campaign.art, target, chainTurnIds)) {
+          return automaticTargetIneligibleResult("This target already has a painting.", "has_art");
+        }
+        if (artAuto.claims.length >= ART_AUTO_LIMITS.claimsMax) {
+          const stopped = await recordAutomaticCapacityStop(host, cid, artAutoRecord, artAuto);
+          return automaticStoppedResult(stopped);
+        }
+      }
+    }
+
     const assignment: ArtAssignment = {
       assetId: "00000000-0000-4000-8000-000000000000",
       target,
@@ -524,7 +744,25 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
     const capacity = appendResultForCapacity(
       checkArtAppendCapacity(campaign.art, { asset: prospective, assignment }),
     );
-    if (capacity) return capacity;
+    if (capacity) {
+      // Automatic capacity refuses fail closed: the stop is recorded durably
+      // and the exact binding copy returns, with no reservation or paid call.
+      // Manual keeps the existing conflict error.
+      if (mode === "automatic" && artAutoRecord !== null && artAuto !== null) {
+        const stopped = await recordAutomaticCapacityStop(host, cid, artAutoRecord, artAuto);
+        return automaticStoppedResult(stopped);
+      }
+      return capacity;
+    }
+
+    // The durable claim append happens before the Engine request is built or
+    // returned, so a returned automatic request always carries its claim.
+    if (mode === "automatic" && !continuation && artAutoRecord !== null && artAuto !== null) {
+      const claim: ArtAutoClaim = { target, atTurnId: tid };
+      const appended = await appendAutomaticClaim(host, cid, artAutoRecord, artAuto, claim, chainTurnIds);
+      if (!appended.ok) return appended.result;
+      existingClaim = claim;
+    }
 
     let request: TavolaImageRequest;
     if (target.kind === "place") {
@@ -591,6 +829,7 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
       target,
       atTurnId: tid,
       framing,
+      mode,
       request,
     });
     if (!reserved.ok) {
@@ -612,6 +851,7 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
         expectedPrompt: reserved.row.expectedPrompt,
         heartbeatAfterMs: ART_HEARTBEAT_AFTER_MS,
         expiresAt: new Date(reserved.row.expiresAtMs).toISOString(),
+        ...(mode === "automatic" && existingClaim !== null ? { mode, claim: existingClaim } : {}),
       },
     };
   });
@@ -825,6 +1065,12 @@ export async function commitArtJob(
     }
     row.phase = "committed";
     row.committed = { asset, revision: saved.revision };
+    // A successful manual commit clears a valid existing stopped record;
+    // automatic commits never use this recovery rule. Same-job replays return
+    // above before any write, so recovery never duplicates.
+    if (row.mode !== "automatic") {
+      await clearStoppedAfterManualCommit(host, cid);
+    }
     await sweepCampaignArtFiles(host, cid, next.art);
     return {
       status: 200,

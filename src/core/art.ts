@@ -639,6 +639,23 @@ export function eligibleFigureAssignment(
   return newestEligiblePersonAssignment(art, personId, chainTurnIds, (asset) => asset.kind === "figure");
 }
 
+// Newest eligible full-body figure assignment for a person on the viewed
+// Turn's ancestry. The automatic two-image continuation guard uses it to
+// refuse a repeat full-body request once the figure exists. Callers must only
+// ask for people already introduced at the viewed Turn.
+export function eligibleFullBodyAssignment(
+  art: CampaignArt,
+  personId: string,
+  chainTurnIds: ReadonlySet<string>,
+): { asset: ArtAsset; assignment: ArtAssignment } | null {
+  return newestEligiblePersonAssignment(
+    art,
+    personId,
+    chainTurnIds,
+    (asset) => asset.kind === "figure" && asset.framing === "full-body",
+  );
+}
+
 // The committed head a two-image full-body request may reference: a registered
 // portrait asset assigned to the same person with its assignment on the viewed
 // Turn's chain (newest matching assignment first). The exact derived path, MIME,

@@ -166,6 +166,10 @@ export const INTERNAL_FAILURE_CODES: readonly string[] = Object.freeze([
 //   branch, but no current server route emits it.
 export const ROUTE_ERROR_CODES = Object.freeze({
   annotationsFull: "annotations_full",
+  automaticDisabled: "automatic_disabled",
+  automaticStopped: "automatic_stopped",
+  automaticTargetIneligible: "automatic_target_ineligible",
+  automaticUnavailable: "automatic_unavailable",
   backOffNotAllowed: "back_off_not_allowed",
   backupIncomplete: "backup_incomplete",
   backupInvalid: "backup_invalid",

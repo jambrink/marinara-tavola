@@ -1005,6 +1005,28 @@ export class TavolaService {
     });
   }
 
+  // Best-effort stop clearing after a successful Campaign save that changed
+  // the Image connection to a different non-null connection. It runs inside
+  // the campaign queue, writes only the art-auto document under its own CAS
+  // (the Campaign revision is never touched a second time), and preserves the
+  // enabled state and every claim. A missing, uninitialized, or malformed
+  // document has nothing to clear, and a failed follow-up write leaves the
+  // saved connection change honest instead of rolling it back.
+  private async clearArtAutoStoppedAfterConnectionChange(campaignId: string): Promise<void> {
+    try {
+      const read = await this.store.readArtAutoRecord(campaignId);
+      if (!read.ok || read.record === null || read.artAuto === null || read.artAuto.stopped === null) return;
+      await this.store.updateArtAuto(
+        { ...read.artAuto, stopped: null },
+        campaignId,
+        read.record.revision,
+        this.nowIso(),
+      );
+    } catch {
+      // Best-effort: the saved Campaign result stands either way.
+    }
+  }
+
   private chapterSavePointSkipped(campaign: Campaign, turn: TurnDocument): boolean {
     if (turn.chapterEnd === null) return false;
     if (campaign.savePoints.some((entry) => entry.turnId === turn.id)) return false;
@@ -1277,6 +1299,16 @@ export class TavolaService {
         // Off or a connection change aborts in-flight label work and discards
         // late results; stored labels and feedback remain for later re-enable.
         this.speakerLabels().cancelCampaign(current.id);
+      }
+      if (
+        updatedValidation.value.imageConnectionId !== null &&
+        updatedValidation.value.imageConnectionId !== current.imageConnectionId
+      ) {
+        // Choosing a different non-null Image connection clears a valid stopped
+        // record while preserving claims and the enabled state. Saving the same
+        // connection, clearing it, unrelated Campaign edits, and Tavola-wide
+        // default changes never clear it.
+        await this.clearArtAutoStoppedAfterConnectionChange(id);
       }
       return {
         status: 200,
