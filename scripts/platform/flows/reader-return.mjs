@@ -1503,13 +1503,15 @@ export async function runReaderReturnStep(ctx) {
         await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
 
         // 1. Followed send at the story end with the Narrator held. Real wheel
-        // input scrolls to the story end; synthetic scrollTop writes do not
-        // prove the real-user follow path. The follow-eligibility condition
-        // (distFromBottom at or under the 90px read-at-bottom threshold) is
-        // asserted from actual DOM geometry before the send.
-        for (let attempt = 0; attempt < 24; attempt += 1) {
+        // input scrolls to the absolute story end (distFromBottom 0), matching
+        // what a player does when they scroll to the end before sending.
+        // Synthetic scrollTop writes do not prove the real-user follow path.
+        // The follow-eligibility condition (distFromBottom at or under the
+        // 90px read-at-bottom threshold) is asserted from actual DOM geometry
+        // before the send.
+        for (let attempt = 0; attempt < 30; attempt += 1) {
           const g = await followEligibilityGeometry();
-          if (g && g.distFromBottom <= 90) break;
+          if (g && g.distFromBottom <= 1) break;
           await wheelStory(600, 1);
         }
         const eligibility = await followEligibilityGeometry();
