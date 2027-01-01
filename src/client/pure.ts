@@ -152,12 +152,10 @@ export function emptyDraftSaveAsDefaultChoices(): DraftSaveAsDefaultChoices {
   return { narrator: true, planning: true, records: true, speaker: true, image: false };
 }
 
-// The read fallback for a stored draft that predates the checkboxes and for a
-// draft rebuilt from an existing campaign: every role reads checked, so
-// existing drafts and campaigns keep their current behavior and never
-// re-derive from the new-draft default.
+// Missing checkbox state on a stored or existing-campaign draft uses the same
+// safe default: other roles stay checked, Image requires explicit opt-in.
 export function storedDraftSaveAsDefaultChoices(): DraftSaveAsDefaultChoices {
-  return { narrator: true, planning: true, records: true, speaker: true, image: true };
+  return { narrator: true, planning: true, records: true, speaker: true, image: false };
 }
 
 export interface CampaignDraftSource extends CampaignFieldsShape {

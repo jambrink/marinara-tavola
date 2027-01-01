@@ -274,25 +274,24 @@ test("the tava-settings route round-trips through storage", () => {
   assert.equal(parseStoredRoute(JSON.stringify({ screen: "unknown" })), null);
 });
 
-test("a genuinely new draft starts every role but Image checked; existing reads keep all checked", () => {
+test("new and fallback drafts start every role but Image checked", () => {
   const initial = { narrator: true, planning: true, records: true, speaker: true, image: false };
   assert.deepEqual(emptyCampaignDraft().saveAsDefault, initial);
   assert.deepEqual(
     campaignDraftFromDefaults(emptyCampaignFields(), DEFAULT_TAVOLA_SETTINGS).saveAsDefault,
     initial,
   );
-  // Existing campaigns and stored drafts that predate the checkboxes keep the
-  // historical all-checked read and never re-derive from the new-draft default.
-  const allChecked = { narrator: true, planning: true, records: true, speaker: true, image: true };
+  // Missing checkbox state on existing campaigns and legacy stored drafts uses
+  // the same safe default; an explicitly stored Image opt-in still round-trips.
   assert.deepEqual(
     campaignToDraft({ ...emptyCampaignFields(), narratorConnectionId: null }).saveAsDefault,
-    allChecked,
+    initial,
   );
   const legacy = JSON.parse(serializeCampaignDraft(emptyCampaignDraft()));
   delete legacy.saveAsDefault;
   const legacyRestored = parseStoredCampaignDraft(JSON.stringify(legacy));
   assert.ok(legacyRestored);
-  assert.deepEqual(legacyRestored.saveAsDefault, allChecked);
+  assert.deepEqual(legacyRestored.saveAsDefault, initial);
 });
 
 test("save-as-default offers every role with a missing default and a concrete value", () => {
@@ -438,7 +437,7 @@ test("save-as-default choices survive draft writes, legacy drafts, and rebuilds"
     image: true,
   });
 
-  // A stored draft from before the checkboxes existed parses as all checked.
+  // A stored draft with no checkbox state also leaves Image unchecked.
   const legacy = JSON.parse(serializeCampaignDraft(draft));
   delete legacy.saveAsDefault;
   const legacyRestored = parseStoredCampaignDraft(JSON.stringify(legacy));
@@ -448,7 +447,7 @@ test("save-as-default choices survive draft writes, legacy drafts, and rebuilds"
     planning: true,
     records: true,
     speaker: true,
-    image: true,
+    image: false,
   });
 
   // A successful save rebuilds the draft from the campaign but keeps the choices.

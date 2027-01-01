@@ -697,7 +697,7 @@ test("campaign draft storage keeps over-limit text and reports it without trunca
     speakerConnectionId: null,
     storeRawModelOutput: true,
     defaultSources: { narrator: false, planning: false, records: false, speaker: false, debug: false },
-    saveAsDefault: { narrator: true, planning: true, records: true, speaker: true, image: true },
+    saveAsDefault: { narrator: true, planning: true, records: true, speaker: true, image: false },
   });
   const withRecords = campaignToDraft({
     ...fields,
