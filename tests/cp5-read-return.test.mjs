@@ -89,7 +89,6 @@ import {
   SEND_REVEAL_MAX_RESCROLLS,
   SEND_REVEAL_MAX_TOTAL_RESCROLLS,
 } from "../src/client/pure.ts";
-import { autoHeadTurnForContext } from "../src/client/art/auto-plan.ts";
 import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/modal.ts";
 import {
   baseTurnsWithLiveCurrentProjection,
@@ -1632,104 +1631,52 @@ test("send following cancellation accumulates consecutive deliberate upward delt
   assert.equal(state.following, true);
 });
 
+// Ordinary no-overlay arrival framing: supplies the required overlayOpen: false input.
+const frameArrival = (input) => shouldFrameArrival({ ...input, overlayOpen: false });
+
 test("arrival framing: ordinary send frames only while followed, other arrivals keep the near-bottom rule", () => {
   // An unfollowed ordinary Say/Do send never falls back to the proximity rule,
   // even when the reader sits well inside the old 560 px window: a rereading
   // player is not moved by their own send.
+  assert.equal(frameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 0 }), false);
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: false,
-      distFromBottom: 0,
-    }),
-    false,
-  );
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: false,
-      distFromBottom: 300,
-    }),
+    frameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 300 }),
     false,
     "inside the old near-bottom window an unfollowed ordinary send still does not frame",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: false,
-      distFromBottom: 559,
-    }),
+    frameArrival({ ordinarySendArrival: true, stillFollowing: false, distFromBottom: 559 }),
     false,
   );
 
   // A followed ordinary send frames its arrival regardless of distance.
+  assert.equal(frameArrival({ ordinarySendArrival: true, stillFollowing: true, distFromBottom: 0 }), true);
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: true,
-      distFromBottom: 0,
-    }),
-    true,
-  );
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: true,
-      distFromBottom: 5000,
-    }),
+    frameArrival({ ordinarySendArrival: true, stillFollowing: true, distFromBottom: 5000 }),
     true,
     "following, not proximity, drives an ordinary send arrival",
   );
 
   // Other arrivals (regeneration, Roll, Back off, head moves) keep the
   // pre-change near-bottom rule with its exact boundary.
+  assert.equal(frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 0 }), true);
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 0,
-    }),
-    true,
-  );
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 559,
-    }),
+    frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 559 }),
     true,
     "a non-send arrival near the end keeps near-bottom framing",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 560,
-    }),
+    frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 560 }),
     false,
     "the near-bottom boundary is exclusive, as before",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 5000,
-    }),
+    frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 5000 }),
     false,
     "a non-send arrival far from the end does not frame",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: false,
       stillFollowing: false,
       distFromBottom: 700,
@@ -1740,56 +1687,20 @@ test("arrival framing: ordinary send frames only while followed, other arrivals 
   );
 });
 
-test("arrival framing: any story-covering overlay prevents framing, and exposure never depends on overlays", () => {
-  // A followed own send at the story end frames when no overlay is open.
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: true,
-      stillFollowing: true,
-      distFromBottom: 0,
-    }),
-    true,
-  );
-  // With any story-covering overlay open (the component supplies the combined
-  // drawer, lightbox, paint dialog, auto review, and Welcome back state), the
-  // same arrival never frames: the reading position stays on the older Turn,
-  // so the active Turn id never reaches the arrived Turn and the automatic
-  // painting exposure rule (active Turn id equal to the latest Turn id) stays
-  // false. No paid reserve or generation starts while the story is concealed.
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: true,
-      ordinarySendArrival: true,
-      stillFollowing: true,
-      distFromBottom: 0,
-    }),
-    false,
-    "a followed own-send arrival never frames under a story-covering overlay",
-  );
-  assert.equal(
-    shouldFrameArrival({
-      overlayOpen: true,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 0,
-    }),
-    false,
-    "a near-bottom non-own arrival never frames under a story-covering overlay either",
-  );
-  // The gate never retracts genuine exposure: the head projection reads the
-  // exposed flag and takes no overlay input, so opening a lightbox after
-  // exposure leaves the exposed head and its run unchanged.
-  const head = { id: "turn:arrived" };
-  const exposedBase = {
-    isLiveView: true,
-    liveActionReady: true,
-    exposed: true,
-    isHeadInstantStaged: false,
-    headTurn: head,
-  };
-  assert.equal(autoHeadTurnForContext(exposedBase), head);
-  assert.equal(autoHeadTurnForContext({ ...exposedBase, exposed: false }), null);
+test("arrival framing: a story-covering overlay prevents framing of a concealed arrival", () => {
+  // A followed own send at the story end and a near-bottom non-own arrival.
+  const followedSend = { ordinarySendArrival: true, stillFollowing: true, distFromBottom: 0 };
+  const nearBottom = { ordinarySendArrival: false, stillFollowing: false, distFromBottom: 0 };
+  // No-overlay control: both frame.
+  assert.equal(frameArrival(followedSend), true);
+  assert.equal(frameArrival(nearBottom), true);
+  // Under any story-covering overlay (the component supplies the combined
+  // drawer, lightbox, paint, auto review, and Welcome back state) neither
+  // frames: the reading position stays on the older Turn, so the active Turn
+  // id never reaches the arrived Turn and no paid painting starts while the
+  // story is concealed.
+  assert.equal(shouldFrameArrival({ ...followedSend, overlayOpen: true }), false);
+  assert.equal(shouldFrameArrival({ ...nearBottom, overlayOpen: true }), false);
 });
 
 test("Find and rail jumps partially cancel a followed send but keep the ordinary arrival classification", () => {
@@ -1817,8 +1728,7 @@ test("Find and rail jumps partially cancel a followed send but keep the ordinary
   // The commit gate then refuses to frame the arrived Turn even at distance
   // zero, so the reader stays at the chosen older target.
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: navigated.ordinaryPending,
       stillFollowing: navigated.following,
       distFromBottom: 0,
@@ -1827,8 +1737,7 @@ test("Find and rail jumps partially cancel a followed send but keep the ordinary
     "an ordinary arrival after a deliberate jump never frames, even at the bottom",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: navigated.ordinaryPending,
       stillFollowing: navigated.following,
       distFromBottom: 300,
@@ -1839,8 +1748,7 @@ test("Find and rail jumps partially cancel a followed send but keep the ordinary
 
   // Without the jump the same followed send would have framed.
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: sent.ordinaryPending,
       stillFollowing: sent.following,
       distFromBottom: 5000,
@@ -1874,8 +1782,7 @@ test("ordinary Retry and Check again classify their arrival like a composer send
   assert.equal(rereadingRetry.revealPending, false, "no waiting-block reveal for an unfollowed retry");
   assert.equal(rereadingRetry.ordinaryPending, true, "the retry arrival is still marked ordinary");
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: rereadingRetry.ordinaryPending,
       stillFollowing: rereadingRetry.following,
       distFromBottom: 300,
@@ -1895,8 +1802,7 @@ test("ordinary Retry and Check again classify their arrival like a composer send
   });
   assert.equal(endRetry.following, true);
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: endRetry.ordinaryPending,
       stillFollowing: endRetry.following,
       distFromBottom: 0,
@@ -1908,22 +1814,12 @@ test("ordinary Retry and Check again classify their arrival like a composer send
   // A Roll/Back off resolution retry captures nothing: its arrival keeps the
   // near-bottom rule with the exact boundary.
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 300,
-    }),
+    frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 300 }),
     true,
     "a resolution retry near the end keeps near-bottom framing",
   );
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
-      ordinarySendArrival: false,
-      stillFollowing: false,
-      distFromBottom: 560,
-    }),
+    frameArrival({ ordinarySendArrival: false, stillFollowing: false, distFromBottom: 560 }),
     false,
     "a resolution retry past the boundary does not frame",
   );

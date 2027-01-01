@@ -1600,6 +1600,9 @@ test("look fade math: progress, tone interpolation, painting opacities, interrup
   assert.deepEqual(restarted, visibleAtInterrupt, "interrupted fade starts from visible state");
 });
 
+// Ordinary no-overlay arrival framing: supplies the required overlayOpen: false input.
+const frameArrival = (input) => shouldFrameArrival({ ...input, overlayOpen: false });
+
 test("send-follow behavior: capture, reveal, cancellation, and arrival classification compose as pure rules", () => {
   // A composer send at the story end captures the follow, the pending reveal,
   // and the ordinary marker through the pure transition the reader calls.
@@ -1625,8 +1628,7 @@ test("send-follow behavior: capture, reveal, cancellation, and arrival classific
   assert.equal(cancelled.cancelled, true, "an intentional upward scroll cancels the follow");
   assert.equal(cancelled.state.revealPending, false);
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: cancelled.state.ordinaryPending,
       stillFollowing: cancelled.state.following,
       distFromBottom: 0,
@@ -1648,8 +1650,7 @@ test("send-follow behavior: capture, reveal, cancellation, and arrival classific
   assert.equal(rereading.following, false);
   assert.equal(rereading.revealPending, false, "an unfollowed send shows no waiting-block reveal");
   assert.equal(
-    shouldFrameArrival({
-      overlayOpen: false,
+    frameArrival({
       ordinarySendArrival: rereading.ordinaryPending,
       stillFollowing: rereading.following,
       distFromBottom: 400,
