@@ -69,11 +69,16 @@ function artAutoView(over = {}) {
 
 // --- Context projection -------------------------------------------------------
 
+// Supplies both the v0.4.3 gate input (latestLiveTurnHidden) and the fixed
+// gate input (exposed) so the test runs against both versions. Values are
+// coherent: concealed means hidden on both; exposed-unread means hidden on
+// v0.4.3 but exposed on the fix.
 test("autoHeadTurnForContext gates on exposure, not read state", () => {
   const head = headTurn();
   const base = {
     isLiveView: true,
     liveActionReady: true,
+    latestLiveTurnHidden: false,
     exposed: true,
     isHeadInstantStaged: false,
     headTurn: head,
@@ -83,9 +88,8 @@ test("autoHeadTurnForContext gates on exposure, not read state", () => {
   assert.equal(autoHeadTurnForContext({ ...base, liveActionReady: false }), null);
   assert.equal(autoHeadTurnForContext({ ...base, isHeadInstantStaged: true }), null);
   assert.equal(autoHeadTurnForContext({ ...base, headTurn: null }), null);
-  // Exposure, not read state, gates planning. On v0.4.3 the gate used
-  // latestLiveTurnHidden and returned null for every unread head.
-  assert.equal(autoHeadTurnForContext({ ...base, exposed: false }), null);
+  // Concealed on both versions: hidden and not exposed.
+  assert.equal(autoHeadTurnForContext({ ...base, latestLiveTurnHidden: true, exposed: false }), null);
 });
 
 test("autoArtViewForHeadTurn supplies only the view whose turnId equals the exact head Turn id", () => {
@@ -913,9 +917,12 @@ test("an external stop clear after a manual painting reconciles the parked failu
 });
 
 // --- Regression: exposure gates planning, not read state ---
+// Runnable against v0.4.3 (latestLiveTurnHidden gate) and the fix (exposed
+// input). Both flags are supplied with coherent values. The exposed-unread
+// case fails on v0.4.3 (hidden gate returns null, no reserve) and passes on
+// the fix. The concealed-unread case produces no reserve on both.
 
 test("exposed unread head reserves the new place; concealed unread head does not", async () => {
-  // On v0.4.3 the latestLiveTurnHidden gate blocked both cases.
   const rig = makeReviewRig();
   rig.live.reviewBeforeSend = false;
   const p = { urls: ["u"], source: "assignment", faceFraming: null, figureUrls: [] };
@@ -926,6 +933,9 @@ test("exposed unread head reserves the new place; concealed unread head does not
   rig.push();
   await waitFor(() => rig.controller.getState().phase === "idle");
   assert.equal(rig.calls.reserveAuto.length, 0);
+
+  // Exact repro: old place already painted, new committed Do Turn changes
+  // location, Play stays open. The new place reserves once exposed.
   const id = "tavola:turn:00000000-0000-4000-8000-00000000000b";
   const head = headTurn({
     id,
@@ -941,22 +951,30 @@ test("exposed unread head reserves the new place; concealed unread head does not
     place: null,
     portraits: { player: p },
   });
-  const gate = (e) =>
+  const gate = (latestLiveTurnHidden, exposed) =>
     autoHeadTurnForContext({
       isLiveView: true,
       liveActionReady: true,
-      exposed: e,
+      latestLiveTurnHidden,
+      exposed,
       isHeadInstantStaged: false,
       headTurn: head,
     });
-  rig.live.headTurn = gate(false);
+
+  // Concealed unread head (reading position on older Turn): no reserve on
+  // either version. Hidden on v0.4.3, not exposed on the fix.
+  rig.live.headTurn = gate(true, false);
   rig.push();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(rig.calls.reserveAuto.length, 0);
   assert.equal(rig.calls.generate.length, 0);
   assert.deepEqual(rig.controller.getState().targetStatuses, {});
-  rig.live.headTurn = gate(true);
+
+  // Exposed unread head (reading position on the latest Turn): hidden on
+  // v0.4.3 so the gate returns null and no reserve happens — the original
+  // bug. On the fix the gate returns the head and the place reserves.
+  rig.live.headTurn = gate(true, true);
   rig.push();
   await waitFor(() => rig.calls.reserveAuto.length === 1, 100);
   assert.deepEqual(rig.calls.reserveAuto[0].target, { kind: "place", placeKey: "harbormaster office" });

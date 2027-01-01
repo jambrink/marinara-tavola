@@ -3556,12 +3556,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const autoController = autoPaint.controller;
   const autoState = useAutoControllerState(autoController);
 
-  // Exposure uses existing reader state, not read state: the reading position
-  // is on the latest Turn and no drawer, Welcome back, or lightbox conceals
-  // it. A just-committed Turn is unread but exposed once arrival framing moves
-  // the reading position onto it; an away arrival stays concealed until
-  // scrolled to. See autoHeadTurnForContext.
-  const autoExposed = !readingEarlierTurns && !drawerOpen && !returnCardOpen && !lightboxOpen;
+  // Exposure requires a positive reading-position identity on the latest reader
+  // Turn: activeTurnId must be set and equal the latest Turn's id. An initial
+  // null active Turn is not exposed. Overlays are not part of exposure — a Turn
+  // arriving under a drawer or lightbox stays concealed because activeTurnId
+  // remains on the older Turn until the player reaches it, and opening an
+  // overlay mid-run does not retract an already-exposed head. See
+  // autoHeadTurnForContext.
+  const autoExposed =
+    activeTurnId !== null && latestReaderTurn !== null && activeTurnId === latestReaderTurn.id;
   const autoHeadTurn = autoHeadTurnForContext({
     isLiveView,
     liveActionReady,

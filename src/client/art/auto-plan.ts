@@ -285,12 +285,16 @@ export function autoStatusView(input: AutoStatusInput): AutoStatusView {
 
 // The head Turn the controller may plan against. Null on an earlier page, while
 // the reader tip is not confirmed current, on a concealed staged instant, and
-// when the head Turn is not exposed. Exposure is distinct from read state: a
-// just-committed Turn during active play is unread but exposed (reading
-// position on it, no overlay), so it plans without remount. A Turn that
-// arrived while away or under an overlay is unread and concealed; paid work
-// waits until the player reaches it. The caller computes exposure from
-// existing reader state; the no-spoiler display is separate (sceneBarTurn).
+// when the head Turn is not exposed. Exposure requires a positive reading-
+// position identity on the latest reader Turn (activeTurnId set and equal to
+// the latest Turn's id), not the absence of "earlier": an initial null active
+// Turn is not exposed. Exposure is distinct from read state: a just-committed
+// Turn during active play is unread but exposed once the reading position
+// reaches it, so it plans without remount. A Turn that arrived while the
+// reader was away (older active Turn) is unread and concealed; paid work waits
+// until the player scrolls to it. Overlays are not part of exposure — a Turn
+// arriving under one stays concealed because activeTurnId remains on the older
+// Turn. The no-spoiler display is separate (sceneBarTurn).
 export function autoHeadTurnForContext(input: {
   isLiveView: boolean;
   liveActionReady: boolean;
