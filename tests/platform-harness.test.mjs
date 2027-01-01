@@ -636,7 +636,7 @@ function baseResults() {
     generatedAt: "2026-01-01T00:00:00.000Z",
     status: "passed",
     engine: { commit: "abc123", version: "2.5.4", capabilityApi: { major: 1, minor: 869 } },
-    tavola: { version: "0.4.1", artifactSha256: "deadbeef", artifactBytes: 12345 },
+    tavola: { version: "0.4.2", artifactSha256: "deadbeef", artifactBytes: 12345 },
     preparation: { durationMs: 5000, engineStartupMs: 3000 },
     steps: [],
     cleanup: { engineStopped: true, healthUnreachable: true },
