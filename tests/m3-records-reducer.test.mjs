@@ -5206,9 +5206,11 @@ test("NPC rename to another live NPC name omits the name with an internal notice
   const exact = rename("TOBIN", { summary: "Revealed as Tobin.", knownToPlayer: true });
   assert.equal(exact.reduced.snapshot.npcs[1].name, "Boatman");
   assert.equal(exact.reduced.snapshot.npcs[1].summary, "Revealed as Tobin.");
+  assert.equal(exact.reduced.snapshot.npcs[1].knownToPlayer, true);
   assert.equal(exact.reduced.operations.npcs[0].changes.name, undefined);
   assert.ok(exact.reduced.notices.some((notice) => notice.code === "npc_name_collision"));
   assert.equal(rename("Maren").reduced.snapshot.npcs[1].name, "Boatman");
+  assert.equal(rename("Maren").reduced.operations.npcs.length, 0);
   const label = rename("Courier carrying Tobin’s letter");
   assert.equal(label.reduced.snapshot.npcs[1].name, "Courier carrying Tobin’s letter");
 });
