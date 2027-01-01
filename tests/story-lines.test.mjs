@@ -300,6 +300,35 @@ test("Progress schema 16 requires valid bounded lines and activeLineId and refus
   assert.equal(oldRead.schemaVersion, 15);
 });
 
+test("Progress accepts an optional bounded opening failure and refuses malformed records", () => {
+  const failure = {
+    code: "interrupted",
+    message: "The opening was interrupted before publication.",
+    at: NOW,
+  };
+  const ok = validateProgressDocument(baseProgress({ openingFailure: failure }));
+  assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+  assert.deepEqual(ok.value.openingFailure, failure);
+  const none = validateProgressDocument(baseProgress());
+  assert.equal(none.ok, true);
+  assert.equal("openingFailure" in none.value, false);
+  for (const bad of [
+    "text",
+    { ...failure, code: "" },
+    { ...failure, code: "c".repeat(81) },
+    { ...failure, message: "   " },
+    { ...failure, message: "m".repeat(301) },
+    { ...failure, at: "not a time" },
+    { ...failure, extra: true },
+  ]) {
+    assert.equal(
+      validateProgressDocument(baseProgress({ openingFailure: bad })).ok,
+      false,
+      JSON.stringify(bad),
+    );
+  }
+});
+
 test("pure line plans reuse tips, create fork=tip targets, respect cap, and never rewrite tips backward", () => {
   const l1 = { id: lineId(1), name: "Main line", forkTurnId: turnId(1), tipTurnId: turnId(5) };
   let nextId = 100;

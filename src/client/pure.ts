@@ -5521,12 +5521,28 @@ export function correctionRecordTestId(kind: CorrectionRecordKind, id: string): 
 }
 
 export interface CampaignRowAction {
-  label: "Resume setup" | "Continue";
+  label: "Resume setup" | "Continue" | "Start the opening again";
   screen: "setup" | "play";
 }
 
-export function campaignRowAction(state: string): CampaignRowAction | null {
-  if (state === "draft") return { label: "Resume setup", screen: "setup" };
+export const OPENING_FAILURE_PREFIX = "The opening did not finish: ";
+
+export function openingFailureNotice(failure: { message?: unknown } | null | undefined): string | null {
+  if (!failure || typeof failure !== "object") return null;
+  const message = typeof failure.message === "string" ? failure.message.trim() : "";
+  if (message.length === 0) return null;
+  return `${OPENING_FAILURE_PREFIX}${clipText(message, 300)}`;
+}
+
+export function campaignRowAction(
+  state: string,
+  openingFailure?: { message?: unknown } | null,
+): CampaignRowAction | null {
+  if (state === "draft") {
+    return openingFailureNotice(openingFailure) !== null
+      ? { label: "Start the opening again", screen: "setup" }
+      : { label: "Resume setup", screen: "setup" };
+  }
   if (state === "active" || state === "running") return { label: "Continue", screen: "play" };
   return null;
 }

@@ -27,6 +27,25 @@ export const PROGRESS_LIMITS = Object.freeze({
   lineNameCodePointsMax: 80,
 });
 
+export const OPENING_FAILURE_LIMITS = Object.freeze({
+  codeMax: 80,
+  messageMax: 300,
+});
+
+export interface ProgressOpeningFailure {
+  code: string;
+  message: string;
+  at: string;
+}
+
+export function openingFailureRecord(code: string, message: string, at: string): ProgressOpeningFailure {
+  return {
+    code: code.slice(0, OPENING_FAILURE_LIMITS.codeMax) || "error",
+    message: message.slice(0, OPENING_FAILURE_LIMITS.messageMax) || "The opening did not finish.",
+    at,
+  };
+}
+
 export interface ProgressLine {
   id: string;
   name: string;
@@ -111,6 +130,7 @@ export interface Progress {
   turnAnnotations: TurnAnnotation[];
   lines: ProgressLine[];
   activeLineId: string | null;
+  openingFailure?: ProgressOpeningFailure;
 }
 
 export type ProgressValidationResult =
@@ -134,7 +154,9 @@ const PROGRESS_KEYS = [
   "turnAnnotations",
   "lines",
   "activeLineId",
+  "openingFailure",
 ] as const;
+const OPENING_FAILURE_KEYS = ["code", "message", "at"] as const;
 const LINE_KEYS = ["id", "name", "forkTurnId", "tipTurnId"] as const;
 const NODE_KEYS = [
   "turnId",
@@ -611,6 +633,59 @@ export function validateProgressDocument(
     }
   }
 
+  let openingFailure: ProgressOpeningFailure | undefined;
+  if (errors.length < errorLimit && input.openingFailure !== undefined && input.openingFailure !== null) {
+    if (!isPlainObject(input.openingFailure)) {
+      errors.push(issue("openingFailure", "openingFailure.type", "Opening failure must be an object."));
+    } else {
+      const raw = input.openingFailure;
+      const recordErrors: ValidationIssue[] = unknownKeys(
+        raw,
+        OPENING_FAILURE_KEYS,
+        "openingFailure",
+        Math.max(0, errorLimit - errors.length),
+      );
+      if (
+        typeof raw.code !== "string" ||
+        raw.code.trim().length === 0 ||
+        !codePointsAtMost(raw.code, OPENING_FAILURE_LIMITS.codeMax)
+      ) {
+        recordErrors.push(
+          issue(
+            "openingFailure.code",
+            "openingFailure.code.invalid",
+            "Opening failure code must be 1 to 80 characters.",
+          ),
+        );
+      }
+      if (
+        typeof raw.message !== "string" ||
+        raw.message.trim().length === 0 ||
+        !codePointsAtMost(raw.message, OPENING_FAILURE_LIMITS.messageMax)
+      ) {
+        recordErrors.push(
+          issue(
+            "openingFailure.message",
+            "openingFailure.message.invalid",
+            "Opening failure message must be 1 to 300 characters.",
+          ),
+        );
+      }
+      checkTimestamp(raw.at, "openingFailure.at", recordErrors);
+      if (recordErrors.length === 0) {
+        openingFailure = {
+          code: raw.code as string,
+          message: raw.message as string,
+          at: raw.at as string,
+        };
+      }
+      for (const entry of recordErrors) {
+        if (errors.length >= errorLimit) break;
+        errors.push(entry);
+      }
+    }
+  }
+
   const interrupted: ProgressInterruptedEntry[] = [];
   if (errors.length < errorLimit) {
     if (!Array.isArray(input.interrupted)) {
@@ -719,6 +794,7 @@ export function validateProgressDocument(
       turnAnnotations,
       lines,
       activeLineId,
+      ...(openingFailure !== undefined ? { openingFailure } : {}),
     },
   };
 }

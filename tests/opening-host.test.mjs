@@ -13,7 +13,7 @@ import {
   recordsReply,
   scriptedChat,
 } from "./host-kit.mjs";
-import { defaultPlanReply, waitForCondition } from "./fake-host.mjs";
+import { defaultPlanReply, waitForCondition, waitForJob } from "./fake-host.mjs";
 
 const RECORDS_FAILED_MESSAGE =
   "Story saved. Records were not updated for this turn. Use Correct in People, Quests, or Facts, or regenerate the turn in History.";
@@ -335,6 +335,124 @@ test("an abort after the Records response leaves the marker for recovery and rep
   assert.equal(replay.status, 409, JSON.stringify(replay.body));
   assert.equal(replay.body.error, "interrupted");
   assert.equal(host.models.calls.chatComplete, callsBefore);
+});
+
+test("a failed opening keeps a durable failure that list and detail show and a new opening clears", async (t) => {
+  let narratorCalls = 0;
+  const chat = scriptedChat({
+    narrator: () => {
+      narratorCalls += 1;
+      if (narratorCalls === 1) throw new Error("local model timed out");
+      return proseReply("Rain falls on the river city.");
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  const pitch = created.campaign.openingPlan;
+  // The campaigns list reads the campaign before the opening starts.
+  assert.equal((await host.invoke("GET", "/campaigns")).status, 200);
+
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-fail",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitForJob(host.invoke, started.body.jobId);
+  assert.equal(settled.body.status, "failed", JSON.stringify(settled.body));
+  assert.equal(settled.body.error.code, "provider_error");
+
+  const list = await host.invoke("GET", "/campaigns");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const row = list.body.campaigns.find((entry) => entry.id === campaignId);
+  assert.equal(row.state, "draft");
+  assert.deepEqual(Object.keys(row.openingFailure ?? {}).sort(), ["at", "code", "message"]);
+  assert.equal(row.openingFailure.code, "provider_error");
+  assert.ok(row.openingFailure.message.length > 0);
+  assert.equal(Number.isNaN(Date.parse(row.openingFailure.at)), false);
+
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.state, "draft");
+  assert.equal(detail.body.campaign.openingPlan, pitch);
+  assert.deepEqual(detail.body.progress.openingFailure, row.openingFailure);
+
+  // A new opening clears the failure as soon as it starts.
+  const retried = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-retry",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(retried.status, 202, JSON.stringify(retried.body));
+  const startedProgress = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(startedProgress.openingFailure, undefined);
+  assert.equal(startedProgress.inflight.requestId, "req-retry");
+
+  // The committed opening has no failure marker.
+  const committed = await waitForJob(host.invoke, retried.body.jobId);
+  assert.equal(committed.body.status, "committed", JSON.stringify(committed.body));
+  const afterProgress = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(afterProgress.openingFailure, undefined);
+  assert.equal(afterProgress.headTurnId, committed.body.turnId);
+  const after = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(after.body.state, "active");
+  assert.equal(after.body.progress.openingFailure ?? null, null);
+  const afterList = await host.invoke("GET", "/campaigns");
+  const afterRow = afterList.body.campaigns.find((entry) => entry.id === campaignId);
+  assert.equal(afterRow.state, "active");
+  assert.equal(afterRow.openingFailure ?? null, null);
+});
+
+test("an opening interrupted by jobs.dispose leaves a durable failure that the next campaign reads show", async (t) => {
+  let releasePlan;
+  const pendingPlan = new Promise((resolve) => {
+    releasePlan = resolve;
+  });
+  const chat = scriptedChat({
+    plan: () => pendingPlan,
+    narrator: proseReply("Rain falls on the river city."),
+  });
+  const host = await createHost(t, { "conn-1": { chat } });
+  const created = await createCampaign(host);
+  const campaignId = created.campaign.id;
+  // The list read before the opening marks the campaign as already recovered.
+  assert.equal((await host.invoke("GET", "/campaigns")).status, 200);
+  const started = await host.invoke("POST", `/campaigns/${campaignId}/opening`, {
+    requestId: "req-dispose",
+    expectedHeadRequestId: null,
+  });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => host.models.calls.chatComplete >= 1, "plan call started");
+  host.service.jobs.dispose();
+  await waitForCondition(
+    () => host.service.jobs.getJob(started.body.jobId)?.status === "failed",
+    "disposed job",
+  );
+  assert.equal(host.service.jobs.getJob(started.body.jobId).error.code, "interrupted");
+  releasePlan(responseOk(defaultPlanReply()));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(turnDocuments(host).length, 0);
+
+  const list = await host.invoke("GET", "/campaigns");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  const row = list.body.campaigns.find((entry) => entry.id === campaignId);
+  assert.equal(row.state, "draft");
+  assert.equal(row.openingFailure.code, "interrupted");
+  assert.equal(row.openingFailure.message, "The opening was interrupted before publication.");
+  assert.equal(Number.isNaN(Date.parse(row.openingFailure.at)), false);
+
+  const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.state, "draft");
+  assert.equal(detail.body.campaign.openingPlan, created.campaign.openingPlan);
+  assert.equal(detail.body.progress.inflightJobId, null);
+  assert.deepEqual(detail.body.progress.openingFailure, row.openingFailure);
+  const recovered = host.documents.peek(progressIdFor(campaignId)).data;
+  assert.equal(recovered.inflight, null);
+  assert.deepEqual(
+    recovered.interrupted.map((entry) => entry.requestId),
+    ["req-dispose"],
+  );
+  assert.equal(recovered.openingFailure.code, "interrupted");
 });
 
 test("structural Records failure gets one repair and a repaired response commits", async (t) => {

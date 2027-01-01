@@ -50,6 +50,7 @@ import {
   jobFailureTitle,
   markPitchStaleOnFieldEdit,
   newCampaignDraftStorageKey,
+  openingFailureNotice,
   openingStorageKey,
   parseGuidedJobProposal,
   parsePitchJobResult,
@@ -321,6 +322,10 @@ export function SetupView({
         revisionRef.current = response.revision;
         setCampaignState(response.state);
         setProgress(response.progress);
+        if (response.progress?.openingFailure && !response.progress.inflightJobId) {
+          // Forget the failed attempt so the next start uses a fresh request id.
+          clearOpening(loadedCampaignId);
+        }
         const stored = readStoredDraft(loadedCampaignId);
         const base = campaignToDraft(current);
         setDraft(
@@ -663,6 +668,7 @@ export function SetupView({
       ? `The ${unavailableStartRoles[0]} connection is unavailable. Choose another connection before you start.`
       : `These connections are unavailable: ${unavailableStartRoles.join(", ")}. Choose other connections before you start.`;
   const startLabel = scratch.pitchDraft.trim().length > 0 ? "Start campaign" : "Continue to pitch";
+  const openingFailureText = openingFailureNotice(progress?.openingFailure);
   const pitchDraftDisplay =
     scratch.pitchDraft.trim().length > 0 ? pitchDraftLabel(scratch.pitchOrigin) : null;
   const pitchErrorSurface = pitchErrorPlacement(scratch.stage, pitchError !== null);
@@ -905,6 +911,31 @@ export function SetupView({
       applyStartDecision(decideOpeningStartPayload(payload), campaignId, requestId);
     } catch (error: unknown) {
       applyStartDecision(decideOpeningStartError(toMappedError(error)), campaignId, requestId);
+    }
+  };
+
+  const startOpeningAgain = async () => {
+    if (
+      !activeCampaignId ||
+      saving ||
+      starting ||
+      setupJobBusy ||
+      connectionBusy ||
+      planningBusy ||
+      recordsBusy ||
+      conflict !== null ||
+      !canEdit
+    ) {
+      return;
+    }
+    setStarting(true);
+    setErrorBox(null);
+    try {
+      // The approved Story pitch is already stored on the campaign.
+      clearOpening(activeCampaignId);
+      await beginOpening(activeCampaignId);
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -2063,6 +2094,25 @@ export function SetupView({
 
       {status === "ready" && blockedState === null && canEdit ? (
         <>
+          {openingFailureText ? (
+            <div className="tavola-notice" data-testid="setup-opening-failure">
+              <p>{openingFailureText}</p>
+              <div className="tavola-actions">
+                <button
+                  type="button"
+                  className="tavola-primary"
+                  data-testid="setup-start-again"
+                  onClick={() => void startOpeningAgain()}
+                  disabled={
+                    busy || setupJobBusy || connectionBusy || planningBusy || recordsBusy || conflict !== null
+                  }
+                >
+                  Start the opening again
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {conflict ? (
             <div className="tavola-notice tavola-conflict" data-testid="setup-conflict">
               <p className="tavola-error-title">This campaign changed elsewhere</p>

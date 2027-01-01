@@ -1,14 +1,17 @@
 import type { Campaign } from "../core/campaign.ts";
 import type { ValidationIssue } from "../core/issues.ts";
+import { FAILURE_CODES } from "../core/codes.ts";
 import {
   PROGRESS_LIMITS,
   cloneProgressLines,
   isTurnOnChain,
+  openingFailureRecord,
   type Progress,
   type ProgressInterruptedEntry,
+  type ProgressOpeningFailure,
 } from "../core/progress.ts";
 import type { CapabilityDocumentRecord } from "./host-types.ts";
-import type { JobManager } from "./jobs.ts";
+import { interruptedMessageFor, type JobManager } from "./jobs.ts";
 import type { CampaignQueue } from "./queue.ts";
 import type { TavolaDocumentStore } from "./store.ts";
 
@@ -66,6 +69,7 @@ function cloneProgress(progress: Progress): Progress {
     })),
     lines: cloneProgressLines(progress.lines),
     activeLineId: progress.activeLineId,
+    ...(progress.openingFailure ? { openingFailure: { ...progress.openingFailure } } : {}),
   };
 }
 
@@ -93,11 +97,19 @@ async function transformProgress(
           // Stale Turn removal is best effort. Keep recovering the marker.
         }
       }
+      const at = nowIso();
       working.interrupted = appendInterrupted(working.interrupted, {
         requestId: inflight.requestId,
         requestHash: inflight.requestHash,
-        at: nowIso(),
+        at,
       });
+      if (inflight.kind === "opening" && !alreadyIndexed) {
+        working.openingFailure = openingFailureRecord(
+          FAILURE_CODES.interrupted,
+          interruptedMessageFor("opening"),
+          at,
+        );
+      }
       working.inflight = null;
       changed = true;
     }
@@ -303,6 +315,7 @@ async function clearInflightAttempt(
   requestId: string,
   nowIso: () => string,
   restoreHeadTurnId?: string | null,
+  openingFailure?: ProgressOpeningFailure,
 ): Promise<boolean | null> {
   let read;
   try {
@@ -318,6 +331,7 @@ async function clearInflightAttempt(
       {
         ...read.progress,
         inflight: null,
+        ...(openingFailure !== undefined ? { openingFailure } : {}),
         ...(restoreHeadTurnId !== undefined ? { headTurnId: restoreHeadTurnId } : {}),
       },
       read.record.revision,
@@ -336,9 +350,17 @@ export async function clearInflightForRequest(
   requestId: string,
   nowIso: () => string,
   restoreHeadTurnId?: string | null,
+  openingFailure?: ProgressOpeningFailure,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const result = await clearInflightAttempt(store, campaignId, requestId, nowIso, restoreHeadTurnId);
+    const result = await clearInflightAttempt(
+      store,
+      campaignId,
+      requestId,
+      nowIso,
+      restoreHeadTurnId,
+      openingFailure,
+    );
     if (result === true) return true;
     if (result === null) return false;
   }
@@ -351,6 +373,9 @@ export function scheduleClearInflight(
   campaignId: string,
   requestId: string,
   nowIso: () => string,
+  openingFailure?: ProgressOpeningFailure,
 ): Promise<boolean> {
-  return queue.run(campaignId, () => clearInflightForRequest(store, campaignId, requestId, nowIso));
+  return queue.run(campaignId, () =>
+    clearInflightForRequest(store, campaignId, requestId, nowIso, undefined, openingFailure),
+  );
 }

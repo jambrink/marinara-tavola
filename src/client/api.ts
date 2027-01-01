@@ -1,5 +1,5 @@
 import type { FeedbackRating, TurnBookmark, TurnFeedback } from "../core/annotations.ts";
-import type { ProgressLine } from "../core/progress.ts";
+import type { ProgressLine, ProgressOpeningFailure } from "../core/progress.ts";
 import type { CheckBand, CheckEdge, CheckTier, PublicCheckView } from "../core/check.ts";
 import type { CampaignTraits } from "../core/traits.ts";
 import type {
@@ -121,6 +121,7 @@ export interface CampaignSummary {
   updatedAt: string;
   lastActivityAt?: string;
   revision: number;
+  openingFailure?: ProgressOpeningFailure | null;
 }
 
 export interface Campaign {
@@ -305,6 +306,7 @@ export interface ProgressSummary {
   turnLost: { at: string; lostTurnIds: string[] } | null;
   lines?: ProgressLine[];
   activeLineId?: string | null;
+  openingFailure?: ProgressOpeningFailure | null;
 }
 
 export interface PublicNpcView {

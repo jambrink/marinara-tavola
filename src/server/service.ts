@@ -33,6 +33,7 @@ import {
   type Progress,
   type ProgressLine,
   type ProgressNode,
+  type ProgressOpeningFailure,
 } from "../core/progress.ts";
 import type { TurnDocument } from "../core/turn.ts";
 import {
@@ -196,6 +197,7 @@ interface CampaignSummary {
   updatedAt: string;
   lastActivityAt: string;
   revision: number;
+  openingFailure?: ProgressOpeningFailure;
 }
 
 interface ProgressSummary {
@@ -206,6 +208,7 @@ interface ProgressSummary {
   turnLost: { at: string; lostTurnIds: string[] } | null;
   lines: ProgressLine[];
   activeLineId: string | null;
+  openingFailure: ProgressOpeningFailure | null;
 }
 
 function laterTimestamp(left: string, right: string | null | undefined): string {
@@ -644,7 +647,14 @@ export class TavolaService {
         result: RouteResult;
       }
   > {
-    if (this.recovered.has(campaign.id)) return { ok: true };
+    if (this.recovered.has(campaign.id)) {
+      // A job can end after its campaign was first read, such as when the
+      // service disposes an opening. Check Progress so a stale inflight
+      // marker still gets lazy recovery.
+      const progressRead = await this.store.readProgress(campaign.id);
+      if (!progressRead.ok || !progressRead.progress?.inflight) return { ok: true };
+      if (this.jobs.liveTurnJob(campaign.id, progressRead.progress.inflight.requestId)) return { ok: true };
+    }
     if (campaign.lifecycle === "importing") return { ok: true };
     const outcome = await recoverCampaignProgress(this.store, this.jobs, campaign, this.nowIso);
     if (!outcome.ok) {
@@ -677,6 +687,7 @@ export class TavolaService {
     latestRecap: string | null,
     updatedAt: string,
     lastActivityAt: string,
+    openingFailure: ProgressOpeningFailure | null = null,
   ): CampaignSummary {
     return {
       id: record.id,
@@ -686,6 +697,7 @@ export class TavolaService {
       updatedAt,
       lastActivityAt,
       revision: record.revision,
+      ...(openingFailure ? { openingFailure } : {}),
     };
   }
 
@@ -793,6 +805,7 @@ export class TavolaService {
           latestRecap,
           campaign.updatedAt,
           laterTimestamp(campaign.updatedAt, headCreatedAt),
+          afterRead.progress?.openingFailure ?? null,
         ),
       );
     }
@@ -1190,6 +1203,7 @@ export class TavolaService {
               : null,
             lines: cloneProgressLines(progress.lines),
             activeLineId: progress.activeLineId,
+            openingFailure: progress.openingFailure ?? null,
           }
         : {
             headTurnId: null,
@@ -1199,6 +1213,7 @@ export class TavolaService {
             turnLost: null,
             lines: [],
             activeLineId: null,
+            openingFailure: null,
           };
       return {
         status: 200,

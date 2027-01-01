@@ -202,6 +202,7 @@ import {
   parseBackupFileText,
   nextCorrectionRequestId,
   nextPollDelayMs,
+  openingFailureNotice,
   openingStorageKey,
   parseActStartPayload,
   parseCorrectionDrafts,
@@ -552,6 +553,22 @@ test("campaign state labels and row actions are honest", () => {
   assert.equal(campaignStateLabel("other"), "Unknown");
 
   assert.deepEqual(campaignRowAction("draft"), { label: "Resume setup", screen: "setup" });
+  const failedOpening = {
+    code: "provider_error",
+    message: "The model connection failed.",
+    at: "2026-12-31T00:00:00.000Z",
+  };
+  assert.equal(
+    openingFailureNotice(failedOpening),
+    "The opening did not finish: The model connection failed.",
+  );
+  assert.equal(openingFailureNotice(null), null);
+  assert.equal(openingFailureNotice({ message: "   " }), null);
+  assert.deepEqual(campaignRowAction("draft", failedOpening), {
+    label: "Start the opening again",
+    screen: "setup",
+  });
+  assert.deepEqual(campaignRowAction("draft", null), { label: "Resume setup", screen: "setup" });
   assert.deepEqual(campaignRowAction("active"), { label: "Continue", screen: "play" });
   assert.deepEqual(campaignRowAction("running"), { label: "Continue", screen: "play" });
   assert.equal(campaignRowAction("older"), null);

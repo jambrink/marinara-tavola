@@ -135,10 +135,12 @@ import {
   PROGRESS_SCHEMA_VERSION,
   cloneProgressLines,
   linesAfterCommittedTurn,
+  openingFailureRecord,
   progressNodeFromTurn,
   type Progress,
   type ProgressInflight,
   type ProgressNode,
+  type ProgressOpeningFailure,
 } from "../core/progress.ts";
 import { FAILURE_CODES, NOTICE_CODES, ROUTE_ERROR_CODES } from "../core/codes.ts";
 import {
@@ -1680,6 +1682,7 @@ export class TurnPipeline {
         const updated: Progress = {
           ...progress,
           inflight,
+          ...(inflight.kind === "opening" ? { openingFailure: undefined } : {}),
           ...(rewindHeadId !== undefined ? { headTurnId: rewindHeadId } : {}),
         };
         const saved = await this.store.updateProgress(updated, record.revision, startedAt);
@@ -2305,12 +2308,13 @@ export class TurnPipeline {
     campaignId: string,
     turn: TurnDocument,
     guardHeadTurnId: string | null,
+    openingFailure?: ProgressOpeningFailure,
   ): Promise<TurnPublication> {
     const turnId = turn.id;
     const requestId = turn.requestId;
     const abandon = async () => {
       await this.removeUnindexedTurn(turnId);
-      await this.clearInflightQuietly(campaignId, requestId);
+      await this.clearInflightQuietly(campaignId, requestId, openingFailure);
     };
 
     try {
@@ -2356,6 +2360,7 @@ export class TurnPipeline {
       headTurnId: guardMatches ? turnId : current.headTurnId,
       nodes: nextNodes,
       inflight: null,
+      openingFailure: undefined,
       lines: cloneProgressLines(lineState.lines),
       activeLineId: lineState.activeLineId,
     };
@@ -2400,9 +2405,13 @@ export class TurnPipeline {
     }
   }
 
-  private async clearInflightQuietly(campaignId: string, requestId: string): Promise<void> {
+  private async clearInflightQuietly(
+    campaignId: string,
+    requestId: string,
+    openingFailure?: ProgressOpeningFailure,
+  ): Promise<void> {
     try {
-      await clearInflightForRequest(this.store, campaignId, requestId, this.now);
+      await clearInflightForRequest(this.store, campaignId, requestId, this.now, undefined, openingFailure);
     } catch {
       // The next admission recovers a leftover inflight marker.
     }
@@ -4407,7 +4416,16 @@ export class TurnPipeline {
         : { code: FAILURE_CODES.internal, message: `The ${kindLabel(ctx.kind)} failed.` };
     this.jobs.markFailed(ctx.jobId, mapped);
     this.logger.warn("Tavola %s failed (%s)", ctx.kind, mapped.code);
-    await scheduleClearInflight(this.queue, this.store, ctx.campaignId, ctx.requestId, this.now);
+    const openingFailure =
+      ctx.kind === "opening" ? openingFailureRecord(mapped.code, mapped.message, this.now()) : undefined;
+    await scheduleClearInflight(
+      this.queue,
+      this.store,
+      ctx.campaignId,
+      ctx.requestId,
+      this.now,
+      openingFailure,
+    );
   }
 
   private async handlePublicationFailure(ctx: ModelJobContext, turnCreated: boolean): Promise<void> {
@@ -4423,7 +4441,22 @@ export class TurnPipeline {
       // Ignore.
     }
     try {
-      await clearInflightForRequest(this.store, ctx.campaignId, ctx.requestId, this.now);
+      const openingFailure =
+        ctx.kind === "opening"
+          ? openingFailureRecord(
+              FAILURE_CODES.publicationFailed,
+              "The turn could not be published.",
+              this.now(),
+            )
+          : undefined;
+      await clearInflightForRequest(
+        this.store,
+        ctx.campaignId,
+        ctx.requestId,
+        this.now,
+        undefined,
+        openingFailure,
+      );
     } catch {
       // The next admission recovers a leftover inflight marker.
     }
@@ -4506,7 +4539,18 @@ export class TurnPipeline {
     const turnBudget = fitTurnDocumentToBudget(turn, ctx.rulesVersion);
     if (!turnBudget.ok) {
       try {
-        await clearInflightForRequest(this.store, ctx.campaignId, ctx.requestId, this.now);
+        const openingFailure =
+          ctx.kind === "opening"
+            ? openingFailureRecord(turnBudget.code, "The turn exceeds the document budget.", this.now())
+            : undefined;
+        await clearInflightForRequest(
+          this.store,
+          ctx.campaignId,
+          ctx.requestId,
+          this.now,
+          undefined,
+          openingFailure,
+        );
       } catch {
         // The next admission recovers a leftover inflight marker.
       }
@@ -4539,7 +4583,18 @@ export class TurnPipeline {
       await this.handlePublicationFailure(ctx, false);
       return;
     }
-    const publication = await this.publishTurn(ctx.campaignId, turnValidation.value, ctx.guardHeadTurnId);
+    const publication = await this.publishTurn(
+      ctx.campaignId,
+      turnValidation.value,
+      ctx.guardHeadTurnId,
+      ctx.kind === "opening"
+        ? openingFailureRecord(
+            FAILURE_CODES.publicationFailed,
+            "The turn could not be published.",
+            this.now(),
+          )
+        : undefined,
+    );
     switch (publication.outcome) {
       case "committed":
         if (!publication.headMoved) {

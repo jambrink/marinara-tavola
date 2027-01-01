@@ -20,6 +20,7 @@ import {
   formatUpdatedAt,
   isZipBackupFile,
   mapImportBackupError,
+  openingFailureNotice,
   parseBackupFileText,
   validateBackupFileSize,
   type MappedError,
@@ -296,7 +297,8 @@ export function CampaignsView({
       {loadState === "ready" && campaigns.length > 0 ? (
         <ul className="tavola-list" data-testid="campaign-list">
           {campaigns.map((campaign) => {
-            const action = campaignRowAction(campaign.state);
+            const action = campaignRowAction(campaign.state, campaign.openingFailure);
+            const openingFailure = openingFailureNotice(campaign.openingFailure);
             const removable = campaignRemoveAvailable(campaign.state);
             const confirming = removeTargetId === campaign.id;
             const title = campaign.title || "Untitled campaign";
@@ -311,6 +313,11 @@ export function CampaignsView({
                 <div className="tavola-row-text">
                   <strong>{title}</strong>
                   <span data-testid="campaign-state">{campaignStateLabel(campaign.state)}</span>
+                  {openingFailure ? (
+                    <span className="tavola-error-text" data-testid="campaign-opening-failure">
+                      {openingFailure}
+                    </span>
+                  ) : null}
                   {campaign.latestRecap ? (
                     <span className="tavola-muted" data-testid="campaign-recap">
                       {campaign.latestRecap}
