@@ -45,8 +45,8 @@ export async function runCp6IntegrationsStep(ctx) {
       "Fresh phone first-turn hint on the tucked dock with the 200% text budget",
       async () => {
         // I. Fresh 390x700 phone first-turn hint on tucked dock, Here & Now target,
-        //    phone Got it focus (no keyboard), r20 hint-slot bounds at 200% zoom with
-        //    prose still visible, and no-keyboard dismiss on expanded dock.
+        //    phone Got it focus (no keyboard), r20 hint-slot bounds at 200% zoom,
+        //    and no-keyboard dismiss on expanded dock.
         const { context: phoneContext, page: pPage } = await createRegisteredContext(
           ctx,
           {
@@ -1051,7 +1051,7 @@ export async function runCp6IntegrationsStep(ctx) {
   }
   return {
     summary:
-      "CP6 integrations kept the fresh 390x700 phone first-turn and Here & Now hints on reachable tucked-dock controls with phone Got it never focusing the textarea, the 200% host-text phone-bar budget keeping the hint card bottom and every dock-foot button at or above innerHeight with prose visible and non-vacuous internal scroll only when overflow exists, the tucked-phone masthead case, two-tab hint retirement synced by real storage events with monotonic stale-write repair, and chapter reader pagination with strict Load earlier clicks, response-backed advancement, and the two-chapter chapters-hint positive control with zero model calls.",
+      "CP6 integrations kept the fresh 390x700 phone first-turn and Here & Now hints on reachable tucked-dock controls with phone Got it never focusing the textarea, the 200% host-text phone-bar budget keeping the hint card bottom and every dock-foot button at or above innerHeight with fully visible intersection, the tucked-phone masthead case, two-tab hint retirement synced by real storage events with monotonic stale-write repair, and chapter reader pagination with strict Load earlier clicks, response-backed advancement, and the two-chapter chapters-hint positive control with zero model calls.",
     cp6Integrations: results,
     screenshots,
   };

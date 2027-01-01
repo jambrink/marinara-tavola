@@ -392,7 +392,7 @@ export async function runStoryEndStep(ctx) {
   ctx.assertions?.record("finite_story.new_story_plan", "pass");
 
   return {
-    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
+    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call. The Quests tab showed Left unfinished for the old quest. The World tab showed Story 2 - Chapter 1 of 2.`,
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     storyEnd: {

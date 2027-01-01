@@ -130,7 +130,7 @@ const FLOW_STEPS = [
   {
     id: "history",
     title:
-      "Scripted provider: typed pitch, regenerate with a copied check, History GM prompt sizes, budgets, cuts, pitch history, and save points",
+      "Scripted provider: typed pitch, regenerate with no Plan, Replan, or decision call, History GM prompt sizes, budgets, cuts, pitch history, and save points",
     run: runHistoryStep,
     requires: INSTALLED_PREREQUISITES,
   },
@@ -192,7 +192,7 @@ const FLOW_STEPS = [
   },
   {
     id: "cp6_look",
-    title: "CP6 Look preferences: play notes, theme/text/art choices, Ideas preference",
+    title: "CP6 Look preferences: theme/text/art choices",
     run: runCp6LookStep,
     requires: INSTALLED_PREREQUISITES,
   },
@@ -204,7 +204,7 @@ const FLOW_STEPS = [
   },
   {
     id: "cp6_hints",
-    title: "CP6 hints: first-turn lifecycle, check-hint geometry, corrupt-storage recovery",
+    title: "CP6 hints: check-hint geometry and retirement",
     run: runCp6HintsStep,
     requires: INSTALLED_PREREQUISITES,
   },
@@ -222,7 +222,7 @@ const FLOW_STEPS = [
   },
   {
     id: "cp8_art",
-    title: "CP8 art generation: prompt review, portraits, place painting, discard and failure paths",
+    title: "CP8 art generation: prompt review, portraits, place painting, automatic sequence",
     run: runCp8Step,
     requires: INSTALLED_PREREQUISITES,
   },

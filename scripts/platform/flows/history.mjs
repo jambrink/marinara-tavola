@@ -20,8 +20,6 @@ import {
 import { buildPitchHistoryFixture } from "./fixtures.mjs";
 import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
-// History checks turn metadata and GM turn blocks on normal turn views. Story also checks world snapshot internals.
-
 function promptCharactersText(characters) {
   return `${characters} characters (UTF-16 units; about ${Math.ceil(characters / 4)} tokens)`;
 }
@@ -239,7 +237,7 @@ export async function runHistoryStep(ctx) {
   );
   const targetCheckId = checkIdFor(2, deriveRngKey(seed, targetTurnId));
 
-  // A no-model correction at the target head. It copies the pending check.
+  // A no-model correction at the target head.
   const correctionSummary = "Keeps the harbor log and watches the rising stair.";
   await browserProof.openCampaignTab(page, "people");
   const npcDetails = element.locator('[data-testid="correction-details-npc-1"]');
@@ -291,7 +289,7 @@ export async function runHistoryStep(ctx) {
   assert.equal(correctionDetail.headTurn?.kind, "correction", "correction head kind");
   assert.equal(correctionDetail.headTurn?.storyPoint, 2, "correction story point");
 
-  // Regenerate the target through History. The sibling copies the stored check and makes no decision call.
+  // Regenerate the target through History. The sibling makes no Plan, Replan, or decision call.
   await browserProof.openCampaignTab(page, "history");
   await waitForHistoryReady(element);
   const targetEntry = element.locator(`[data-testid="history-entry-${targetTurnId}"]`).first();
@@ -824,7 +822,7 @@ export async function runHistoryStep(ctx) {
 
   return {
     summary:
-      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. A no-model correction copied the pending check. History regeneration created a sibling with new prose that kept the target check and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records model cards with their prompt characters, estimated prompt token limit, prompt cuts, and provider prompt tokens rows without pre-rolled dice, with one exact characters-text wiring smoke and one raw model output disclosure opened to its stored text. Previous version and save-point load moved the head without provider calls. GM notes on the imported fixture campaign showed its stored pitch history row with the opening pitch marker, first-pitch notes, the scripted model name, and raw output.",
+      "Manual Start with a typed Story pitch saved the exact pitch and opened with Plan, Narrator, and Records calls and no Pitch call. History stored one save point at the opening head. A decided check target showed a pending check. History regeneration created a sibling with new prose and made no Plan, Replan, or Check decision call. The History GM block showed timing, the Story plan call, Narrator, Check decision, and Records model cards with their prompt characters, estimated prompt token limit, prompt cuts, and provider prompt tokens rows without pre-rolled dice, with one exact characters-text wiring smoke and one raw model output disclosure opened to its stored text. Previous version and save-point load moved the head without provider calls. GM notes on the imported fixture campaign showed its stored pitch history row with the opening pitch marker, first-pitch notes, the scripted model name, and raw output.",
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     campaignId,
     campaignTitle,

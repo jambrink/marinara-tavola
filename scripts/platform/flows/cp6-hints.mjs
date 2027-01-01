@@ -28,10 +28,8 @@ export async function runCp6HintsStep(ctx) {
     await ctx.phase("check-hint", "Check hint geometry and retirement at 390x700 and 390x667", async () => {
       // G. Check hint at 390x700: above check, inside scroller, above quiet-table
       //    veil and undimmed, visible prose, no fresh/reset, modal focus, Use retires.
-      // Deterministic hint baseline for this step. In the monolith this section
-      // ran after sections A and F had retired the turn/here hints; this step owns
-      // only first-turn/check-hint/corrupt-storage, so retire every hint except
-      // "check" up front. Section A still proves real Got-it retirement of "turn".
+      // Deterministic hint baseline for this step: retire every hint except
+      // "check" up front so only the check hint can claim.
       await page.evaluate((hintsKey) => {
         window.localStorage.setItem(
           hintsKey,
@@ -567,7 +565,7 @@ export async function runCp6HintsStep(ctx) {
   }
   return {
     summary:
-      "CP6 Hints stored only retiredIds/turnId/hintId, hid on irrelevance without replacement, retired permanently on use and Got it across reload, ignored ?fresh=1, and kept the check hint above and undimmed over the active veil at 390x700 and 390x667 with odds, stake, rule/strength, Back-off cost, and buttons together with visible prose. Corrupt Look/hints storage recovered with safe defaults.",
+      "CP6 Hints kept the check hint above and undimmed over the active veil at 390x700 and 390x667 with odds, stake, rule/strength, Back-off cost, and buttons together with visible prose, retired the check hint permanently on use and Got it, kept Got it focus on the visible non-inert slim Roll at 390x700, ignored ?fresh=1 with no reset controls, and kept modal focus with Look open over the check hint.",
     cp6Hints: results,
     screenshots,
   };

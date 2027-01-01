@@ -16,9 +16,8 @@ import {
 
 // CP9 portable backups proof: story + art ZIP export and import through the real
 // UI on the isolated Engine, with a seeded place painting. Proves real ZIP bytes
-// reach the web-route handler, the manifest and art file travel together,
-// corrupt and incomplete archives import nothing, and the restored painting
-// displays in Play.
+// reach the web-route handler, the manifest and art file travel together, and
+// the restored painting displays in Play.
 
 const ASSET_ID = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9";
 const PNG_WIDTH = 320;

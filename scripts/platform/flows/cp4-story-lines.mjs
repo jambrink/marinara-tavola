@@ -80,7 +80,7 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
   );
   const callsBeforeCp4 = provider.totalCalls();
 
-  // 2. Bookmarks: toggle on, read route + public reader projection, Marked drawer, reload persistence, clear.
+  // 2. Bookmarks: toggle on, read route, Marked drawer, reload persistence, clear.
   const bmTurnId = await element
     .locator(".play-ui article[data-turn-id]")
     .last()

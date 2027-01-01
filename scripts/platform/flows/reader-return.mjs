@@ -944,9 +944,7 @@ export async function runReaderReturnStep(ctx) {
 
     // This remount auto-opens Welcome back because the API-created anchor Turn
     // is the unread latest Turn over a read anchor. Close it so the writing
-    // sign below is not suppressed by the open card; the dismissal is wiped
-    // later by the corrupt-visit-storage recovery, so the unread-return card
-    // still opens on the next remount.
+    // sign below is not suppressed by the open card.
     {
       const anchorCard = element.locator('[data-testid="welcome-back-card"]');
       await anchorCard.waitFor({ state: "visible", timeout: 15_000 });
@@ -2837,7 +2835,7 @@ export async function runReaderReturnStep(ctx) {
 
     return {
       summary:
-        "Device-local monotonic read state per campaign and line, lazy-loaded cross-chapter Find and Story so far over reached public projections, Welcome back with unread New turn and browser-restart draft, bounded per-line drafts with pagehide flush and commit-only clearing, and Retry versus Check again passed on desktop and 390x700 phone.",
+        "Device-local monotonic read state per campaign and line, lazy-loaded cross-chapter Find and Story so far over reached public projections, Welcome back with unread New turn and browser-restart draft, per-line drafts with pagehide flush, reload and browser-restart persistence, isolation at a shared head, and explicit clear scoped to the line, plus draft survival through a failing reader load with reader Retry recovery.",
       screenshots,
       evidenceFiles: [],
       retryEvidence,

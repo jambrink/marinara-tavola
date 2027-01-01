@@ -72,11 +72,10 @@ function betaTwoFormat4Backup(envelope) {
   return older;
 }
 
-// Backup exercises the global-defaults behavior on import (the defaults-fill
-// import). It snapshots the prior settings values and revision up front and
+// Backup snapshots the prior settings values and revision up front and
 // restores the exact prior values in a finally block, even when the flow
-// fails mid-write, so no other flow ever inherits the defaults this proof
-// writes.
+// fails mid-write, so no other flow ever inherits settings state from this
+// proof.
 export async function runBackupStep(ctx) {
   const settingsSnapshot = await snapshotTavolaSettings(ctx);
   let details = null;
@@ -392,11 +391,10 @@ export async function runBackupStepBody(ctx) {
     "campaign list shows the imported campaign title",
   );
 
-  // Duplicate-title coverage: the source and both imported copies (the
-  // defaults-fill import and the no-defaults import) share one title, so the
-  // list shows several rows with it. Every open in this flow goes through the
-  // row's data-campaign-id and asserts the loaded detail id, so the duplicate
-  // title cannot misdirect navigation.
+  // Duplicate-title coverage: the source and the imported copy share one
+  // title, so the list shows several rows with it. Every open in this flow
+  // goes through the row's data-campaign-id and asserts the loaded detail id,
+  // so the duplicate title cannot misdirect navigation.
   const titlesAfterImport = await browserProof.listTitlesViaUi(page);
   const sameTitleCount = titlesAfterImport.filter((title) => title === source.campaignTitle).length;
   assert.ok(
@@ -609,7 +607,7 @@ export async function runBackupStepBody(ctx) {
   ctx.assertions?.record("backup.portable_zip", "pass");
 
   return {
-    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format, with the saved Story pitch, world time, pitch history, and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls. CP9 exported a story + art ZIP whose real bytes reached the route handler and downloaded identically, imported it through Campaigns with the request bytes matching the file, restored the declared place painting and displayed it in Play, and refused corrupt and missing-art ZIPs with no partial import and no provider calls. CP10 ran one Chromium forced-colors emulation pass over Play (reading and composer with visible focus), the Look drawer modal (visible focus, Escape close), and the Settings backup section (enabled export buttons), with checked regions inside the viewport and zero page errors.`,
+    summary: `Settings exported a format ${SAVE_VERSION} backup with shared save version ${SAVE_VERSION} across Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format, with the saved Story pitch, world time, pitch history, and no prompt text, Connection id, or API key. Import refused format ${SAVE_VERSION - 1} and 0.3.0-beta.2 format 4 backups with the older-version message and kept the selected file and campaign list. Campaigns imported the valid format ${SAVE_VERSION} backup with remapped turn ids, opened it without a Connection, refused a model turn, saved the scripted Narrator Connection, and played one Act with Check decision, Narrator, and Records calls. CP9 exported a story + art ZIP whose real bytes reached the route handler and downloaded identically, imported it through Campaigns with the request bytes matching the file, and restored the declared place painting and displayed it in Play.`,
     saveVersion: SAVE_VERSION,
     connection: { displayName: connection.displayName, model: SCRIPTED_MODEL_ID },
     export: backupSummary,

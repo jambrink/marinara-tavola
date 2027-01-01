@@ -176,7 +176,7 @@ export async function runCp6LookStep(ctx) {
   }
   return {
     summary:
-      "CP6 Look preferences persisted device-locally with CP3 theme key sync, whitelisted parsing, scoped Larger text that left the host root font size untouched, and art/paint controls with no-art fallback. Play notes defaulted Off with Turn-ID keyed ratings preserved through Look On/Off overrides and History unchanged. Ideas preference changed only on explicit clicks while Ideas kept collapsed-by-default semantics and drafts survived.",
+      "CP6 Look preferences persisted device-locally with CP3 theme key sync, auto theme following the device scheme, scoped Larger text that left the host root font size untouched, and art/paint controls with no-art fallback that kept the saved paint preference across reload.",
     cp6Look: results,
     screenshots,
   };

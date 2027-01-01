@@ -25,7 +25,7 @@ function expectedPitchRendered(source) {
 }
 
 // Setup exercises the global-defaults behavior (Save as Tavola default, the
-// Tavola settings screen, multi-role default writes). It snapshots the prior
+// Tavola settings screen). It snapshots the prior
 // settings values and revision up front and restores the exact prior values
 // in a finally block, even when the flow fails mid-write, so no other flow
 // ever inherits the defaults this proof writes.

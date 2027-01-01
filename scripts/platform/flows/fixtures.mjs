@@ -113,8 +113,8 @@ export function buildPitchHistoryFixture() {
 // traits, four turns with world time in every snapshot, an opening plan call,
 // positive prompt metrics with a stored raw output, one pitch history row,
 // one save point at the opening turn, and a Main line whose id is the active
-// line. Debug (storeRawModelOutput) stays on so the defaults-fill import must
-// preserve the campaign's own value against the defaults.
+// line. Debug (storeRawModelOutput) stays on so the fixture carries a stored
+// raw output.
 
 export const BACKUP_SOURCE_TITLE = "The Lantern Tower History";
 export const BACKUP_SOURCE_PITCH =
