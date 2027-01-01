@@ -63,6 +63,7 @@ import {
   clientError,
   pendingCheckBackOffAllowed,
   planOutputExhaustedNotice,
+  playerSayDialogueLine,
   playerSayLine,
   publicCheckActionText,
   readTurnFlagsForChain,
@@ -211,7 +212,7 @@ import {
   SceneHeadingView,
   type PortraitLightboxRequest,
 } from "./play-drawers.tsx";
-import { SpeakerPortrait } from "../art/portrait.tsx";
+import { SpeakerFace, SpeakerPortrait } from "../art/portrait.tsx";
 import { speakerFaceResolutionsByQuote } from "../art/speaker-face.ts";
 import {
   aliasArtViewsToDisplayIds,
@@ -4844,17 +4845,56 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             ) : turn.action ? (
               <>
                 {turn.action.kind === "say" ? (
-                  <p className="say-line">
-                    {playerSayLine(turn) ? (
-                      <>
-                        <span className="say-k">You said</span>{" "}
-                        <span className="say-text" data-testid={isHeadTurn ? "turn-say" : undefined}>
-                          {playerSayLine(turn)}
-                        </span>
-                      </>
+                  <>
+                    <p className="say-line">
+                      <span className="say-k">You said</span>{" "}
+                      <span className="say-text" data-testid={isHeadTurn ? "turn-say" : undefined}>
+                        {playerSayLine(turn)}
+                      </span>
+                      <RollStamp turn={turn} allTurns={allTurns} />
+                    </p>
+                    {!stagedInstant && speakerEnabled && playerSayDialogueLine(turn) !== null ? (
+                      <div
+                        className="voice"
+                        data-sp="you"
+                        data-testid={isHeadTurn ? "turn-say-dialogue" : undefined}
+                      >
+                        <SpeakerFace
+                          urls={artEnabled ? (artByTurn[turn.id]?.portraits?.player?.urls ?? null) : null}
+                          faceFraming={
+                            artEnabled ? (artByTurn[turn.id]?.portraits?.player?.faceFraming ?? null) : null
+                          }
+                          interactive={isLiveView && isHeadTurn && artEnabled}
+                          personName="You"
+                          onOpen={
+                            isLiveView && isHeadTurn && artEnabled
+                              ? (trigger, shown) => {
+                                  const portrait = artByTurn[turn.id]?.portraits?.player;
+                                  openArtLightbox(
+                                    {
+                                      key: `say-dialogue:${turn.id}:player`,
+                                      title: "You",
+                                      location: turn.scene.location,
+                                      alt: "Your portrait",
+                                      urls: [...(portrait?.urls ?? [])],
+                                      figureUrls: [...(portrait?.figureUrls ?? portrait?.urls ?? [])],
+                                      startUrl: shown.url,
+                                      failedUrls: shown.failed,
+                                      figure: true,
+                                    },
+                                    trigger,
+                                  );
+                                }
+                              : undefined
+                          }
+                        />
+                        <span className="speaker">You</span>
+                        <p>
+                          <span className="q">{playerSayDialogueLine(turn)}</span>
+                        </p>
+                      </div>
                     ) : null}
-                    <RollStamp turn={turn} allTurns={allTurns} />
-                  </p>
+                  </>
                 ) : (
                   <p className="do-line">
                     <span data-testid={isHeadTurn ? "turn-action" : undefined}>

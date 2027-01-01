@@ -331,6 +331,8 @@ export const PLAY_STYLES = `
   .play-ui .say-line { margin: 0 0 16px; font: 400 1.12rem/1.5 var(--serif); color: var(--say); overflow-wrap: anywhere; }
   .play-ui .say-k { font: 650 0.5882rem/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--amber); margin-right: 6px; }
   .play-ui .say-text { font-style: italic; }
+  .play-ui .say-line + .voice { margin-top: 0; }
+  .play-ui .voice[data-sp="you"] .q { color: var(--say); }
   .play-ui .do-line { margin: 0 0 16px; font: 400 0.8235rem/1.6 var(--serif); color: var(--muted); overflow-wrap: anywhere; }
   .play-ui .do-k { font: 650 0.5882rem/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--faint); margin-right: 6px; }
   .play-ui .do-line .do-text {

@@ -102,9 +102,9 @@ export async function runBeta9Step(ctx) {
   );
 
   // One Say act sets a promise fact due time and two NPC knows entries. Its
-  // scripted prose also voices the Say words, so the rule hides the separate
-  // Say line. Reusing this turn keeps the Engine within its 64-job limit with
-  // no extra model calls.
+  // scripted prose also voices the Say words, so the dialogue line stays
+  // hidden while the action line always shows. Reusing this turn keeps the
+  // Engine within its 64-job limit with no extra model calls.
   const actText = SCRIPTED_DUE_KNOWS_SAY_TEXT;
   const spokenFragment = "the promise, and ask what the tower keeper saw";
   assert.equal(sayLineHiddenByProse(actText, SCRIPTED_PROSE.dueKnows), true, "due-knows Say is covered");
@@ -197,41 +197,42 @@ export async function runBeta9Step(ctx) {
     await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
   };
 
-  // Play with GM notes off: the quoted Say line is absent and exact words are
-  // present only in the prose's own spelling, never as the original Say line.
-  const assertPlayHidesSay = async (label) => {
+  // Play: the action line always shows the exact Say text as a verbatim
+  // record. The dialogue line stays absent because the prose covers the words.
+  const assertPlayShowsSayAction = async (label) => {
     await element
       .locator('[data-testid="story"]')
       .filter({ hasText: spokenFragment })
       .first()
       .waitFor({ state: "visible", timeout: 15_000 });
-    assert.equal(await element.locator('[data-testid="turn-say"]').count(), 0, `${label}: no turn-say`);
+    assert.equal(
+      ((await element.locator('[data-testid="turn-say"]').textContent()) ?? "").trim(),
+      `"${actText}"`,
+      `${label}: turn-say shows the exact Say text`,
+    );
+    assert.equal(
+      await element.locator('[data-testid="turn-say-dialogue"]').count(),
+      0,
+      `${label}: no dialogue line when prose covers`,
+    );
     assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, `${label}: no turn-action`);
     assert.equal(await element.locator('[data-testid="pending-check"]').count(), 0, `${label}: no check`);
     const playText = await element.locator('[data-testid="play-turn"]').innerText();
     assert.ok(playText.includes(spokenFragment), `${label}: Play shows the spoken words in prose`);
-    assert.equal(playText.includes(actText), false, `${label}: exact Say text absent from Play`);
-    assert.equal(playText.includes(`"${actText}"`), false, `${label}: quoted original Say absent from Play`);
   };
-  await assertPlayHidesSay("Play with GM notes off");
+  await assertPlayShowsSayAction("Play with GM notes off");
 
-  // History with GM notes off: no quoted Say line, no GM row, exact words stay
-  // hidden in the selected turn body.
+  // History with GM notes off: the plain Say line always shows; no GM block.
   await selectPathTurn(actTurnId, spokenFragment);
   assert.equal(
-    await element.locator('[data-testid="history-turn-say"]').count(),
-    0,
-    "History GM notes off hides quoted Say line",
+    ((await element.locator('[data-testid="history-turn-say"]').textContent()) ?? "").trim(),
+    `"${actText}"`,
+    "History GM notes off shows the Say line",
   );
   assert.equal(
     await element.locator('[data-testid="history-turn-action"]').count(),
     0,
     "History GM notes off hides Say action label",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-gm-hidden-say"]').count(),
-    0,
-    "History GM notes off renders no hidden Say GM row",
   );
   assert.equal(
     await element.locator('[data-testid="history-turn-gm"]').count(),
@@ -240,10 +241,9 @@ export async function runBeta9Step(ctx) {
   );
   const historyOffText = await element.locator('[data-testid="history-selected-turn"]').innerText();
   assert.ok(historyOffText.includes(spokenFragment), "History GM notes off keeps prose");
-  assert.equal(historyOffText.includes(actText), false, "History GM notes off keeps exact words hidden");
 
-  // History with GM notes on: the quoted Say line stays absent and the GM
-  // block shows exact textContent with the exact original words.
+  // History with GM notes on: the Say line still shows; the GM block has no
+  // hidden-Say row because the words are never hidden.
   await browserProof.openCampaignTab(page, "people");
   const sayGmToggle = element.locator('[data-testid="gm-notes-toggle"]');
   await sayGmToggle.waitFor({ state: "visible", timeout: 15_000 });
@@ -253,46 +253,19 @@ export async function runBeta9Step(ctx) {
   await waitForCondition(
     async () => (await sayGmToggle.getAttribute("aria-pressed")) === "true",
     10_000,
-    "GM notes on for hidden Say disclosure",
+    "GM notes on for Say display checks",
   );
   await selectPathTurn(actTurnId, spokenFragment);
-  await element
-    .locator('[data-testid="history-gm-hidden-say"]')
-    .waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(
-    await element.locator('[data-testid="history-turn-say"]').count(),
-    0,
-    "History GM notes on still hides quoted Say line",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-turn-gm"] [data-testid="history-gm-hidden-say"]').count(),
-    1,
-    "history-gm-hidden-say sits inside history-turn-gm",
-  );
-  const hiddenSayRow = element.locator('[data-testid="history-gm-hidden-say"]');
-  assert.equal(await hiddenSayRow.count(), 1, "exactly one history-gm-hidden-say row");
-  assert.equal(
-    await hiddenSayRow.textContent(),
-    `Your words (hidden above the prose): ${actText}`,
-    "history-gm-hidden-say exact textContent",
-  );
-  await ui.capture("platform-beta9-history-hidden-say.png", '[data-testid="history-gm-hidden-say"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="history-gm-hidden-say"]'],
-  });
-
-  // With GM notes still on, the opening Turn has no hidden Say GM row.
-  await selectPathTurn(openingTurnId, "Fog rolls over the harbor");
   await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
   assert.equal(
-    await element.locator('[data-testid="history-gm-hidden-say"]').count(),
-    0,
-    "opening Turn has no hidden Say GM row",
+    ((await element.locator('[data-testid="history-turn-say"]').textContent()) ?? "").trim(),
+    `"${actText}"`,
+    "History GM notes on still shows the Say line",
   );
 
-  // Play with GM notes on: Play still omits turn-say above the covering prose.
+  // Play with GM notes on: the action line still shows, no dialogue line.
   await browserProof.openCampaignTab(page, "play");
-  await assertPlayHidesSay("Play with GM notes on");
+  await assertPlayShowsSayAction("Play with GM notes on");
 
   // Restore GM notes off and Play tab so the Due and knows checks below start
   // from the same state as before. Confirm head did not move and no model calls
@@ -307,14 +280,14 @@ export async function runBeta9Step(ctx) {
     "GM notes restored to off",
   );
   await browserProof.openCampaignTab(page, "play");
-  await assertPlayHidesSay("Play after History return with GM notes off");
+  await assertPlayShowsSayAction("Play after History return with GM notes off");
   await waitForCampaignDetail(
     ctx,
     campaignId,
     (detail) => detail.progress?.headTurnId === actTurnId && detail.progress?.inflightJobId === null,
     "head unchanged after History Say checks",
   );
-  assert.equal(provider.totalCalls(), callsAfterAct, "Say hide display checks made no provider calls");
+  assert.equal(provider.totalCalls(), callsAfterAct, "Say display checks made no provider calls");
 
   const snapshot = actDetail.headTurn?.stateAfter;
   const promiseFact = snapshot.facts.find((fact) => fact.text === PROMISE_TEXT);
@@ -526,14 +499,14 @@ export async function runBeta9Step(ctx) {
   // Record high-level required assertion outcomes. Each ID corresponds to a
   // major proof area verified by the assertions above; reaching this point
   // means every node:assert check in that area passed.
-  ctx.assertions?.record("beta9.say_hide_rule", "pass");
+  ctx.assertions?.record("beta9.say_display_rule", "pass");
   ctx.assertions?.record("beta9.due_knows_records", "pass");
   ctx.assertions?.record("beta9.no_model_corrections", "pass");
   ctx.assertions?.record("beta9.reload_persistence", "pass");
 
   return {
     summary:
-      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The quoted Say line hid through the rule in Play with GM notes off and on and in History with GM notes off and on. History GM notes off rendered no Say or disclosure row and kept this non-verbatim fixture's exact words out of view. History GM notes on showed history-gm-hidden-say with the exact Your words (hidden above the prose): text, and no sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
+      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The Say action line showed the exact words as a verbatim record in Play with GM notes off and on and in History with GM notes off and on, and no dialogue line appeared because the prose covered the words. No sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     act: {
@@ -564,18 +537,14 @@ export async function runBeta9Step(ctx) {
       correctedDueLine,
     },
     reload: { dueLineShown: true, knowsShown: true, gmNotesKept: true },
-    sayHide: {
+    sayDisplay: {
       turnId: actTurnId,
       actionTextStoredUnchanged: true,
       sayCoveredFieldAbsent: true,
       recordsApplied: true,
-      playQuotedSayAbsentWithGmOff: true,
-      playQuotedSayAbsentWithGmOn: true,
-      playQuotedSayAbsentWithGmOffAndOn: true,
-      historyQuotedSayAbsentWithGmOffAndOn: true,
-      gmOffExactWordsHidden: true,
-      gmOnDisclosureExactTextContent: true,
-      nonHiddenTurnHasNoGmRow: true,
+      playActionLineShowsWithGmOffAndOn: true,
+      playDialogueLineAbsentWhenCovered: true,
+      historyActionLineShowsWithGmOffAndOn: true,
       headUnchanged: true,
       providerCallsForTurn: actCalls.length,
       providerCallsAfterTurn: 0,

@@ -35,7 +35,6 @@ import {
   gmTimingDisplay,
   GM_RAW_OUTPUT_LABEL,
   headMoveControlAvailable,
-  hiddenPlayerSayText,
   historyAvailability,
   historyErrorMessage,
   isUnsupportedCampaignState,
@@ -636,7 +635,6 @@ export function HistoryView({
       check: selectedTurn.check,
     });
     const recordsFailure = recordsFailureNotice(selectedTurn.notices);
-    const hiddenSayOriginal = gmNotesOn ? hiddenPlayerSayText(selectedTurn) : null;
     const gmTiming = gmNotesOn && gmTurn ? gmTimingDisplay(gmTurn.timing, selectedTurn.createdAt) : null;
     const narratorModel = gmNotesOn && gmTurn ? gmModelDisplay(gmTurn.model) : null;
     const planModel = gmNotesOn && gmTurn?.planCall ? gmModelDisplay(gmTurn.planCall.model) : null;
@@ -677,7 +675,7 @@ export function HistoryView({
         ) : (
           <section aria-labelledby="tavola-history-story-heading">
             <h5 id="tavola-history-story-heading">Story</h5>
-            {playerSayLine(selectedTurn) ? (
+            {playerSayLine(selectedTurn) !== null ? (
               <p className="tavola-say" data-testid="history-turn-say">
                 {playerSayLine(selectedTurn)}
               </p>
@@ -857,11 +855,6 @@ export function HistoryView({
                   </li>
                 ))}
               </ul>
-            ) : null}
-            {hiddenSayOriginal !== null ? (
-              <p data-testid="history-gm-hidden-say">
-                <span className="tavola-label">Your words (hidden above the prose):</span> {hiddenSayOriginal}
-              </p>
             ) : null}
             {gmTurn.move ? (
               <dl className="tavola-dl">

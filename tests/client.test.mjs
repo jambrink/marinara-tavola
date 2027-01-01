@@ -37,8 +37,8 @@ import {
   correctionTimePartOptions,
   playerCarryingLine,
   playerPresentLabel,
+  playerSayDialogueLine,
   playerSayLine,
-  hiddenPlayerSayText,
   sayLineHiddenByProse,
   sceneTimeLabel,
   storyPlanCastLine,
@@ -1691,7 +1691,7 @@ test("story prose keeps plain paragraphs and renders only italic inline segments
   assert.deepEqual(storyParagraphs("   \n\n  "), []);
 });
 
-test("the player's Say words render once as a quoted line on the offering act only", () => {
+test("the player's Say action line always renders on the offering act only", () => {
   assert.equal(
     playerSayLine({ kind: "act", action: { kind: "say", text: "Keep the lantern lit." } }),
     '"Keep the lantern lit."',
@@ -1704,7 +1704,7 @@ test("the player's Say words render once as a quoted line on the offering act on
   assert.equal(playerSayLine(null), null);
 });
 
-test("Say hiding covers delivered speech shapes and shows echoes or very short lines", () => {
+test("Say dialogue line hides when prose covers the words; action line always shows", () => {
   // Full-line spoken delivery shape: prose voices the whole line.
   const fullDeliverySay =
     "Before I go on, Captain, is there a cabin where the customs men and their clerks can’t hear what I tell you?";
@@ -1715,8 +1715,9 @@ test("Say hiding covers delivered speech shapes and shows echoes or very short l
     action: { kind: "say", text: fullDeliverySay },
     prose: fullDeliveryProse,
   };
-  assert.equal(playerSayLine(fullTurn), null);
-  assert.equal(hiddenPlayerSayText(fullTurn), fullDeliverySay);
+  // The action line always shows; the dialogue line hides when prose covers.
+  assert.equal(playerSayLine(fullTurn), `"${fullDeliverySay}"`);
+  assert.equal(playerSayDialogueLine(fullTurn), null);
 
   // Partly changed delivery shape: window share stays below 0.8, but one exact
   // run of at least 7 tokens with at least 2 content words carries the line.
@@ -1751,7 +1752,7 @@ test("Say hiding covers delivered speech shapes and shows echoes or very short l
   assert.equal(sayLineHiddenByProse(echoSay, echoProse), false);
   const echoTurn = { kind: "act", action: { kind: "say", text: echoSay }, prose: echoProse };
   assert.equal(playerSayLine(echoTurn), `"${echoSay}"`);
-  assert.equal(hiddenPlayerSayText(echoTurn), null);
+  assert.equal(playerSayDialogueLine(echoTurn), `"${echoSay}"`);
 
   // Lines under four tokens never hide even when quoted verbatim.
   for (const shortSay of ["open the door", "yes", "no thank you", "the door"]) {
@@ -1759,7 +1760,7 @@ test("Say hiding covers delivered speech shapes and shows echoes or very short l
     assert.equal(sayLineHiddenByProse(shortSay, shortProse), false, shortSay);
     const turn = { kind: "act", action: { kind: "say", text: shortSay }, prose: shortProse };
     assert.equal(playerSayLine(turn), `"${shortSay}"`);
-    assert.equal(hiddenPlayerSayText(turn), null);
+    assert.equal(playerSayDialogueLine(turn), `"${shortSay}"`);
   }
 });
 
@@ -1891,7 +1892,7 @@ test("Say hiding enforces input character, Say token, and prose token bounds", (
   assert.equal(sayLineHiddenByProse(phrase, null), false);
 });
 
-test("Play and History share Say hiding while GM data and paused check card keep exact words", () => {
+test("Say action line always shows; dialogue line follows prose coverage; no stored field", () => {
   const originalSay = "  Bring the copper lantern to the east jetty before the fog thickens, captain.  ";
   const trimmedSay = originalSay.trim();
   const coveringProse = `You speak into the wind: "*${trimmedSay}*" The jetty creaks underfoot.`;
@@ -1909,8 +1910,10 @@ test("Play and History share Say hiding while GM data and paused check card keep
   // TurnView carries existing action and prose fields; no new Turn field appears.
   const view = turnView(doc);
   assert.equal("sayCovered" in view, false);
-  assert.equal(playerSayLine(view), null);
-  assert.equal(hiddenPlayerSayText(view), originalSay);
+  // The action line always shows the trimmed text, even when prose covers it.
+  assert.equal(playerSayLine(view), `"${trimmedSay}"`);
+  // The dialogue line hides when the prose covers the words.
+  assert.equal(playerSayDialogueLine(view), null);
   assert.equal(view.action.text, originalSay);
 
   // The GM view adds no Say field and keeps its existing shape.
@@ -1918,21 +1921,21 @@ test("Play and History share Say hiding while GM data and paused check card keep
   assert.equal("sayCovered" in gmView, false);
   assert.equal("action" in gmView, false);
 
-  // Uncovered prose keeps the existing quoted display in both paths.
+  // Uncovered prose shows both the action line and the dialogue line.
   const uncoveredDoc = {
     ...doc,
     response: { ...doc.response, prose: "The ferryman nods and unties the rope from the post." },
   };
   const uncoveredView = turnView(uncoveredDoc);
   assert.equal(playerSayLine(uncoveredView), `"${trimmedSay}"`);
-  assert.equal(hiddenPlayerSayText(uncoveredView), null);
+  assert.equal(playerSayDialogueLine(uncoveredView), `"${trimmedSay}"`);
 
-  // Paused-check card text helper keeps the Say text even when the prose hides it.
+  // Paused-check card text helper keeps the Say text regardless of coverage.
   const pausedCardTurn = { ...view, checkAction: originalSay };
-  assert.equal(playerSayLine(pausedCardTurn), null);
+  assert.equal(playerSayLine(pausedCardTurn), `"${trimmedSay}"`);
   assert.equal(publicCheckActionText(pausedCardTurn), originalSay);
 
-  // Non-Say actions and non-act Turn kinds never hide or expose a GM hidden-Say row text.
+  // Non-Say actions and non-act Turn kinds never show a Say line.
   for (const candidate of [
     { ...view, kind: "roll" },
     { ...view, kind: "back_off" },
@@ -1941,14 +1944,14 @@ test("Play and History share Say hiding while GM data and paused check card keep
     { ...view, action: { kind: "do", text: trimmedSay } },
   ]) {
     assert.equal(playerSayLine(candidate), null);
-    assert.equal(hiddenPlayerSayText(candidate), null);
+    assert.equal(playerSayDialogueLine(candidate), null);
   }
 
   // Missing or non-string prose never hides a displayable Say line.
   for (const prose of [undefined, null, 42]) {
     const candidate = { kind: "act", action: { kind: "say", text: trimmedSay }, prose };
     assert.equal(playerSayLine(candidate), `"${trimmedSay}"`);
-    assert.equal(hiddenPlayerSayText(candidate), null);
+    assert.equal(playerSayDialogueLine(candidate), `"${trimmedSay}"`);
   }
 });
 

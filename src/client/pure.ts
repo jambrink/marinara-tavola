@@ -1869,8 +1869,7 @@ export interface PlayerSayTurnInput {
   prose?: unknown;
 }
 
-type PlayerSayDecision =
-  { kind: "none" } | { kind: "show"; displayText: string } | { kind: "hide"; originalText: string };
+type PlayerSayDecision = { kind: "none" } | { kind: "show"; displayText: string; proseCovers: boolean };
 
 function decidePlayerSay(turn: PlayerSayTurnInput | null | undefined): PlayerSayDecision {
   if (!turn || turn.kind !== "act") return { kind: "none" };
@@ -1879,25 +1878,24 @@ function decidePlayerSay(turn: PlayerSayTurnInput | null | undefined): PlayerSay
   const displayText = action.text.trim();
   if (displayText.length === 0) return { kind: "none" };
   const prose = typeof turn.prose === "string" ? turn.prose : "";
-  if (sayLineHiddenByProse(action.text, prose)) {
-    return { kind: "hide", originalText: action.text };
-  }
-  return { kind: "show", displayText };
+  return { kind: "show", displayText, proseCovers: sayLineHiddenByProse(action.text, prose) };
 }
 
-// On an offering act only, the player's Say words render as the first quoted
-// line above the prose unless the prose already delivers them. A Roll or Back
-// off never repeats the Say line. Play and History share this decision.
+// The action line: on a displayable Say act the player's words always render
+// as the quoted line above the prose, a verbatim record of what the player
+// did, even when the prose repeats them. A Roll, Back off, opening, correction,
+// or Do Turn never shows a Say line. Play and History share this decision.
 export function playerSayLine(turn: PlayerSayTurnInput | null | undefined): string | null {
   const decision = decidePlayerSay(turn);
   return decision.kind === "show" ? `"${decision.displayText}"` : null;
 }
 
-// Exact original Say text when playerSayLine hides it above the prose, else
-// null. History GM notes show this text in place of the hidden line.
-export function hiddenPlayerSayText(turn: PlayerSayTurnInput | null | undefined): string | null {
+// The dialogue line: the player's Say words as story dialogue with their
+// portrait beside them in Play. Shows only when the prose does not already
+// deliver the words; when the prose covers them, no dialogue line appears.
+export function playerSayDialogueLine(turn: PlayerSayTurnInput | null | undefined): string | null {
   const decision = decidePlayerSay(turn);
-  return decision.kind === "hide" ? decision.originalText : null;
+  return decision.kind === "show" && !decision.proseCovers ? `"${decision.displayText}"` : null;
 }
 
 export interface StoryInlineSegment {
