@@ -4,7 +4,7 @@ Tavola adds model-led tabletop role-playing campaigns to Marinara Engine. It pro
 
 A saved Marinara Connection supplies the Narrator model. Tavola uses the Narrator Connection that you select in campaign setup or Settings. You can also select a separate Planning Connection for the Story pitch and hidden story plan, and a separate Records Connection. A slow, careful model is fine for the Planning Connection. A fast, inexpensive model is recommended for the Records Connection. Neither Connection needs to match the Narrator. Tavola does not select a model or provider for the campaign. Tavola manages the campaign rules and stores the results in Engine document storage.
 
-Current source version: Tavola 0.4.4. This release fixes Say dialogue, New pitch without feedback, place labels, automatic painting, New turn signs, and known people chips. It includes everything from 0.4.3. The source uses save version 16 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 16. Campaigns and backups from 0.4.3 keep working. Save version 15 and older saves and backups are unsupported.
+Current source version: Tavola 0.4.5. This release offers four Story pitch candidates and chooses one locally, and improves painted head portraits and full-body figures. It includes everything from 0.4.4. The source uses save version 16 for Campaign, Progress, Turn, world snapshot, rules, check rules, and backup format 16. Campaigns and backups from 0.4.4 keep working. Save version 15 and older saves and backups are unsupported.
 
 ## What you can do
 
@@ -54,7 +54,7 @@ If Tavola is not listed, use the project catalog or ask the server administrator
 
 ### From the Tavola project catalog
 
-The project catalog serves the latest published release. The source version is 0.4.4. The catalog is available at:
+The project catalog serves the latest published release. The source version is 0.4.5. The catalog is available at:
 
 ```text
 https://raw.githubusercontent.com/jambrink/marinara-tavola/catalog/catalog.json

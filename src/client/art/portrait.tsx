@@ -7,6 +7,8 @@ import {
   portraitTriggerTabIndex,
   recordFailedImageUrl,
 } from "./image-candidates.ts";
+import { coverDrawnSize, type ThumbnailSize } from "./thumbnail-plan.ts";
+import { useArtThumbnail } from "./thumbnail.ts";
 
 export interface SpeakerPortraitShown {
   url: string;
@@ -80,6 +82,8 @@ function faceCropStyle(geometry: FaceCropGeometry | null): CSSProperties | undef
 // Tracks the loaded image's real natural size and measures the face box, so the
 // crop reacts honestly to candidate changes, real image dimensions, and box
 // resizes. Returns the geometry for the active URL, or null for the cover fit.
+// The natural size and box size also feed the small-art thumbnail plan; both
+// stay state so a thumbnail variant key follows real measurements.
 function useFaceCropGeometry(
   activeUrl: string | null,
   cropApplies: boolean,
@@ -87,16 +91,33 @@ function useFaceCropGeometry(
 ): {
   geometry: FaceCropGeometry | null;
   noteNaturalSize: (url: string, width: number, height: number) => void;
+  naturalSize: { url: string; width: number; height: number } | null;
+  boxSize: ThumbnailSize | null;
 } {
   const naturalRef = useRef<{ url: string; width: number; height: number } | null>(null);
   const [state, setState] = useState<{ url: string; geometry: FaceCropGeometry | null } | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ url: string; width: number; height: number } | null>(null);
+  const [boxSize, setBoxSize] = useState<ThumbnailSize | null>(null);
 
   const measure = useCallback(
     (url: string) => {
       const natural = naturalRef.current;
       const box = getBox();
+      if (box !== null) {
+        const width = box.clientWidth;
+        const height = box.clientHeight;
+        setBoxSize((previous) =>
+          previous !== null && previous.width === width && previous.height === height
+            ? previous
+            : { width, height },
+        );
+      }
       if (!cropApplies || natural === null || natural.url !== url || box === null) {
-        setState({ url, geometry: null });
+        setState((previous) =>
+          previous !== null && previous.url === url && previous.geometry === null
+            ? previous
+            : { url, geometry: null },
+        );
         return;
       }
       setState({
@@ -111,24 +132,48 @@ function useFaceCropGeometry(
   );
 
   useEffect(() => {
-    if (!cropApplies || activeUrl === null) return;
+    if (activeUrl === null) return;
     const box = getBox();
     if (box === null || typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(() => measure(activeUrl));
     observer.observe(box);
     return () => observer.disconnect();
-  }, [cropApplies, activeUrl, measure, getBox]);
+  }, [activeUrl, measure, getBox]);
 
   const noteNaturalSize = useCallback(
     (url: string, width: number, height: number) => {
       naturalRef.current = { url, width, height };
+      setNaturalSize((previous) =>
+        previous !== null && previous.url === url && previous.width === width && previous.height === height
+          ? previous
+          : { url, width, height },
+      );
       measure(url);
     },
     [measure],
   );
 
   const geometry = cropApplies && state !== null && state.url === activeUrl ? state.geometry : null;
-  return { geometry, noteNaturalSize };
+  return { geometry, noteNaturalSize, naturalSize, boxSize };
+}
+
+// The CSS-pixel size the displayed image is drawn at: the face-crop geometry
+// when the crop applies, otherwise the object-fit: cover drawn size inside the
+// measured box. Null while unmeasured, so the thumbnail keeps the plain path.
+function displayedImageSize(
+  cropApplies: boolean,
+  cropGeometry: FaceCropGeometry | null,
+  naturalSize: { url: string; width: number; height: number } | null,
+  activeUrl: string | null,
+  boxSize: ThumbnailSize | null,
+): ThumbnailSize | null {
+  if (cropApplies && cropGeometry !== null) {
+    return { width: cropGeometry.widthPx, height: cropGeometry.heightPx };
+  }
+  if (naturalSize === null || activeUrl === null || naturalSize.url !== activeUrl || boxSize === null) {
+    return null;
+  }
+  return coverDrawnSize(naturalSize.width, naturalSize.height, boxSize.width, boxSize.height);
 }
 
 // Person/speaker portrait. Renders an <img> for the first untried candidate
@@ -183,13 +228,33 @@ export function SpeakerPortrait({
   const wasFocusedRef = useRef(false);
   const cropApplies = faceCropAppliesTo(faceFraming, candidates, activeUrl);
   const getBox = useCallback(() => boxRef.current, []);
-  const { geometry: cropGeometry, noteNaturalSize } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
+  const {
+    geometry: cropGeometry,
+    noteNaturalSize,
+    naturalSize,
+    boxSize,
+  } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
+  // Small displayed art draws from a once-per-image stepwise canvas thumbnail
+  // when the source is large enough to benefit; otherwise the plain source URL
+  // stays on screen. The face crop keeps reading the real natural size.
+  const displaySize = displayedImageSize(cropApplies, cropGeometry, naturalSize, activeUrl, boxSize);
+  const thumbnailUrl = useArtThumbnail({
+    url: activeUrl,
+    naturalWidth: naturalSize !== null && naturalSize.url === activeUrl ? naturalSize.width : null,
+    naturalHeight: naturalSize !== null && naturalSize.url === activeUrl ? naturalSize.height : null,
+    displayWidthCss: displaySize?.width ?? null,
+    displayHeightCss: displaySize?.height ?? null,
+  });
 
   useEffect(() => {
     if (activeUrl === null) return;
     const img = buttonRef.current?.querySelector("img") ?? boxRef.current?.querySelector("img") ?? null;
     if (img && img.complete && img.naturalWidth > 0) {
-      noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight);
+      // Only a plain source load reports the real natural size; a thumbnail
+      // load must not replace it, because the face crop reads real dimensions.
+      if (img.getAttribute("src") === activeUrl) {
+        noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight);
+      }
       setLoadedState((previous) =>
         previous !== null && previous.key === signature && previous.url === activeUrl
           ? previous
@@ -216,6 +281,10 @@ export function SpeakerPortrait({
 
   if (!activeUrl) return null;
 
+  // The thumbnail replaces the source URL only when a plan applies; otherwise
+  // the plain existing image path stays on screen.
+  const displayUrl = thumbnailUrl ?? activeUrl;
+
   const handleImgError = () => {
     setFailedState((previous) => {
       const base = previous.key === signature ? previous.failed : [];
@@ -228,7 +297,7 @@ export function SpeakerPortrait({
 
   const image = (
     <img
-      src={activeUrl}
+      src={displayUrl}
       alt={alt}
       loading="lazy"
       data-art-image="portrait"
@@ -238,7 +307,11 @@ export function SpeakerPortrait({
       onLoad={(event) => {
         const node = event.currentTarget;
         if (node.complete && node.naturalWidth > 0) {
-          noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
+          // A thumbnail load must not overwrite the real natural size the face
+          // crop reads; only the plain source load reports it.
+          if (node.getAttribute("src") === activeUrl) {
+            noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
+          }
           setLoadedState({ key: signature, url: activeUrl });
         } else {
           handleImgError();
@@ -313,7 +386,23 @@ export function SpeakerFace({
   const wasFocusedRef = useRef(false);
   const cropApplies = faceCropAppliesTo(faceFraming, candidates, activeUrl);
   const getBox = useCallback(() => boxRef.current, []);
-  const { geometry: cropGeometry, noteNaturalSize } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
+  const {
+    geometry: cropGeometry,
+    noteNaturalSize,
+    naturalSize,
+    boxSize,
+  } = useFaceCropGeometry(activeUrl, cropApplies, getBox);
+  // Small displayed art draws from a once-per-image stepwise canvas thumbnail
+  // when the source is large enough to benefit; otherwise the plain source URL
+  // stays on screen. The face crop keeps reading the real natural size.
+  const displaySize = displayedImageSize(cropApplies, cropGeometry, naturalSize, activeUrl, boxSize);
+  const thumbnailUrl = useArtThumbnail({
+    url: activeUrl,
+    naturalWidth: naturalSize !== null && naturalSize.url === activeUrl ? naturalSize.width : null,
+    naturalHeight: naturalSize !== null && naturalSize.url === activeUrl ? naturalSize.height : null,
+    displayWidthCss: displaySize?.width ?? null,
+    displayHeightCss: displaySize?.height ?? null,
+  });
 
   useEffect(() => {
     if (activeUrl === null && wasFocusedRef.current) {
@@ -324,15 +413,20 @@ export function SpeakerFace({
   // An already-complete cached image may finish loading before the onLoad
   // handler attaches, so measure its real natural size here as well — the same
   // honest complete/naturalWidth path SpeakerPortrait uses. No fixed delay.
+  // A thumbnail load is skipped: the crop reads the real source dimensions.
   useEffect(() => {
     if (activeUrl === null) return;
     const img = boxRef.current?.querySelector("img") ?? null;
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (img && img.complete && img.naturalWidth > 0 && img.getAttribute("src") === activeUrl) {
       noteNaturalSize(activeUrl, img.naturalWidth, img.naturalHeight);
     }
   }, [activeUrl, signature, noteNaturalSize]);
 
   if (!activeUrl) return null;
+
+  // The thumbnail replaces the source URL only when a plan applies; otherwise
+  // the plain existing image path stays on screen.
+  const displayUrl = thumbnailUrl ?? activeUrl;
 
   const handleImgError = () => {
     setFailedState((previous) => {
@@ -346,7 +440,7 @@ export function SpeakerFace({
 
   const image = (
     <img
-      src={activeUrl}
+      src={displayUrl}
       alt=""
       aria-hidden="true"
       tabIndex={-1}
@@ -356,7 +450,10 @@ export function SpeakerFace({
       onLoad={(event) => {
         const node = event.currentTarget;
         if (node.complete && node.naturalWidth > 0) {
-          noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
+          // A thumbnail load must not overwrite the real natural size.
+          if (node.getAttribute("src") === activeUrl) {
+            noteNaturalSize(activeUrl, node.naturalWidth, node.naturalHeight);
+          }
         } else {
           handleImgError();
         }

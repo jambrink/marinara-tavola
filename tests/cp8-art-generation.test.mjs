@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import {
   COMPATIBLE_IMAGE_ENGINE_MESSAGE,
   FIGURE_REQUEST_DIMENSIONS,
+  HEAD_PORTRAIT_DIMENSIONS,
+  REFERENCE_LIKENESS_SENTENCE,
   buildTavolaFigurePrompt,
   buildTavolaPortraitPrompt,
   buildTavolaScenePrompt,
@@ -14,6 +16,7 @@ import {
   personPaintPlan,
   portraitEngineRequest,
   sceneEngineRequest,
+  TAVOLA_PERSON_NEGATIVE_PROMPT,
   TAVOLA_SCENE_NEGATIVE_PROMPT,
 } from "../src/core/art-generation.ts";
 import { ART_REQUEST_COST_COPY, ART_REQUEST_COST_COPY_TWO } from "../src/core/art.ts";
@@ -109,9 +112,15 @@ test("Tavola scene and portrait prompts are bounded, complete, neutral-hour, and
     tone: "mystery",
     artDirection: "Ink and watercolour.",
   });
-  assert.ok(portrait.includes("one portrait of Nerissa"));
-  assert.ok(portrait.includes("complete without them"));
-  assert.ok(portrait.includes("likeness is not guaranteed"));
+  assert.ok(
+    portrait.includes(
+      "Paint one close-up head portrait of Nerissa, one person shown once in a single image.",
+    ),
+  );
+  assert.ok(portrait.includes("The face fills the entire frame"));
+  assert.ok(portrait.includes("Backdrop that suits the setting, narrow depth of field."));
+  // No reference sentence when no reference image is sent.
+  assert.equal(portrait.includes("reference image"), false);
   const request = portraitEngineRequest(
     "image-1",
     {
@@ -126,6 +135,9 @@ test("Tavola scene and portrait prompts are bounded, complete, neutral-hour, and
   );
   assert.deepEqual(request.referenceImages, ["one", "two", "three", "four"]);
   assert.equal(request.promptOverrides[0].id, "avatar:tavola-portrait");
+  // The prompt reads the final reference array actually included on the request.
+  assert.ok(request.appearance.includes(REFERENCE_LIKENESS_SENTENCE));
+  assert.equal(request.promptOverrides[0].negativePrompt, TAVOLA_PERSON_NEGATIVE_PROMPT);
 
   const passage = firstPublicScenePassage(
     `First fixed arch. ${"x".repeat(900)}\n\nSecond paragraph is omitted.`,
@@ -875,6 +887,7 @@ test("figure prompts and requests carry the binding framings, dimensions, and he
   assert.deepEqual([threeQuarter.width, threeQuarter.height], [768, 1152]);
   assert.equal(threeQuarter.promptOverrides[0].id, "avatar:tavola-figure");
   assert.equal(threeQuarter.promptOverrides[0].prompt, threeQuarter.appearance);
+  assert.equal(threeQuarter.promptOverrides[0].negativePrompt, TAVOLA_PERSON_NEGATIVE_PROMPT);
   assert.equal(expectedTavolaPrompt(threeQuarter), threeQuarter.appearance);
   assert.ok(
     ["head to about the knees", "near the top of the image", "centred horizontally", "unobscured"].every(
@@ -882,6 +895,13 @@ test("figure prompts and requests carry the binding framings, dimensions, and he
     ),
     "head placement phrases",
   );
+  assert.ok(
+    threeQuarter.appearance.includes(
+      "Paint one three-quarter figure of Maren Ost, one person shown once in a single image.",
+    ),
+  );
+  // No reference sentence when no reference image is sent.
+  assert.equal(threeQuarter.appearance.includes("reference image"), false);
   assert.equal(threeQuarter.referenceImages, undefined);
   // Two-image mode step two: a full-body figure referencing the committed head.
   const headBase64 = Buffer.from("head-bytes").toString("base64");
@@ -890,13 +910,34 @@ test("figure prompts and requests carry the binding framings, dimensions, and he
   assert.deepEqual(fullBody.referenceImages, [headBase64]);
   assert.ok(fullBody.appearance.includes("from head to feet"));
   assert.ok(fullBody.appearance.includes("keep the face and hair consistent with it"));
+  assert.ok(
+    fullBody.appearance.includes(
+      "Paint one full-body figure of Maren Ost, one person shown once in a single image.",
+    ),
+  );
+  assert.ok(
+    fullBody.appearance.includes(
+      "No second person, no inset or smaller copy of the person, no extra views of the same person.",
+    ),
+  );
+  assert.ok(fullBody.appearance.includes("Backdrop that suits the setting, narrow depth of field."));
+  assert.equal(fullBody.promptOverrides[0].negativePrompt, TAVOLA_PERSON_NEGATIVE_PROMPT);
   assert.equal(expectedTavolaPrompt(fullBody), fullBody.appearance);
-  // The prompt builder stays bounded, and the legacy portrait request is unchanged.
+  // A full-body request without references carries no reference sentence.
+  const fullBodyNoRef = figureEngineRequest("image-1", input, "full-body");
+  assert.equal(fullBodyNoRef.referenceImages, undefined);
+  assert.equal(fullBodyNoRef.appearance.includes("reference image"), false);
+  // The prompt builder stays bounded, and the head portrait request uses the shared square size.
   const bounded = buildTavolaFigurePrompt({ ...input, appearance: "x".repeat(5000) }, "three-quarter");
   assert.ok(bounded.length < 5000);
   const portrait = portraitEngineRequest("image-1", input);
-  assert.deepEqual([portrait.name, portrait.width, portrait.height], ["tavola-portrait", 768, 960]);
+  assert.deepEqual(
+    [portrait.name, portrait.width, portrait.height],
+    ["tavola-portrait", HEAD_PORTRAIT_DIMENSIONS.width, HEAD_PORTRAIT_DIMENSIONS.height],
+  );
+  assert.deepEqual([portrait.width, portrait.height], [1024, 1024]);
   assert.equal(portrait.promptOverrides[0].id, "avatar:tavola-portrait");
+  assert.equal(portrait.promptOverrides[0].negativePrompt, TAVOLA_PERSON_NEGATIVE_PROMPT);
 });
 
 test("personPaintPlan maps the existing Portraits setting values to the request sequence", () => {
@@ -904,9 +945,19 @@ test("personPaintPlan maps the existing Portraits setting values to the request 
     { kind: "figure", framing: "three-quarter", width: 768, height: 1152, reference: "owner" },
   ]);
   assert.deepEqual(personPaintPlan("two"), [
-    { kind: "portrait", width: 768, height: 960, reference: "owner" },
+    {
+      kind: "portrait",
+      width: HEAD_PORTRAIT_DIMENSIONS.width,
+      height: HEAD_PORTRAIT_DIMENSIONS.height,
+      reference: "owner",
+    },
     { kind: "figure", framing: "full-body", width: 768, height: 1344, reference: "committed-head" },
   ]);
+  // The head step and the head request share one dimensions constant.
+  assert.deepEqual(
+    [personPaintPlan("two")[0].width, personPaintPlan("two")[0].height],
+    [HEAD_PORTRAIT_DIMENSIONS.width, HEAD_PORTRAIT_DIMENSIONS.height],
+  );
 });
 
 // Fake paint-flow seam harness for the person-painting orchestration. Every
@@ -1030,10 +1081,18 @@ test("one-image orchestration reserves a single three-quarter figure", async () 
   assert.deepEqual(h.calls.reserve, [{ framing: "three-quarter", referenceAssetId: null }]);
   assert.deepEqual(h.calls.generate, ["job-tq-1"]);
   assert.equal(h.calls.committed.length, 1);
-  // Reserve options per step: a legacy head carries no framing; a full-body
+  // Reserve options per step: a head portrait carries no framing; a full-body
   // step always names the committed head asset.
   assert.deepEqual(
-    reserveOptionsForStep({ kind: "portrait", width: 768, height: 960, reference: "owner" }, null),
+    reserveOptionsForStep(
+      {
+        kind: "portrait",
+        width: HEAD_PORTRAIT_DIMENSIONS.width,
+        height: HEAD_PORTRAIT_DIMENSIONS.height,
+        reference: "owner",
+      },
+      null,
+    ),
     {
       framing: null,
       referenceAssetId: null,

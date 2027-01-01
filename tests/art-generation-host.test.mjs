@@ -501,7 +501,19 @@ test("portrait reservation includes up to four optional linked references and or
   assert.equal(response.body.request.name, "tavola-portrait");
   assert.equal(response.body.request.referenceImages.length, 2);
   assert.equal(response.body.request.promptOverrides[0].id, "avatar:tavola-portrait");
-  assert.equal(response.body.request.appearance.includes("likeness is not guaranteed"), true);
+  // References are sent, so the likeness sentence appears; the head request
+  // uses the shared square dimensions and the person negative prompt.
+  assert.equal(
+    response.body.request.appearance.includes(
+      "A reference image of the same person is attached; keep the face and hair consistent with it.",
+    ),
+    true,
+  );
+  assert.deepEqual([response.body.request.width, response.body.request.height], [1024, 1024]);
+  assert.equal(
+    response.body.request.promptOverrides[0].negativePrompt,
+    "character sheet, reference sheet, multiple views, turnaround, inset, collage, split panel, second person, text",
+  );
 });
 
 test("false-to-true correction reserves person Paint at the correction head and discloses hidden stored references", async (t) => {

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.5
+
+This release improves Story pitches and painted portraits. It includes everything from 0.4.4.
+
+### Story pitches
+
+- New pitch asks for four candidate pitches and chooses one for you.
+- The choice prefers a candidate that differs from the opening pitches of your recent campaigns.
+
+### Portraits and figures
+
+- A head portrait is a tight close-up. The face fills the frame.
+- A full-body figure shows one standing person from head to feet, once.
+- A prompt mentions a reference image only when Tavola sends one.
+- Portrait and figure requests refuse multi-view sheets, insets, and a second person.
+- Painted people get a backdrop that fits the setting.
+- Small faces on screen draw from a smaller copy of the image.
+
+**Save compatibility:** This release uses package version 0.4.5. It keeps save version 16 and backup format 16, the same as 0.4.4. Campaigns and backups from 0.4.4 keep working.
+
+Campaigns and backups from 0.3.0-beta.12 (save version 15) and all older versions remain unsupported. Old campaigns show as unsupported with a Remove action. Tavola refuses old backups, and the import writes nothing. There is no migration.
+
 ## 0.4.4
 
 This release fixes Say dialogue, New pitch without feedback, place labels, automatic painting, New turn signs, and known people chips. It includes everything from 0.4.3.
