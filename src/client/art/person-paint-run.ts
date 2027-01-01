@@ -281,8 +281,10 @@ export interface PaintRunDeps {
   isCurrent: (job: ArtJobStart) => boolean;
   // Optional gate hooks for automatic drivers. canStartStep is checked
   // immediately before each step's reserve (step continuation); canStartPaid
-  // is checked immediately before the review park and again immediately
-  // before the paid request. A false answer stops the run with a gate-closed
+  // is checked immediately before the review park, again immediately before
+  // the paid request, and once more after the awaited heartbeat, because the
+  // heartbeat deferral can outlive a gate change that isCurrent never sees. A
+  // false answer stops the run with a gate-closed
   // outcome that preserves any existing reservation; paid work that already
   // started still settles through isCurrent. When absent, behavior is
   // unchanged (the manual Paint dialog passes no hooks).
@@ -341,9 +343,9 @@ type StepDriveResult =
 
 // Drives one reserved job from free preview to commit: review gate when the
 // host requires confirmation, heartbeat immediately before the paid request,
-// exact-prompt verification, byte retention before the background-heartbeat
-// check, and the commit itself. Every current check is specific to the driven
-// job. The step-committed callback runs OUTSIDE the commit-error mapping: the
+// a paid-gate re-check after that heartbeat, exact-prompt verification, byte
+// retention before the background-heartbeat check, and the commit itself.
+// Every current check is specific to the driven job. The step-committed callback runs OUTSIDE the commit-error mapping: the
 // commit already succeeded server-side, so a UI refresh failure inside the
 // callback is reported as a callback failure, never as a commit failure, and
 // the committed asset id is captured before any callback runs. No retry of any
@@ -390,6 +392,12 @@ async function driveJobToCommit(
     return { status: "reservation-error", job, cause };
   }
   if (!deps.isCurrent(job)) return { status: "stale" };
+  // Gate checkpoint after the awaited heartbeat: the deferral can outlive a
+  // head change, a connection swap, the automatic switch, or navigation, none
+  // of which isCurrent sees. Re-check the paid gate against the latest context
+  // before the phase turn and the generation request; a closed gate returns
+  // the same gate-closed outcome with the reservation preserved for resume.
+  if (deps.canStartPaid && !deps.canStartPaid()) return { status: "gate-closed", job };
   deps.onPhase("requesting", stepIndex);
   const outcome = await settleGeneratedPainting<ArtCommitResult>(deps.generate(job), {
     isCurrent: () => deps.isCurrent(job),

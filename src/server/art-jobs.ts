@@ -80,6 +80,8 @@ export interface ArtReservation {
   request: TavolaImageRequest;
   expectedPrompt: string;
   heartbeatAtMs: number;
+  /** Heartbeats since creation; the discard seam refuses any row above zero. */
+  heartbeats: number;
   expiresAtMs: number;
   phase: "reserved" | "pending" | "committed";
   payloadHash: string | null;
@@ -146,6 +148,7 @@ export class ArtReservationBook {
       request: input.request,
       expectedPrompt: expectedTavolaPrompt(input.request),
       heartbeatAtMs: now,
+      heartbeats: 0,
       expiresAtMs: now + this.ttlMs,
       phase: "reserved",
       payloadHash: null,
@@ -166,8 +169,22 @@ export class ArtReservationBook {
     if (!row || row.phase === "committed" || row.expiresAtMs <= this.now()) return null;
     const now = this.now();
     row.heartbeatAtMs = now;
+    row.heartbeats += 1;
     row.expiresAtMs = now + this.ttlMs;
     return row;
+  }
+
+  // Narrow discard seam for the reserve route's claim-append failure path. It
+  // removes a newly created reservation that was never returned to a client:
+  // the exact row object, still in the reserved phase, with no heartbeat yet.
+  // Once the job is returned, heartbeated, or paid work began (pending or
+  // committed), the discard refuses, so a live reservation is never dropped
+  // from under a client. Claims stay append-only for every returned request.
+  discardUnreturned(row: ArtReservation): boolean {
+    if (this.rows.get(row.campaignId) !== row) return false;
+    if (row.phase !== "reserved" || row.heartbeats !== 0) return false;
+    this.rows.delete(row.campaignId);
+    return true;
   }
 
   reservedPaths(campaignId: string): Set<string> {
@@ -755,15 +772,6 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
       return capacity;
     }
 
-    // The durable claim append happens before the Engine request is built or
-    // returned, so a returned automatic request always carries its claim.
-    if (mode === "automatic" && !continuation && artAutoRecord !== null && artAuto !== null) {
-      const claim: ArtAutoClaim = { target, atTurnId: tid };
-      const appended = await appendAutomaticClaim(host, cid, artAutoRecord, artAuto, claim, chainTurnIds);
-      if (!appended.ok) return appended.result;
-      existingClaim = claim;
-    }
-
     let request: TavolaImageRequest;
     if (target.kind === "place") {
       request = sceneEngineRequest(campaign.imageConnectionId, {
@@ -838,6 +846,21 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
         ROUTE_ERROR_CODES.busy,
         "Another painting is already reserved for this campaign. Wait for it to expire.",
       );
+    }
+    // A NEW automatic claim is appended only after the process-local reservation
+    // is acquired and before the job is returned, so a busy campaign makes no
+    // claim write and a returned automatic request always carries its claim. If
+    // the append fails or reports an existing claim, only this new, unreturned
+    // reservation is discarded and the existing outcome returns; a continuation
+    // reuses its valid claim and appends nothing. Manual mode is unchanged.
+    if (mode === "automatic" && !continuation && artAutoRecord !== null && artAuto !== null) {
+      const claim: ArtAutoClaim = { target, atTurnId: tid };
+      const appended = await appendAutomaticClaim(host, cid, artAutoRecord, artAuto, claim, chainTurnIds);
+      if (!appended.ok) {
+        host.reservations!.discardUnreturned(reserved.row);
+        return appended.result;
+      }
+      existingClaim = claim;
     }
     // Assignment gets the real asset id after the reservation is made; capacity
     // above used the same shape and the conservative maximum dimensions.

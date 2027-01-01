@@ -335,3 +335,26 @@ test("manual commit and a new Image connection clear stopped; automatic commits 
   assert.equal(host.documents.peek(cid).data.art.assets.length, 4);
   assert.equal(host.documents.peek(artAutoId(cid)), null, "commit did not initialize the document");
 });
+
+test("a busy automatic reserve writes no claim; a failed claim append discards its new reservation", async (t) => {
+  const { host, clock, cid, turnId, location } = await seed(t);
+  const body = { target: place(location), atTurnId: turnId };
+  // A held manual reservation makes the automatic reserve busy with no claim
+  // write; after its normal expiry the same target reserves with one claim.
+  ok(await reserve(host, cid, body), 201);
+  const before = await getAuto(host, cid);
+  ok(await autoReserve(host, cid, body), 409, { error: C.busy });
+  assert.deepEqual(await getAuto(host, cid), before);
+  clock.now += 200;
+  const won = await autoReserve(host, cid, body);
+  ok(won, 201, { mode: "automatic" });
+  assert.deepEqual(await claims(host, cid), [won.body.claim]);
+  // A claim CAS failure discards the new unreturned reservation: an immediate
+  // manual reserve succeeds instead of hitting the leaked reservation as busy.
+  const other = { target: person("player"), atTurnId: turnId };
+  clock.now += 200;
+  host.documents.faults.add({ op: "update", mode: "null", times: 1, when: (i) => i.id === artAutoId(cid) });
+  ok(await autoReserve(host, cid, other), 409, { error: C.conflict });
+  assert.deepEqual(await claims(host, cid), [won.body.claim]);
+  ok(await reserve(host, cid, other), 201);
+});

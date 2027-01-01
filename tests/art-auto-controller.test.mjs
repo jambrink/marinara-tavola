@@ -274,6 +274,7 @@ function makeRig(script = {}) {
       calls.heartbeat.push(job.jobId);
       if (rig.failHeartbeat) throw new Error("heartbeat failed");
       if (deferAt("heartbeatFailsAt", calls.heartbeat.length)) throw new Error("heartbeat failed");
+      if (script.heartbeatDeferred && calls.heartbeat.length === 1) await script.heartbeatDeferred.promise;
       if (script.oneReservation === true) {
         if (book.jobId !== job.jobId || clockMs >= book.expiresAtMs) {
           throw new Error("This painting reservation expired.");
@@ -1667,4 +1668,42 @@ test("a partial prompt mismatch discards the returned bytes with partial-specifi
   assert.equal(state.held, null, "mismatched bytes are never retained for Save");
   assert.equal(rig.calls.commit.length, 1, "only the head committed");
   assert.equal(rig.calls.putArtAuto[0].stopped.reason, "generation_failed");
+});
+
+// --- Release blocker: the paid gate is re-checked after the heartbeat --------
+// Each case changes one gate while the pre-request heartbeat pends (isCurrent
+// never sees head, connection, switch, or live-page changes): no paid call, no
+// commit, the block's existing stop or pause policy.
+test("a gate change while the pre-request heartbeat pends stops before any paid call", async () => {
+  const setConnection = (id) => (rig) => {
+    rig.server.campaign = { ...rig.server.campaign, imageConnectionId: id };
+    rig.push({});
+  };
+  const setAutomatic = (on) => (rig) => {
+    rig.server.artAuto = { artAuto: { ...rig.server.artAuto.artAuto, paintAutomatically: on }, revision: 2 };
+    rig.push({});
+  };
+  const cases = [
+    [(rig) => rig.push({ headTurn: null }), "idle", "head_changed", null],
+    [(rig) => rig.push({ headTurn: headTurn({ id: OTHER_TURN_ID }) }), "idle", "head_changed", null],
+    [setConnection(null), "stopped", null, "connection_lost"],
+    [setConnection("image-2"), "halted", null, null],
+    [setAutomatic(false), "idle", null, null],
+    [(rig) => rig.push({ isLivePlayPage: false }), "paused", "gate_closed", null],
+  ];
+  for (const [change, phase, notice, stop] of cases) {
+    const heartbeat = deferred();
+    const rig = makeRig({ heartbeatDeferred: heartbeat });
+    rig.server.artView = onlyPlaceArt();
+    rig.push();
+    await waitFor(() => rig.calls.heartbeat.length === 1);
+    change(rig);
+    heartbeat.resolve();
+    await waitForQuiescence(rig);
+    const state = rig.controller.getState();
+    assert.deepEqual([rig.calls.generate.length, rig.calls.commit.length], [0, 0], `${phase}: no paid work`);
+    assert.equal(state.phase, phase);
+    if (notice !== null) assert.equal(state.notice?.kind, notice);
+    if (stop !== null) assert.equal(rig.calls.putArtAuto[0]?.stopped.reason, stop);
+  }
 });
