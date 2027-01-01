@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { writeFile } from "node:fs/promises";
-import { ART_REQUEST_COST_COPY_TWO, artAssetRouteUrl } from "../../../src/core/art.ts";
+import { ART_REQUEST_COST_COPY_TWO, artAssetRouteUrl, placeKeyForLocation } from "../../../src/core/art.ts";
 import {
   FIGURE_REQUEST_DIMENSIONS,
   TAVOLA_FIGURE_NAME,
@@ -236,6 +236,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       target: body.target,
       framing: body.framing ?? null,
       referenceAssetId: body.referenceAssetId ?? null,
+      mode: body.mode ?? "manual",
     });
   });
   page.on("response", (response) => {
@@ -281,6 +282,353 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     screenshots.push(name);
   };
   results.screenshots = screenshots;
+  // --- Dedicated automatic-art sequence (item 2, C4) ---------------------
+  // Two new exact-place targets via the no-model correction seam; the switch
+  // is direct API fixture setup (settings logic stays in unit/host tests).
+  // Fixture links suppress person targets (linked owners are never painted
+  // automatically), so only the two new places are eligible and request
+  // counts stay bounded. Proves only browser concerns: automatic reserve
+  // mode, one fake generation per target, banner install, the generic
+  // announcement exactly once, reading-anchor scroll compensation with focus
+  // kept, the insertion fade under normal motion, and the reduced-motion
+  // ready-review line with its controller-owned dialog.
+  const AUTO_LOC_A = "The Salt-Stained Cellar";
+  const AUTO_LOC_B = "The Harbormaster Office";
+  const AUTO_KEY_A = placeKeyForLocation(AUTO_LOC_A);
+  const AUTO_KEY_B = placeKeyForLocation(AUTO_LOC_B);
+  const campaignApi = (suffix, options) =>
+    ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}${suffix}`, options);
+  const correctLocation = async (location, requestId) => {
+    const detail = await readCampaignDetail(ctx, campaignId);
+    const corr = await campaignApi("/corrections", {
+      method: "POST",
+      body: {
+        requestId,
+        expectedHeadRequestId: detail.progress.headRequestId,
+        edits: [{ kind: "scene", changes: { location } }],
+      },
+    });
+    assert.equal(corr.status, 200, `correction ${requestId}: ${corr.status} ${corr.text.slice(0, 200)}`);
+    assert.equal(corr.json?.status, "committed");
+  };
+  const installAnnounceLog = () =>
+    page.evaluate(() => {
+      const region = document
+        .querySelector("marinara-capability-tavola")
+        ?.shadowRoot?.querySelector('p.tavola-sr[role="status"]');
+      window.__cp8AnnounceLog = [];
+      if (region)
+        new MutationObserver(() => {
+          const text = (region.textContent ?? "").replace(/\s+/gu, " ").trim();
+          if (text) window.__cp8AnnounceLog.push(text);
+        }).observe(region, { childList: true, characterData: true, subtree: true });
+    });
+  const announceCount = (text) =>
+    page.evaluate((t) => (window.__cp8AnnounceLog ?? []).filter((m) => m === t).length, text);
+  const anchorState = (turnId) =>
+    element.evaluate((host, id) => {
+      const root = host.shadowRoot;
+      const article = root?.querySelector(`article[data-turn-id="${id}"]`);
+      return {
+        top: article ? article.getBoundingClientRect().top : null,
+        scrollTop: root?.querySelector('[data-testid="story-scroll"]')?.scrollTop ?? null,
+        focusTurn: root?.activeElement?.getAttribute?.("data-turn-id") ?? null,
+      };
+    }, turnId);
+  // Waits for the live scene banner carrying a NEW asset id. withFade also
+  // requires the completion fade class inside its animation window; the image
+  // itself may still be loading then, so load state is only required when
+  // withFade is false (the reduced-motion instant-present check).
+  const waitNewBanner = (previousId, withFade) =>
+    page
+      .waitForFunction(
+        (args) => {
+          const root = document.querySelector("marinara-capability-tavola")?.shadowRoot;
+          const banner = root?.querySelector(".scene-head [data-testid='scene-art-feature']");
+          const id = banner?.getAttribute("data-asset-id");
+          const img = banner?.querySelector("img");
+          if (!id || id === args.previousId || !img) return false;
+          if (args.withFade && !img.classList.contains("art-insert-fade")) return false;
+          if (!args.withFade && !(img.complete && img.naturalWidth > 0)) return false;
+          return {
+            assetId: id,
+            fadeImages: root.querySelectorAll("img.art-insert-fade").length,
+            animationName: getComputedStyle(img).animationName,
+          };
+        },
+        { previousId, withFade },
+        { timeout: 20_000, polling: "raf" },
+      )
+      .then((handle) => handle.jsonValue());
+  const runAutomaticArtSequence = async () => {
+    const baseTurnId = cp7.correctionHeadArtSourceVerified.baseDisplayTurnId;
+    // In-app reopens remount Play (fresh controller, art-auto and art reads)
+    // without a page reload, so the fake call log and this document persist.
+    await closeDrawer(element);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await installAnnounceLog();
+    // Fixture: link the player and every known unlinked person, then enable
+    // the per-campaign switch by direct API with the current CAS.
+    const detail = await readCampaignDetail(ctx, campaignId);
+    const ownerRef = { kind: "character", id: cp7.cardId };
+    const npcLinks = {};
+    for (const npc of detail.headTurn?.stateAfter?.npcs ?? []) {
+      if (npc.knownToPlayer === true && !detail.campaign.npcLinks?.[npc.id]) npcLinks[npc.id] = ownerRef;
+    }
+    const linkFixture = await campaignApi("", {
+      method: "PATCH",
+      body: { expectedRevision: detail.revision, playerOwner: ownerRef, npcLinks },
+    });
+    assert.equal(linkFixture.status, 200, `automatic link fixture: ${linkFixture.status}`);
+    const autoRead = await campaignApi("/art-auto");
+    const autoOn = await campaignApi("/art-auto", {
+      method: "PUT",
+      body: { expectedRevision: autoRead.json?.revision, paintAutomatically: true, stopped: null },
+    });
+    assert.equal(autoOn.status, 200, `art-auto enable: ${autoOn.status} ${autoOn.text.slice(0, 200)}`);
+    // Target 1, normal motion: the held fake generation parks the run so the
+    // reading anchor can be parked and measured before the banner inserts.
+    await correctLocation(AUTO_LOC_A, "req-cp8-auto-place-a");
+    const beforeA = await callSummary(page);
+    const resBeforeA = reservationRequests.length;
+    await setReview(page, false);
+    await page.evaluate(() => {
+      window.__cp8Control.generate = "hold";
+    });
+    await openActiveCampaign(page, campaignId);
+    await waitForCondition(
+      async () => (await generateCalls(page)).length > beforeA.generations,
+      25_000,
+      "automatic run reached the held fake generation for the first new place",
+    );
+    assert.deepEqual(
+      reservationRequests.slice(resBeforeA).map((r) => [r.mode, r.target]),
+      [["automatic", { kind: "place", placeKey: AUTO_KEY_A }]],
+      "exactly one automatic reservation for the first new place",
+    );
+    await element
+      .locator(`[data-testid="auto-paint-status-place:${AUTO_KEY_A}"][data-kind="running"]`)
+      .waitFor({ state: "visible", timeout: 15_000 });
+    // Park the real reading anchor (the projected head article below its scene
+    // heading) above the stage reading line and focus it, then record it.
+    const parkedOk = await element.evaluate((host, id) => {
+      const root = host.shadowRoot;
+      const scroller = root?.querySelector('[data-testid="story-scroll"]');
+      const stage = root?.querySelector('[data-testid="play-turn"]');
+      const article = root?.querySelector(`article[data-turn-id="${id}"]`);
+      if (!scroller || !stage || !article) return false;
+      const stageRect = stage.getBoundingClientRect();
+      const lineY = stageRect.top + stageRect.height * 0.35;
+      scroller.scrollTop += article.getBoundingClientRect().top - (lineY - stageRect.height * 0.15);
+      scroller.dispatchEvent(new Event("scroll"));
+      article.focus({ preventScroll: true });
+      return true;
+    }, baseTurnId);
+    assert.ok(parkedOk, "reading anchor article present for parking");
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const parked = await anchorState(baseTurnId);
+    await page.evaluate(() => {
+      window.__cp8ReleaseGenerate?.();
+      window.__cp8Control.generate = "ok";
+    });
+    const fadeA = await waitNewBanner(null, true);
+    assert.deepEqual(
+      { fadeImages: fadeA.fadeImages, animationName: fadeA.animationName },
+      { fadeImages: 1, animationName: "art-insert-fade" },
+      "only the newly installed image fades with a real computed animation; old art keeps its state",
+    );
+    const assetA = fadeA.assetId;
+    let settled = null;
+    await waitForCondition(
+      async () => {
+        settled = await anchorState(baseTurnId);
+        return Math.abs(settled.top - parked.top) <= 3;
+      },
+      10_000,
+      "reading anchor kept its viewport position through the banner insertion",
+    );
+    const afterA = await callSummary(page);
+    await waitForCondition(
+      async () => (await announceCount("Painting ready.")) === 1,
+      5_000,
+      "generic announcement observed once",
+    );
+    assert.deepEqual(
+      {
+        focusTurn: settled.focusTurn,
+        compensatingScroll: settled.scrollTop - parked.scrollTop > 100,
+        announcements: await announceCount("Painting ready."),
+        generations: afterA.generations - beforeA.generations,
+        previews: afterA.previews - beforeA.previews,
+        reservations: reservationRequests.length - resBeforeA,
+      },
+      {
+        focusTurn: parked.focusTurn,
+        compensatingScroll: true,
+        announcements: 1,
+        generations: 1,
+        previews: 1,
+        reservations: 1,
+      },
+      "first automatic target: focus kept, compensating scroll ran, one announcement, one preview, one generation, one reservation",
+    );
+    // Subview round trip: no repeat announcement, no extra call, no new job.
+    await browserProof.openCampaignTab(page, "history");
+    await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
+    await browserProof.openCampaignTab(page, "play");
+    await waitForCondition(
+      async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
+      20_000,
+      "Play reader ready after the subview round trip",
+    );
+    assert.deepEqual(
+      {
+        calls: await callSummary(page),
+        reservations: reservationRequests.length - resBeforeA,
+        announcements: await announceCount("Painting ready."),
+      },
+      { calls: afterA, reservations: 1, announcements: 1 },
+      "subview round trip: no image call, no duplicate automatic job, no repeat announcement",
+    );
+    // Target 2, reduced motion + host prompt review in one target: the run
+    // parks on the quiet ready-review line; the real Paint control opens the
+    // controller-owned dialog; confirming commits the second fake generation.
+    await correctLocation(AUTO_LOC_B, "req-cp8-auto-place-b");
+    const beforeB = await callSummary(page);
+    const resBeforeB = reservationRequests.length;
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await setReview(page, true);
+    // Fresh announcement log for the second target; the observer stays attached.
+    await page.evaluate(() => {
+      window.__cp8AnnounceLog = [];
+    });
+    await openActiveCampaign(page, campaignId);
+    await element
+      .locator(`[data-testid="auto-paint-status-place:${AUTO_KEY_B}"][data-kind="ready_review"]`)
+      .waitFor({ state: "visible", timeout: 25_000 });
+    const parkedB = await callSummary(page);
+    assert.deepEqual(
+      {
+        dialogs: await element.locator('[data-testid="paint-dialog"]').count(),
+        reducedMotion: await element.evaluate(
+          (host) => host.shadowRoot?.querySelector(".play-ui")?.classList.contains("reduce-motion") ?? false,
+        ),
+        reservations: reservationRequests.slice(resBeforeB).map((r) => [r.mode, r.target]),
+        generations: parkedB.generations - beforeB.generations,
+        previews: parkedB.previews - beforeB.previews,
+      },
+      {
+        dialogs: 0,
+        reducedMotion: true,
+        reservations: [["automatic", { kind: "place", placeKey: AUTO_KEY_B }]],
+        generations: 0,
+        previews: 1,
+      },
+      "ready review parks on the quiet line under reduced motion: no modal, no paid call, one automatic reservation and preview",
+    );
+    // Activate from the real Paint control: it adopts the parked review.
+    await element
+      .locator(".scene-head")
+      .filter({ hasText: AUTO_LOC_B })
+      .first()
+      .locator('[data-testid="paint-place"]')
+      .click();
+    const dialogB = element.locator('[data-testid="paint-dialog"]');
+    await dialogB.waitFor({ state: "visible", timeout: 10_000 });
+    await element
+      .locator('[data-testid="paint-prompt-review"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    const reviewDom = await element.evaluate((host) => {
+      const root = host.shadowRoot;
+      const dialog = root?.querySelector('[data-testid="paint-dialog"]');
+      const active = root?.activeElement;
+      return {
+        dialogs: root?.querySelectorAll('[data-testid="paint-dialog"]').length ?? 0,
+        layoutInert: root?.querySelector(".play-ui-layout")?.inert === true,
+        focusInDialog: Boolean(dialog && active && dialog.contains(active)),
+        otherModals:
+          root?.querySelectorAll('[data-testid="art-lightbox"], [data-testid="play-drawer"]').length ?? 0,
+      };
+    });
+    assert.deepEqual(
+      reviewDom,
+      { dialogs: 1, layoutInert: true, focusInDialog: true, otherModals: 0 },
+      "one top dialog over an inert background with focus inside",
+    );
+    await element.locator('[data-testid="paint-confirm-request"]').click();
+    await dialogB.waitFor({ state: "detached", timeout: 20_000 });
+    let focusAfter = null;
+    await waitForCondition(
+      async () => {
+        focusAfter = await element.evaluate((host) => {
+          const active = host.shadowRoot?.activeElement;
+          return {
+            inDialog: Boolean(active?.closest?.('[data-testid="paint-dialog"]')),
+            inSceneHead: Boolean(active?.closest?.(".scene-head")),
+          };
+        });
+        return !focusAfter.inDialog && focusAfter.inSceneHead;
+      },
+      5_000,
+      "focus returned to the real Paint control after the review closed",
+    );
+    assert.deepEqual(focusAfter, { inDialog: false, inSceneHead: true });
+    const bannerB = await waitNewBanner(assetA, false);
+    const afterB = await callSummary(page);
+    await waitForCondition(
+      async () => (await announceCount("Painting ready.")) === 1,
+      5_000,
+      "second generic announcement observed once",
+    );
+    assert.deepEqual(
+      {
+        fadeImages: bannerB.fadeImages,
+        animationName: bannerB.animationName,
+        announcements: await announceCount("Painting ready."),
+        generations: afterB.generations - beforeB.generations,
+        reservations: reservationRequests.length - resBeforeB,
+      },
+      { fadeImages: 0, animationName: "none", announcements: 1, generations: 1, reservations: 1 },
+      "confirmed review: instant unfaded commit under reduced motion, one more announcement, one generation, no duplicate job",
+    );
+    assert.deepEqual(
+      reservationRequests.filter((r) => r.mode === "automatic").map((r) => r.target?.placeKey ?? null),
+      [AUTO_KEY_A, AUTO_KEY_B],
+      "exactly the two dedicated automatic reservations, no duplicates",
+    );
+    results.automaticArt = {
+      manualReservationsAllManual: true,
+      subviewRoundTrip: { imageCalls: 0, newReservations: 0, repeatAnnouncements: 0 },
+      targets: [
+        {
+          placeKey: AUTO_KEY_A,
+          mode: "automatic",
+          requests: { reservations: 1, previews: 1, generations: 1 },
+          announcements: 1,
+          anchor: {
+            beforeTop: parked.top,
+            afterTop: settled.top,
+            tolerancePx: 3,
+            compensatingScrollPx: settled.scrollTop - parked.scrollTop,
+            focusKept: true,
+          },
+          fade: { fadeImages: fadeA.fadeImages, animationName: fadeA.animationName },
+        },
+        {
+          placeKey: AUTO_KEY_B,
+          mode: "automatic",
+          requests: { reservations: 1, previews: 1, generations: 1 },
+          announcements: 1,
+          reviewPark: "quiet ready-review line, no auto-opened modal",
+          reducedMotion: true,
+          reviewDom,
+          fadeImages: 0,
+          instantPresent: true,
+        },
+      ],
+    };
+  };
   try {
     await page.goto(ctx.engineBase + "/", { waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.dismissOnboarding(page);
@@ -327,6 +675,15 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
       20_000,
       "CP8 Play reader ready",
+    );
+    // Manual-proof isolation: the foundation staged automatic painting Off before this connection was saved.
+    const artAutoBeforeManual = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`,
+    );
+    assert.deepEqual(
+      [artAutoBeforeManual.status, artAutoBeforeManual.json?.artAuto?.paintAutomatically],
+      [200, false],
+      "CP8 manual proof runs with automatic painting Off",
     );
     // Linked portrait: exact prompt preview, mandatory review, one paid fake call.
     await setReview(page, true);
@@ -427,6 +784,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
       target: { kind: "person", id: cp7.correctionPersonId },
       framing: "three-quarter",
       referenceAssetId: null,
+      mode: "manual",
     });
     const correctionReferenceCount = (await callSummary(page)).last.referenceCount;
     const correctionReferenceCopy = await element
@@ -820,11 +1178,6 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     );
     // Double-rAF confirms the client processed the failure; the call-summary comparison proves no retry.
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-    await waitForCondition(
-      async () => (await callSummary(page)) !== null,
-      5_000,
-      "call summary readable after failed generation",
-    );
     assert.deepEqual(await callSummary(page), afterFailure, "no automatic paid retry follows failure");
     assert.equal(await currentPlaceAssetId(ctx, campaignId), assetBeforeMismatch);
     results.failureRetention = {
@@ -1079,6 +1432,14 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         );
       }
     }
+    // The manual proof is complete: every reservation so far was manual.
+    assert.ok(reservationRequests.length > 0, "manual proof reserved paintings");
+    assert.deepEqual(
+      [...new Set(reservationRequests.map((entry) => entry.mode))],
+      ["manual"],
+      "the manual proof created no automatic reservations",
+    );
+    await runAutomaticArtSequence();
     const art = await storedArt(ctx, campaignId, 1);
     assert.ok(art.assignments.length >= 2, "generated and manual assignments are append-only");
     results.noGenerationOnReentry = true;
@@ -1087,7 +1448,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     assert.deepEqual(pageErrors, [], "zero CP8 page errors");
     assert.deepEqual(consoleErrors, [], "zero unexpected CP8 console errors");
     results.summary =
-      "CP8 deterministic fake-seam proof passed: Tavola own-prompt review; stock preview mismatch passes generation while response mismatch discards; confirmed Close/Escape/Art Off discard cannot commit and a fresh target paints independently; restart heartbeat failure permits zero generation; linked and original portraits; measured place art; exact-place reuse; provider failure retention without automatic retry; neutral canvas failure; item 9: the default one-image person Paint reserves three-quarter and commits a figure/three-quarter asset from a tavola-figure 768x1152 request, and one real two-image sequence through the Tavola settings UI proves the two-image cost, head 768x960 commit first, full-body 768x1344 reserve naming the committed head with the exact head reference bytes in the second request, one generation in flight, the binding partial-failure copy with the head kept and no automatic retry, and a manual full-body-only retry that commits the second asset.";
+      "CP8 deterministic fake-seam proof passed: Tavola own-prompt review; stock preview mismatch passes generation while response mismatch discards; confirmed Close/Escape/Art Off discard cannot commit and a fresh target paints independently; restart heartbeat failure permits zero generation; linked and original portraits; measured place art; exact-place reuse; provider failure retention without automatic retry; neutral canvas failure; item 9: the default one-image person Paint reserves three-quarter and commits a figure/three-quarter asset from a tavola-figure 768x1152 request, and one real two-image sequence through the Tavola settings UI proves the two-image cost, head 768x960 commit first, full-body 768x1344 reserve naming the committed head with the exact head reference bytes in the second request, one generation in flight, the binding partial-failure copy with the head kept and no automatic retry, and a manual full-body-only retry that commits the second asset; item 2 C4: the manual proof ran with per-campaign automatic painting Off and created no automatic reservations, then one compact dedicated automatic sequence over two new exact-place targets proved automatic reserve mode with one fake generation each, banner installation, the generic 'Painting ready.' announcement exactly once with no repeat across a subview round trip, reading-anchor scroll compensation with focus kept, the completion insertion fade under normal motion with old art unfaded, and the reduced-motion ready-review line with no auto-opened modal, one top dialog over an inert background, focus return to the real Paint control, and an instant unfaded commit after confirmation.";
     await writeFile(
       path.join(ctx.evidenceDir, "cp8-art-generation.json"),
       JSON.stringify(results, null, 2) + "\n",

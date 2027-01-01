@@ -22,6 +22,8 @@ import {
   parseStoredData,
   readCampaignDetail,
   readStoredDocument,
+  restoreTavolaSettings,
+  snapshotTavolaSettings,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -428,11 +430,29 @@ export async function runCp7ArtProof(ctx) {
   let adminPage = null;
   let engineInAdminMode = false;
   let adminSecret = null;
+  let proofError = null;
+  // Manual-proof isolation (item 2 C4): the campaign copies the Tavola automatic-painting
+  // default Off at creation so no automatic reserve or banner interferes; prior settings
+  // restore in the finally block.
+  const settingsSnapshot = await snapshotTavolaSettings(ctx);
+  const settingsReadForOff = await ctx.api("/api/tavola/settings");
+  const automaticOffWrite = await ctx.api("/api/tavola/settings", {
+    method: "PUT",
+    body: {
+      ...settingsReadForOff.json?.settings,
+      paintAutomatically: false,
+      expectedRevision: settingsReadForOff.json?.revision ?? null,
+    },
+  });
+  assert.equal(
+    automaticOffWrite.status,
+    200,
+    `automatic-painting default Off write: ${automaticOffWrite.status}`,
+  );
   try {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
     await browserProof.backToCampaigns(page);
-    // No global-defaults reset: this flow picks connections explicitly; others restore in finally.
     await browserProof.newCampaignViaUi(page);
     const costCopy = (
       (await element.locator('[data-testid="setup-art-cost-copy"]').textContent()) ?? ""
@@ -548,6 +568,19 @@ export async function runCp7ArtProof(ctx) {
     const nerissaId = nerissa.id;
     const hiddenNpcId = hiddenNpc.id;
     ctx.assertions?.record("cp7_art.creation", "pass");
+    // Manual-proof isolation: the campaign document copied the staged Off default at creation.
+    const artAutoAtCreation = await ctx.api(
+      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`,
+    );
+    assert.deepEqual(
+      [
+        artAutoAtCreation.status,
+        artAutoAtCreation.json?.artAuto?.paintAutomatically,
+        artAutoAtCreation.json?.artAuto?.claims,
+      ],
+      [200, false, []],
+      "CP7 campaign automatic painting is Off from creation with no claims",
+    );
 
     // Part 2: Settings shared Art foundation + real player/NPC owner link controls.
     await browserProof.openCampaignTab(page, "settings");
@@ -752,7 +785,6 @@ export async function runCp7ArtProof(ctx) {
     // Dirty NPC unlink survives a correction head change that filters NPC out of public map while dirty.
     // Link Bram first and save so Bram is linked and introduced on current head.
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
-    await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
     const expectedBramValue = ownerOptionValue({ kind: "character", id: charB.id });
     await waitForCondition(
       async () =>
@@ -923,7 +955,7 @@ export async function runCp7ArtProof(ctx) {
       return undefined;
     });
     await browserProof.backToCampaigns(page);
-    // No global-defaults reset: the Narrator connection is picked explicitly.
+    // The Narrator connection is picked explicitly; the staged automatic-painting default stays Off.
     await browserProof.newCampaignViaUi(page);
     await browserProof.fillSetupFields(page, {
       title: "The Solo Quay Watch",
@@ -2440,6 +2472,22 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(normalCheck.status, 200, "normal loopback access restored after admin-secret phase");
     ctx.assertions?.record("cp7_art.admin_media", "pass");
     provider.clearReplyOverride();
+    // Manual-proof isolation: the whole manual proof ran with automatic painting Off.
+    const artAutoAtEnd = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
+    assert.deepEqual(
+      [
+        artAutoAtEnd.status,
+        artAutoAtEnd.json?.artAuto?.paintAutomatically,
+        artAutoAtEnd.json?.artAuto?.claims,
+      ],
+      [200, false, []],
+      "manual proof kept automatic painting Off and created no automatic claims",
+    );
+    results.manualArtAutoIsolation = {
+      paintAutomatically: false,
+      claims: 0,
+      defaultStagedOffBeforeCreation: true,
+    };
     assert.deepEqual(pageErrors, [], "zero page errors across CP7 proof");
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
     results.summary =
@@ -2495,11 +2543,21 @@ export async function runCp7ArtProof(ctx) {
     // Capture failure evidence while the CP7 contexts are still open; the
     // finally below closes them before the runner's step-level capture, which
     // would otherwise see only closed pages. The runner reuses this evidence instead of capturing again.
+    proofError = error;
     await captureFlowFailure(ctx, "cp7-art proof", error);
     throw error;
   } finally {
     provider.clearReplyOverride();
     provider.clearSpeakerReply();
+    try {
+      await restoreTavolaSettings(ctx, settingsSnapshot);
+    } catch (restoreError) {
+      if (!proofError) throw restoreError;
+      console.error(
+        "CP7 settings restore failed:",
+        restoreError instanceof Error ? restoreError.message : restoreError,
+      );
+    }
     if (adminContext) await adminContext.close().catch(() => undefined);
     await cp7Context.close().catch(() => undefined);
     watchConsole = false;
@@ -2622,6 +2680,18 @@ export async function setupCp8ArtFoundation(ctx) {
     );
     // The scripted opening carries known NPCs and one hidden NPC, all present in the opening scene.
     const detail = await readCampaignDetail(ctx, campaignId);
+    // Manual-proof isolation (item 2 C4): per-campaign automatic painting Off by direct
+    // API fixture setup with the current CAS, before the proof selects the Image connection.
+    const artAutoRead = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
+    const artAutoOff = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`, {
+      method: "PUT",
+      body: { expectedRevision: artAutoRead.json?.revision, paintAutomatically: false, stopped: null },
+    });
+    assert.deepEqual(
+      [artAutoOff.status, artAutoOff.json?.artAuto?.paintAutomatically],
+      [200, false],
+      "foundation campaign automatic painting Off before the Image connection is selected",
+    );
     const openingNpcs = detail.headTurn?.stateAfter?.npcs ?? [];
     const linked = openingNpcs.find((npc) => npc.name === "Nerissa Vale" && npc.knownToPlayer === true);
     const hidden = openingNpcs.find((npc) => npc.knownToPlayer === false);
@@ -2670,6 +2740,7 @@ export async function setupCp8ArtFoundation(ctx) {
     );
     return {
       campaignId,
+      cardId: card.id,
       linkedPersonId: linked.id,
       correctionPersonId: hidden.id,
       correctionHeadArtSourceVerified: {
