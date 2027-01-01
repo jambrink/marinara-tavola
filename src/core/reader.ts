@@ -309,6 +309,11 @@ export interface ReaderPersonPosition {
   paragraphIndex: number;
   kind: "introduced" | "arrives";
   label: string;
+  // True when this Turn's public state knows the person (knownToPlayer).
+  // Introduced positions are known by construction; arrival positions carry
+  // the arrival Turn's known state. Never a name: label safety is unchanged,
+  // so an unknown person's name never reaches the client through this flag.
+  known: boolean;
 }
 
 // Derives the introduction and arrival positions for one reader page under
@@ -346,6 +351,7 @@ export function readerPersonPositions(
             paragraphIndex,
             kind: "introduced",
             label: npc.name,
+            known: npc.knownToPlayer === true,
           });
         }
       }
@@ -365,6 +371,7 @@ export function readerPersonPositions(
             paragraphIndex,
             kind: "arrives",
             label,
+            known: npc.knownToPlayer === true,
           });
         }
       }

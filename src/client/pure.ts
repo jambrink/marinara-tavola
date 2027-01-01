@@ -2813,20 +2813,22 @@ export function shortPlaceLabel(text: string): string {
   return full;
 }
 
-// The action for one introduction/arrival presence chip. A chip for a person
-// the player knows is always actionable: the person drawer when this Turn's
-// Here & Now lists the person, otherwise the Records People entry (the drawer
-// reads its known state from Here & Now, which lists present people only, so
-// an absent known person would show there as name-not-known). An introduced
-// position exists only on a Turn whose public state knows the person and
-// always carries their name, so it is known by construction. Unknown-name
-// people without a Here & Now entry stay plain.
+// The action for one introduction/arrival presence chip. A chip listed in
+// this Turn's Here & Now keeps the existing person drawer (for known and
+// unknown people alike). A chip not listed there is actionable exactly when
+// the position's public known flag says the player knows the person: it opens
+// the Records People entry, because the person drawer reads its known state
+// from Here & Now, which lists present people only, so an absent known person
+// would show there as name-not-known. Unknown-name people stay plain.
+// Introduced positions are known by construction; arrival positions carry the
+// arrival Turn's knownToPlayer state, so every known person's chip is
+// actionable and no unknown person's name is ever exposed by the action.
 export function presenceChipAction(input: {
-  kind: "introduced" | "arrives";
+  known: boolean;
   listedInHereNow: boolean;
 }): "person" | "records" | "static" {
   if (input.listedInHereNow) return "person";
-  return input.kind === "introduced" ? "records" : "static";
+  return input.known ? "records" : "static";
 }
 
 export interface ActAction {

@@ -5342,14 +5342,14 @@ test("short place label cuts at the first comma outside quotes", () => {
 });
 
 test("presence chip action opens known people and leaves unknown names plain", () => {
-  // Listed in Here & Now keeps the existing person drawer for both kinds.
-  assert.equal(presenceChipAction({ kind: "introduced", listedInHereNow: true }), "person");
-  assert.equal(presenceChipAction({ kind: "arrives", listedInHereNow: true }), "person");
-  // An introduced person is known by construction; absent from Here & Now the
-  // chip opens the Records People entry instead of staying static.
-  assert.equal(presenceChipAction({ kind: "introduced", listedInHereNow: false }), "records");
-  // An absent arrival keeps an unknown name plain.
-  assert.equal(presenceChipAction({ kind: "arrives", listedInHereNow: false }), "static");
+  // Listed in Here & Now keeps the existing person drawer, known or not.
+  assert.equal(presenceChipAction({ known: true, listedInHereNow: true }), "person");
+  assert.equal(presenceChipAction({ known: false, listedInHereNow: true }), "person");
+  // Not listed in Here & Now: a known person — an introduced chip (known by
+  // construction) or a known arrival — opens the Records People entry.
+  assert.equal(presenceChipAction({ known: true, listedInHereNow: false }), "records");
+  // Not listed and unknown: an unknown-name arrival stays plain.
+  assert.equal(presenceChipAction({ known: false, listedInHereNow: false }), "static");
 });
 
 test("NPC correction edits and clears knows as a line list", () => {

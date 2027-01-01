@@ -737,12 +737,16 @@ export function turnView(
 }
 
 // One introduction or arrival position on a reader page. The label never
-// carries a name before the person's introduction.
+// carries a name before the person's introduction. known is the position
+// Turn's public known state (knownToPlayer): introduced positions are known
+// by construction, arrival positions carry the arrival Turn's value. It is a
+// boolean only — no name, role, or other NPC data travels with it.
 export interface ReaderPersonPositionView {
   npcId: string;
   paragraphIndex: number;
   kind: "introduced" | "arrives";
   label: string;
+  known: boolean;
 }
 
 // The paged reader Turn view. An explicit allow-list: identity, prose and

@@ -4675,7 +4675,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         {positions.map((pos, index) => {
           const herePerson = turn.hereNow.people.find((person) => person.id === pos.npcId);
           const chipAction = presenceChipAction({
-            kind: pos.kind,
+            known: pos.known,
             listedInHereNow: herePerson !== undefined,
           });
           const portraitView =

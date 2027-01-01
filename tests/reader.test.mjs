@@ -317,6 +317,7 @@ test("readerPersonPositions emits first-chain-Turn markers exactly once with anc
   assert.equal(introduced[0].turnId, "t2");
   assert.equal(introduced[0].label, "Mara Quell");
   assert.equal(introduced[0].paragraphIndex, 0);
+  assert.equal(introduced[0].known, true, "an introduction is known by construction");
   // The arrival at the opening is skipped (opening Turns carry no arrival).
   assert.equal(mid.filter((position) => position.kind === "arrives").length, 0);
 
@@ -372,6 +373,9 @@ test("same-Turn arrival before the name keeps a name-free label (r20)", () => {
   assert.equal(arrival.paragraphIndex, 1, "arrival at the quote paragraph");
   assert.equal(arrival.label, "Cloaked figure", "name-free role before the name position");
   assert.equal(arrival.label.includes("Mara"), false);
+  // The known flag carries the Turn's knownToPlayer state, independent of
+  // label safety: this arrival is known but its name is not safe yet.
+  assert.equal(arrival.known, true);
   const introduced = positions.find((position) => position.kind === "introduced");
   assert.ok(introduced);
   assert.equal(introduced.paragraphIndex, 2, "introduction at the name paragraph");
@@ -393,6 +397,7 @@ test("same-Turn arrival before the name keeps a name-free label (r20)", () => {
   assert.ok(afterArrival);
   assert.equal(afterArrival.paragraphIndex, 1);
   assert.equal(afterArrival.label, "Mara Quell", "name safe at/after its first position");
+  assert.equal(afterArrival.known, true);
 
   // An arrival in an earlier Turn than the name keeps the fallback label.
   const earlierTurn = [
@@ -417,6 +422,7 @@ test("same-Turn arrival before the name keeps a name-free label (r20)", () => {
   assert.ok(earlierArrival);
   assert.equal(earlierArrival.turnId, "t1");
   assert.equal(earlierArrival.label, "Cloaked figure");
+  assert.equal(earlierArrival.known, false, "an unknown arrival carries known: false");
 });
 
 test("readerHereNow keeps unknown present people visible with safe labels", () => {
@@ -847,7 +853,9 @@ function wellFormedTurn(overrides = {}) {
       learned: [],
       carrying: [],
     },
-    introductions: [{ npcId: "npc:1", paragraphIndex: 0, kind: "introduced", label: "Mara Quell" }],
+    introductions: [
+      { npcId: "npc:1", paragraphIndex: 0, kind: "introduced", label: "Mara Quell", known: true },
+    ],
     bookmarked: false,
     bookmarkRevision: null,
     ...overrides,
@@ -1167,6 +1175,13 @@ test("parseReaderPage validates every nested field the reader and formatter cons
       turns: [
         wellFormedTurn({
           introductions: [{ npcId: "npc:1", paragraphIndex: -1, kind: "arrives", label: "x" }],
+        }),
+      ],
+    }),
+    wellFormedPage({
+      turns: [
+        wellFormedTurn({
+          introductions: [{ npcId: "npc:1", paragraphIndex: 0, kind: "arrives", label: "x" }],
         }),
       ],
     }),

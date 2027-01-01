@@ -288,6 +288,7 @@ export async function getReaderPage(
           paragraphIndex: position.paragraphIndex,
           kind: position.kind,
           label: position.label,
+          known: position.known,
         });
         positionsByTurn.set(position.turnId, list);
       }

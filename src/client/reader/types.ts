@@ -43,6 +43,10 @@ export interface ReaderPersonPositionView {
   paragraphIndex: number;
   kind: "introduced" | "arrives";
   label: string;
+  // The position Turn's public known state (knownToPlayer). Introduced
+  // positions are known by construction; arrival positions carry the arrival
+  // Turn's value. A boolean only — never a name or other NPC data.
+  known: boolean;
 }
 
 export interface ReaderTurnView {
@@ -298,11 +302,13 @@ function parsePosition(value: unknown): ReaderPersonPositionView | null {
   if (!isInteger(value.paragraphIndex) || value.paragraphIndex < 0) return null;
   if (value.kind !== "introduced" && value.kind !== "arrives") return null;
   if (typeof value.label !== "string" || value.label.length === 0) return null;
+  if (typeof value.known !== "boolean") return null;
   return {
     npcId: value.npcId,
     paragraphIndex: value.paragraphIndex,
     kind: value.kind,
     label: value.label,
+    known: value.known,
   };
 }
 

@@ -215,10 +215,16 @@ export function HereNowDrawerBody({
   const unknownNote = playerName.trim() ? `Name not known to ${playerName}` : "Name not known";
   const playerPortrait = artEnabled ? portraits["player"] : undefined;
   const playerUrls = playerPortrait?.urls ?? [];
+  const locationLabel = shortPlaceLabel(turn.scene.location);
 
   return (
     <div className="here-now-panel" data-turn-id={turn.id} data-testid="here-now-panel">
-      <p className="drawer-loc">{turn.scene.location}</p>
+      <p
+        className="drawer-loc"
+        title={locationLabel === turn.scene.location ? undefined : turn.scene.location}
+      >
+        {locationLabel}
+      </p>
       <p className="drawer-meta">
         {timeLabel(turn.scene.time)} · {chapterCombinedTitle(ref.story, ref.chapter)}
       </p>
