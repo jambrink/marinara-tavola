@@ -68,6 +68,7 @@ import {
   commitArtJob,
   getCampaignArtPool,
   heartbeatArtJob,
+  releaseArtJob,
   reserveArtJob,
 } from "./art-jobs.ts";
 import { BackupManager } from "./backup.ts";
@@ -2551,6 +2552,10 @@ export class TavolaService {
 
   async handleHeartbeatArtJob(campaignId: unknown, jobId: unknown, body: unknown): Promise<RouteResult> {
     return heartbeatArtJob(this.artHost(), campaignId, jobId, body);
+  }
+
+  async handleReleaseArtJob(campaignId: unknown, jobId: unknown, body: unknown): Promise<RouteResult> {
+    return releaseArtJob(this.artHost(), campaignId, jobId, body);
   }
 
   async handleCommitArtJob(campaignId: unknown, jobId: unknown, body: unknown): Promise<RouteResult> {

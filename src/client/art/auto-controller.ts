@@ -107,6 +107,10 @@ export interface AutoControllerDeps {
     options: PaintReserveOptions,
   ) => Promise<ArtJobStart>;
   heartbeat: (job: ArtJobStart) => Promise<void>;
+  /** Releases a byte-less automatic reservation so the server frees the
+   *  one-reservation slot immediately. Only automatic-mode rows with no paid
+   *  work are released server-side; a refusal fails closed. */
+  releaseAutomatic: (job: ArtJobStart) => Promise<void>;
   preview: (job: ArtJobStart) => Promise<unknown>;
   generate: (job: ArtJobStart) => Promise<GeneratedPaintingImage>;
   commitAtRevision: (job: ArtJobStart, image: string, revision: number) => Promise<ArtCommitResult>;
@@ -347,6 +351,7 @@ export class AutomaticPaintController {
   private disposed = false;
   private detached = false;
   private paidCallsInFlight = 0;
+  private pendingRelease = false;
   private refreshEpoch = 0;
   private heartbeatTimer: unknown = null;
   // Same-head cache of settled targets. The durable truth is the chain-scoped
@@ -627,15 +632,16 @@ export class AutomaticPaintController {
       if (!this.isRecordCurrent(record)) return;
       const detail = paintCauseMessage(cause);
       if (commitFailureCanRetry(cause)) {
-        // Transient or CAS: stay held with the same job and bytes.
-        record.disposition = "held";
-        this.setTargetStatus(record, {
+        // Transient or CAS: stay held with the same job and bytes through the
+        // shared parkHeld path, which stops the heartbeat so the reservation
+        // frees at its TTL. The next Save revalidates and retries the same
+        // bytes with no generation.
+        this.parkHeld(record, job, image, {
           kind: record.headAssetId !== null ? "two_image_partial" : "commit_failed",
           message: record.headAssetId !== null ? AUTO_COPY.twoImagePartial : AUTO_COPY.commitFailed,
           actionLabel: AUTO_COPY.commitFailedAction,
           detail,
         });
-        this.emit();
         return;
       }
       // Permanent refusal (invalid, target changed, mismatched bytes): no endless
@@ -792,7 +798,7 @@ export class AutomaticPaintController {
   // --- Pump ------------------------------------------------------------------
 
   private requestPump(): void {
-    if (this.disposed || this.detached) return;
+    if (this.disposed || this.detached || this.pendingRelease) return;
     this.pumpQueued = true;
     if (this.pumping) return;
     this.pumping = true;
@@ -1448,10 +1454,39 @@ export class AutomaticPaintController {
       // The head moved on mid-run. Surface the outcome on the target's own
       // status line (visible at its Paint control) and through the live
       // region, once. A committed head is preserved; a skipped full body says
-      // so honestly.
+      // so honestly. Any byte-less automatic reservation is released before
+      // re-planning so the next reserve does not get busy against our own
+      // released record.
       const partial = this.isPartialFullBody(record, record.stepIndex, record.headAssetId);
       const message = partial ? AUTO_COPY.fullBodySkippedAfterHead : AUTO_COPY.headChangedAfterReview;
       this.notice = { kind: "head_changed", message };
+      const releaseJob = job !== null && !record.manual && record.retainedImage === null ? job : null;
+      if (releaseJob !== null) {
+        this.pendingRelease = true;
+        try {
+          await this.deps.releaseAutomatic(releaseJob);
+        } catch {
+          // Release failed: fail closed. Clear with status but do not pump.
+          this.pendingRelease = false;
+          if (this.isRecordCurrent(record)) {
+            this.clearCurrent(record);
+            this.targetStatuses[autoTargetKey(record.target)] = {
+              kind: partial ? "two_image_partial" : "halted",
+              target: record.target,
+              personName: this.personNameFor(record.target),
+              message,
+              actionLabel: null,
+              detail: null,
+              startedAt: null,
+            };
+            this.announceWith(message);
+            this.emit();
+          }
+          return;
+        }
+        this.pendingRelease = false;
+      }
+      if (!this.isRecordCurrent(record)) return;
       this.clearCurrent(record);
       this.targetStatuses[autoTargetKey(record.target)] = {
         kind: partial ? "two_image_partial" : "halted",
@@ -1763,31 +1798,72 @@ export class AutomaticPaintController {
 
   // A new head Turn (a new Turn or a sibling line) resets the in-memory per-target
   // cache: every target is re-evaluated and the chain-scoped server claims decide
-  // durable suppression. A byte-less halted or paused record with no durable stop
-  // clears on the head change: its status line stays as honest history, any
-  // byte-less reservation is released safely (the heartbeat is already stopped,
-  // so the server frees it at the normal TTL), and the pump re-plans under the
+  // The job whose server reservation may still be live and byte-less for this
+  // record: the active job, or the failed step's retained job. Null when no
+  // reservation could be occupying the book — retained paid bytes, manual
+  // mode, or no job at all all mean no automatic release is attempted.
+  private byteLessJobFor(record: RunRecord): ArtJobStart | null {
+    if (record.retainedImage !== null) return null; // paid bytes retained: never release
+    if (record.manual) return null; // manual reservations are not auto-released
+    return record.job ?? record.failure?.job ?? null;
+  }
+
+  // durable suppression. A byte-less halted, paused, or ready_review record
+  // with no durable stop clears on the head change: its status line stays as
+  // honest history, any byte-less automatic reservation is RELEASED through
+  // the narrow server seam before re-planning (so the next reserve does not
+  // get busy against our own released record), and the pump re-plans under the
   // new head. Durable stops and retained-image recovery are preserved.
+  //
+  // The record clears SYNCHRONOUSLY so a racing user action (Confirm, Save)
+  // sees no record and no-ops; the release completes async and only then does
+  // the pump run. A release failure fails closed: no pump, no new paid work —
+  // the reservation expires at its TTL and a future context update re-plans.
   private onHeadChanged(): void {
     this.settled.clear();
     const record = this.current;
+    let clearedKey: string | null = null;
     if (record !== null) {
       const hasRetainedBytes = record.retainedImage !== null;
       const hasDurableStop = record.stopRecorded || (this.context?.artAuto?.artAuto.stopped ?? null) !== null;
       const isClearable =
-        (record.disposition === "halted" || record.disposition === "paused") &&
+        (record.disposition === "halted" ||
+          record.disposition === "paused" ||
+          record.disposition === "ready_review") &&
         !hasRetainedBytes &&
         !hasDurableStop;
       if (isClearable) {
-        // Keep the failure status as history (action label stripped), release
-        // the record, and let the pump re-plan under the new head.
+        const job = this.byteLessJobFor(record);
+        clearedKey = autoTargetKey(record.target);
+        this.notice = { kind: "head_changed", message: AUTO_COPY.headChangedAfterReview };
         this.clearCurrent(record, true);
+        if (job !== null) {
+          this.pendingRelease = true;
+          void this.releaseThenPump(job);
+        }
       }
     }
-    const keepKey = this.current !== null ? autoTargetKey(this.current.target) : null;
+    const keepKey = this.current !== null ? autoTargetKey(this.current.target) : clearedKey;
     for (const key of Object.keys(this.targetStatuses)) {
       if (key !== keepKey) delete this.targetStatuses[key];
     }
+  }
+
+  // Releases a byte-less automatic reservation, then re-plans. On release
+  // failure the pump does not run: the reservation expires at its TTL and a
+  // future context update re-plans. No paid work starts against a potentially
+  // busy server.
+  private async releaseThenPump(job: ArtJobStart): Promise<void> {
+    try {
+      await this.deps.releaseAutomatic(job);
+    } catch {
+      this.pendingRelease = false;
+      this.emit();
+      return;
+    }
+    this.pendingRelease = false;
+    this.emit();
+    this.requestPump();
   }
 
   // Caches a settlement only while the head still matches the run's planning head;
@@ -1798,9 +1874,12 @@ export class AutomaticPaintController {
   }
 
   // Clears the record and its target status line. With keepFailureHistory, a
-  // durable failure kind (generation, partial, connection, commit) stays on the
-  // target as honest history, but its action label is stripped: the action
-  // belonged to the cleared record and must not remain as a dead button.
+  // durable failure kind (generation, partial, connection, commit, halted,
+  // paused) stays on the target as honest history, but its action label is
+  // stripped: the action belonged to the cleared record and must not remain as
+  // a dead button. The history kind comes from the record's failure when one
+  // exists, else from the status line's own kind, so a paused or ready-review
+  // record with no FailureRecord still keeps its visible status.
   private clearCurrent(record: RunRecord, keepFailureHistory = false): void {
     this.stopHeartbeat();
     record.job = null;
@@ -1810,9 +1889,15 @@ export class AutomaticPaintController {
     if (review !== null) review.resolve(false);
     if (this.current === record) this.current = null;
     const key = autoTargetKey(record.target);
-    if (keepFailureHistory && record.failure !== null && FAILURE_HISTORY_KINDS.has(record.failure.kind)) {
-      const status = this.targetStatuses[key];
-      if (status !== undefined) this.targetStatuses[key] = { ...status, actionLabel: null };
+    const status = this.targetStatuses[key];
+    const historyKind = record.failure?.kind ?? status?.kind ?? null;
+    if (
+      keepFailureHistory &&
+      status !== undefined &&
+      historyKind !== null &&
+      FAILURE_HISTORY_KINDS.has(historyKind)
+    ) {
+      this.targetStatuses[key] = { ...status, actionLabel: null };
     } else {
       delete this.targetStatuses[key];
     }

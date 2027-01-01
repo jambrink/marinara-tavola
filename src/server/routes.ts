@@ -201,6 +201,13 @@ export function tavolaWebRoutes(service: TavolaService): CapabilityWebRoute[] {
     },
     {
       method: "POST",
+      path: "/campaigns/:id/art/jobs/:jobId/release",
+      handler: wrap((context) =>
+        service.handleReleaseArtJob(context.params.id, context.params.jobId, context.body),
+      ),
+    },
+    {
+      method: "POST",
       path: "/campaigns/:id/art/jobs/:jobId/commit",
       bodyLimit: ART_COMMIT_BODY_MAX_BYTES,
       handler: wrap((context) =>

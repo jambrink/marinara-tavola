@@ -6,6 +6,7 @@ import {
   getCampaignArt,
   heartbeatArtJob,
   putArtAuto,
+  releaseArtJob,
   reserveArtJob,
   reserveAutomaticArtJob,
   type ArtAutoPutInput,
@@ -40,6 +41,7 @@ export interface AutoRootApi {
     options: PaintReserveOptions,
   ) => Promise<ArtJobStart>;
   heartbeat: (campaignId: string, jobId: string) => Promise<void>;
+  releaseAutomatic: (campaignId: string, jobId: string) => Promise<void>;
   preview: (request: ArtJobStart["request"]) => Promise<unknown>;
   generate: (request: ArtJobStart["request"]) => Promise<GeneratedPaintingImage>;
   commit: (campaignId: string, jobId: string, image: string, revision: number) => Promise<ArtCommitResult>;
@@ -61,6 +63,7 @@ export const realAutoRootApi: AutoRootApi = {
       referenceAssetId: options.referenceAssetId,
     }),
   heartbeat: (campaignId, jobId) => heartbeatArtJob(campaignId, jobId),
+  releaseAutomatic: (campaignId, jobId) => releaseArtJob(campaignId, jobId),
   preview: (request) => engineImageGateway.preview(request),
   generate: (request) => engineImageGateway.generate(request),
   commit: (campaignId, jobId, image, revision) => commitArtJob(campaignId, jobId, image, revision),
@@ -95,6 +98,7 @@ export function createAutoControllerDeps(
       api.reserveAutomatic(campaignId, target, atTurnId, options),
     reserveManual: (target, atTurnId, options) => api.reserveManual(campaignId, target, atTurnId, options),
     heartbeat: (job) => api.heartbeat(campaignId, job.jobId),
+    releaseAutomatic: (job) => api.releaseAutomatic(campaignId, job.jobId),
     preview: (job) => api.preview(job.request),
     generate: (job) => api.generate(job.request),
     commitAtRevision: (job, image, revision) => api.commit(campaignId, job.jobId, image, revision),

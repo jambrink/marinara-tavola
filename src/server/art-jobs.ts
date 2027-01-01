@@ -187,6 +187,23 @@ export class ArtReservationBook {
     return true;
   }
 
+  // Narrow release seam for byte-less automatic reservations. It removes an
+  // automatic-mode reservation that was returned to a client but never
+  // received paid image bytes: still in the reserved phase, no payload hash,
+  // no decoded image, no commit. Heartbeats are allowed (the client kept the
+  // reservation alive while parked). Manual reservations and any reservation
+  // with paid work (pending or committed) are refused, so a paid image is
+  // never dropped. Claims stay append-only and unchanged.
+  releaseAutomatic(campaignId: string, jobId: string): boolean {
+    const row = this.rows.get(campaignId);
+    if (!row || row.jobId !== jobId) return false;
+    if (row.mode !== "automatic") return false;
+    if (row.phase !== "reserved") return false;
+    if (row.payloadHash !== null || row.decoded !== null || row.committed !== null) return false;
+    this.rows.delete(campaignId);
+    return true;
+  }
+
   reservedPaths(campaignId: string): Set<string> {
     const paths = new Set<string>();
     const now = this.now();
@@ -912,6 +929,37 @@ export async function heartbeatArtJob(
       "This painting reservation expired. Reserve again before requesting another image.",
     );
   return { status: 200, body: { jobId, expiresAt: new Date(row.expiresAtMs).toISOString() } };
+}
+
+// Releases a byte-less automatic reservation so the one-reservation server
+// frees up immediately instead of at the TTL. Only automatic-mode rows still
+// in the reserved phase with no payload or commit are released; manual
+// reservations and any row with paid work are refused. Claims are append-only
+// and unchanged. The client uses this before re-planning on a head change so
+// the next reserve does not get busy against the released record.
+export async function releaseArtJob(
+  host: ArtHost,
+  campaignId: unknown,
+  jobId: unknown,
+  body: unknown,
+): Promise<RouteResult> {
+  if (jsonByteLength(body) > 1024) return bodyTooLarge();
+  const checked = plainBodyValidator(body, []);
+  if (!checked.ok || checked.issues.length > 0) return invalidBodyResult(checked.issues);
+  if (typeof campaignId !== "string" || !isValidCampaignId(campaignId) || !isValidArtAssetId(jobId)) {
+    return invalidBodyResult([{ path: "jobId", code: "jobId.invalid", message: "" }]);
+  }
+  if (!host.reservations)
+    return artError(503, ROUTE_ERROR_CODES.internal, "Painting is not available on this Engine.");
+  const released = host.reservations.releaseAutomatic(campaignId, jobId);
+  if (!released) {
+    return artError(
+      409,
+      ROUTE_ERROR_CODES.conflict,
+      "This painting reservation cannot be released. It may have already received an image, been committed, or expired.",
+    );
+  }
+  return { status: 200, body: { jobId, released: true } };
 }
 
 function payloadHash(bytes: Uint8Array): string {

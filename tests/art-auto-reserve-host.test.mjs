@@ -378,3 +378,46 @@ test("a thrown claim append writes no claim, fails honestly, and discards its ne
   // The discarded reservation blocks nothing: an immediate manual reserve wins.
   ok(await reserve(host, cid, body), 201);
 });
+
+test("release frees a byte-less automatic reservation immediately; manual and paid rows are refused", async (t) => {
+  const { host, clock, cid, turnId, location, npcId } = await seed(t);
+  const placeBody = { target: place(location), atTurnId: turnId };
+  const npcBody = { target: person(npcId), atTurnId: turnId };
+
+  // A byte-less automatic reservation releases immediately: the next reserve
+  // succeeds without waiting for the TTL.
+  const auto = await autoReserve(host, cid, placeBody);
+  ok(auto, 201, { mode: "automatic" });
+  const autoJobId = auto.body.jobId;
+  const claimsBefore = await claims(host, cid);
+  assert.equal(claimsBefore.length, 1, "the automatic claim was recorded");
+  ok(await host.invoke("POST", jobUrl(cid, autoJobId, "/release"), {}), 200, { released: true });
+  // Claims are append-only and unchanged by the release.
+  assert.deepEqual(await claims(host, cid), claimsBefore, "claims unchanged by release");
+  // The slot is free: an immediate manual reserve succeeds (not busy).
+  const manual = await reserve(host, cid, { target: person("player"), atTurnId: turnId });
+  ok(manual, 201);
+
+  // A manual reservation is refused: the release seam is automatic-only.
+  const manualJobId = manual.body.jobId;
+  ok(await host.invoke("POST", jobUrl(cid, manualJobId, "/release"), {}), 409, { error: C.conflict });
+
+  // Let the manual reservation expire, then reserve a different automatic
+  // target (the place claim from above still matches the place target).
+  clock.now += 200;
+  const auto2 = await autoReserve(host, cid, npcBody);
+  ok(auto2, 201, { mode: "automatic" });
+  const auto2JobId = auto2.body.jobId;
+  // Commit moves the row past "reserved"; release is then refused.
+  const commitRes = await host.invoke("POST", jobUrl(cid, auto2JobId, "/commit"), {
+    image: PNG_A,
+    expectedRevision: auto2.body.expectedRevision,
+  });
+  ok(commitRes, 200);
+  ok(await host.invoke("POST", jobUrl(cid, auto2JobId, "/release"), {}), 409, { error: C.conflict });
+
+  // An unknown job id is refused honestly.
+  ok(await host.invoke("POST", jobUrl(cid, "aaaaaaaa-0000-4000-8000-ffffffffffff", "/release"), {}), 409, {
+    error: C.conflict,
+  });
+});

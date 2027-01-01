@@ -144,6 +144,7 @@ function makeRig(script = {}) {
     reserveAuto: [],
     reserveManual: [],
     heartbeat: [],
+    releaseAutomatic: [],
     preview: [],
     generate: [],
     commit: [],
@@ -280,6 +281,17 @@ function makeRig(script = {}) {
           throw new Error("This painting reservation expired.");
         }
         book.expiresAtMs = clockMs + EXPIRES_MS;
+      }
+    }),
+    releaseAutomatic: track(async (job) => {
+      calls.releaseAutomatic.push(job.jobId);
+      if (script.releaseAutomaticError) throw script.releaseAutomaticError;
+      if (script.releaseAutomaticDeferred && calls.releaseAutomatic.length === 1) {
+        await script.releaseAutomaticDeferred.promise;
+      }
+      if (script.oneReservation === true && book.jobId === job.jobId) {
+        book.jobId = null;
+        book.expiresAtMs = 0;
       }
     }),
     preview: track(async (job) => {
@@ -1877,4 +1889,157 @@ test("detach during a non-paid state disposes immediately", async () => {
   halted.controller.detach();
   await waitForQuiescence(halted);
   assert.equal(halted.controller.getState().phase, "disposed");
+});
+
+// --- Safe release of byte-less automatic reservations on head change --------
+
+test("head change releases the byte-less reservation before re-planning: next reserve succeeds, not busy", async () => {
+  const rig = makeRig({ oneReservation: true });
+  // Two targets: place and player. The place parks at ready_review holding the
+  // one reservation; the player is next in the queue.
+  rig.server.artView = artView({ portraits: { "npc:1": portrait(["u"]) } });
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.releaseAutomatic.length, 0, "no release before the head change");
+  // A new Turn arrives. The parked ready_review record is byte-less: the
+  // controller releases its automatic reservation before re-planning.
+  rig.live.reviewBeforeSend = false;
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    portraits: { "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  // The release happened exactly once for the parked job.
+  assert.equal(rig.calls.releaseAutomatic.length, 1, "the byte-less reservation was released");
+  assert.equal(rig.calls.releaseAutomatic[0], "job-1");
+  // The next target's reserve succeeded (not busy) because the release freed
+  // the one-reservation slot before the pump re-planned.
+  assert.ok(rig.calls.reserveAuto.length >= 2, "the next target reserved after the release");
+  const busyErrors = rig.calls.reserveAuto.filter((call) => call.error?.mapped?.code === "busy");
+  assert.equal(busyErrors.length, 0, "no reserve hit busy after the release");
+});
+
+test("deferred release blocks the pump until it settles: no reserve before release completes", async () => {
+  const releaseDeferred = deferred();
+  const rig = makeRig({ oneReservation: true, releaseAutomaticDeferred: releaseDeferred });
+  rig.server.artView = artView({ portraits: { "npc:1": portrait(["u"]) } });
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  const reservesBefore = rig.calls.reserveAuto.length;
+  // Head change starts the release but it is deferred.
+  rig.live.reviewBeforeSend = false;
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    portraits: { "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  // Let several microtask rounds pass: the pump must NOT start a new reserve
+  // while the release is still in flight.
+  for (let index = 0; index < 20; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(rig.calls.reserveAuto.length, reservesBefore, "no new reserve while the release is in flight");
+  assert.equal(rig.calls.releaseAutomatic.length, 1, "the release was started");
+  // The release completes: the pump re-plans and the next reserve succeeds.
+  releaseDeferred.resolve();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.ok(rig.calls.reserveAuto.length > reservesBefore, "the pump re-planned after the release");
+});
+
+test("release failure fails closed: record clears with status history but no pump, no new paid work", async () => {
+  const rig = makeRig({
+    oneReservation: true,
+    releaseAutomaticError: new Error("release failed"),
+  });
+  rig.server.artView = artView({ portraits: { "npc:1": portrait(["u"]) } });
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  const reservesBefore = rig.calls.reserveAuto.length;
+  // Head change: the release fails. The record clears but the pump does not
+  // start more paid work.
+  rig.live.reviewBeforeSend = false;
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    portraits: { "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.releaseAutomatic.length, 1, "the release was attempted");
+  assert.equal(rig.controller.getState().phase, "idle", "the record cleared");
+  assert.equal(
+    rig.calls.reserveAuto.length,
+    reservesBefore,
+    "no new reserve after a failed release (fail closed)",
+  );
+  assert.equal(rig.calls.generate.length, 0, "no paid work after a failed release");
+  // The head_changed notice is still visible.
+  assert.equal(rig.controller.getState().notice?.kind, "head_changed");
+});
+
+test("paused status history survives clearCurrent when record.failure is null", async () => {
+  // A gate-closed pause has no FailureRecord; clearCurrent(record, true) must
+  // still preserve the visible paused status with the action removed.
+  const preview = deferred();
+  const rig = makeRig({ previewDeferred: preview });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.preview.length === 1);
+  rig.push({ paintDialogOpen: true });
+  preview.resolve();
+  await waitFor(() => rig.controller.getState().phase === "paused");
+  await waitForQuiescence(rig);
+  const key = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  const pausedStatus = rig.controller.getState().targetStatuses[key];
+  assert.equal(pausedStatus.kind, "paused");
+  // Head change clears the byte-less paused record. The paused status stays
+  // as history with the action label stripped.
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    place: { url: "/art/place" },
+    portraits: { player: portrait(["u"]), "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  await waitForQuiescence(rig);
+  const historyStatus = rig.controller.getState().targetStatuses[key];
+  assert.equal(historyStatus?.kind, "paused", "the paused status survives as history");
+  assert.equal(historyStatus?.actionLabel, null, "the action label is stripped");
+});
+
+// --- Save transient commit failure keeps the heartbeat stopped ---------------
+
+test("Save transient commit failure after revalidation leaves held with heartbeat stopped; next Save retries same bytes", async () => {
+  const rig = makeRig({ commitFailsAt: [1, 2], oneReservation: true });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
+  assert.equal(rig.timerCount(), 0, "heartbeat stopped while held");
+  const heldImage = rig.controller.getState().held.image;
+  // First Save: revalidation heartbeat succeeds, but the commit fails
+  // transiently. The record returns to held through parkHeld, which stops the
+  // heartbeat again.
+  await rig.controller.saveHeldPainting();
+  await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
+  assert.equal(rig.timerCount(), 0, "heartbeat stopped after the failed Save (not restarted)");
+  assert.equal(rig.controller.getState().held.image, heldImage, "same bytes retained");
+  assert.equal(rig.calls.generate.length, 1, "no new generation across the failed Save");
+  // Second Save: revalidates and commits the same bytes with no generation.
+  await rig.controller.saveHeldPainting();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 1, "still no new generation");
+  const lastCommit = rig.calls.commit[rig.calls.commit.length - 1];
+  assert.equal(lastCommit.image, heldImage, "the same bytes were committed");
 });

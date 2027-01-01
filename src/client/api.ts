@@ -1146,6 +1146,17 @@ export async function heartbeatArtJob(campaignId: string, jobId: string): Promis
   });
 }
 
+// Releases a byte-less automatic reservation so the one-reservation server
+// frees up immediately. Only automatic-mode rows with no paid work are
+// released server-side; a refusal is an honest conflict.
+export async function releaseArtJob(campaignId: string, jobId: string): Promise<void> {
+  await requestJson<unknown>({
+    method: "POST",
+    path: `/campaigns/${encodeURIComponent(campaignId)}/art/jobs/${encodeURIComponent(jobId)}/release`,
+    body: {},
+  });
+}
+
 export async function commitArtJob(
   campaignId: string,
   jobId: string,

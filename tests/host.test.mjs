@@ -87,6 +87,7 @@ test("activate registers routes under /api/tavola and campaign create, list, get
       "POST /campaigns/:id/art/jobs",
       "POST /campaigns/:id/art/jobs/:jobId/commit",
       "POST /campaigns/:id/art/jobs/:jobId/heartbeat",
+      "POST /campaigns/:id/art/jobs/:jobId/release",
       "POST /campaigns/:id/back-off",
       "POST /campaigns/:id/corrections",
       "POST /campaigns/:id/head",
