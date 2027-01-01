@@ -8,7 +8,13 @@ import {
 } from "../core/campaign.ts";
 import { isPlainObject, type ValidationIssue } from "../core/issues.ts";
 import { TURN_ID_PREFIX, isValidTurnId } from "../core/ids.ts";
-import { TIME_DAY_MIN, createEmptyWorldSnapshot, type WorldPlan, type WorldSnapshot } from "../core/world.ts";
+import {
+  TIME_DAY_MIN,
+  createEmptyWorldSnapshot,
+  isInactiveNpcStatus,
+  type WorldPlan,
+  type WorldSnapshot,
+} from "../core/world.ts";
 import { boundNotices, makeNotice, type Notice } from "../core/notices.ts";
 import {
   CHECK_ID_PATTERN,
@@ -4304,7 +4310,7 @@ export class TurnPipeline {
         npc.id !== PLAYER_REF &&
         snapshot.scene.presentIds.includes(npc.id) &&
         npc.knownToPlayer &&
-        npc.status === "active",
+        !isInactiveNpcStatus(npc.status),
     );
     if (presentNpc !== undefined) {
       suggestions.push({

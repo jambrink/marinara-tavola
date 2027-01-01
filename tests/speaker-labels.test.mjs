@@ -148,8 +148,9 @@ test("speaker candidate builder orders present, named-near, named-in-prose with 
       { id: "npc:1", name: "Ferryman", knownToPlayer: true, status: "active" },
       { id: "npc:2", name: "Odile", knownToPlayer: true, status: "active" },
       { id: "npc:4", name: "Closed guide", knownToPlayer: true, status: "closed" },
+      { id: "npc:5", name: "Noted guide", knownToPlayer: true, status: "busy at the desk" },
     ],
-    scene: { presentIds: ["player", "npc:2"] },
+    scene: { presentIds: ["player", "npc:2", "npc:5"] },
   };
   const candidates = buildSpeakerCandidates(snapshot, prose, scan.spans);
   // Present first (player is not an NPC candidate), then named-near (Ferryman
@@ -159,6 +160,7 @@ test("speaker candidate builder orders present, named-near, named-in-prose with 
     candidates.map((candidate) => [candidate.id, candidate.source]),
     [
       ["npc:2", "present"],
+      ["npc:5", "present"],
       ["npc:1", "named-near"],
       ["npc:3", "named-in-prose"],
     ],

@@ -500,6 +500,18 @@ test("readerHereNow keeps unknown present people visible with safe labels", () =
     facts: [],
   });
   assert.equal(inactive.people.length, 0);
+
+  // A free-text status note does not hide a present person.
+  const noted = readerHereNow({
+    ...base,
+    npcs: [npc({ id: "npc:7", status: "busy at the desk" })],
+    presentIds: ["npc:7"],
+    facts: [],
+  });
+  assert.deepEqual(
+    noted.people.map((person) => person.id),
+    ["npc:7"],
+  );
 });
 
 test("readerHereNow omits raw appearance for an unknown person with a safe role", () => {

@@ -48,6 +48,11 @@ export function playerQuestStatusLabel(status: string): string {
   }
 }
 
+// NPC status holds a short free-text note. Only these explicit non-active
+// values mark a person inactive. A person with any other status text stays
+// active.
+export const NPC_INACTIVE_STATUSES = ["inactive", "gone", "closed"] as const;
+
 export const PRESSURE_STATUSES = ["active", "resolved", "dormant"] as const;
 export type PressureStatus = (typeof PRESSURE_STATUSES)[number];
 

@@ -14,6 +14,7 @@ import {
   FACT_KINDS,
   MOVE_ID_PATTERN,
   NPC_ID_PATTERN,
+  NPC_INACTIVE_STATUSES,
   NPC_TEXT_LIMITS,
   PLAYER_REF,
   PRESSURE_ID_PATTERN,
@@ -168,7 +169,7 @@ export function storyEnded(
 }
 
 export function isInactiveNpcStatus(status: string): boolean {
-  return status !== "active";
+  return (NPC_INACTIVE_STATUSES as readonly string[]).includes(status);
 }
 
 export interface WorldNpc {

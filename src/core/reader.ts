@@ -2,7 +2,7 @@ import type { FactKind, QuestKind, QuestStatus } from "./limits.ts";
 import { paragraphIndexAtOffset, splitParagraphs } from "./paragraphs.ts";
 import { findNameMatchStarts, scanQuoteSpans } from "./speaker-labels.ts";
 import { truncateModelText } from "./text.ts";
-import type { WorldTime } from "./world.ts";
+import { isInactiveNpcStatus, type WorldTime } from "./world.ts";
 
 // Pure reader logic: paged ancestor-walk planning over the Progress node index
 // and the public-truth derivations the reader pages carry (introduction and
@@ -446,7 +446,7 @@ export interface ReaderHereNowInput {
 const LEARNED_FACT_KINDS: readonly FactKind[] = ["clue", "promise", "debt", "injury", "condition"];
 
 // The per-turn Here & Now, derived only from that Turn's own public
-// projection. Present active people stay visible: known people carry this
+// projection. Present people with a non-inactive status stay visible: known people carry this
 // Turn's name, role, and appearance; unknown people carry only id, known:
 // false, a safe name-free label (role, then bounded appearance), and empty
 // notes, and are omitted when no safe label exists. Raw role and appearance
@@ -460,7 +460,7 @@ export function readerHereNow(input: ReaderHereNowInput): ReaderHereNowView {
   const people: ReaderHereNowPerson[] = [];
   for (const npc of input.npcs) {
     if (!present.has(npc.id)) continue;
-    if (npc.status !== "active") continue;
+    if (isInactiveNpcStatus(npc.status)) continue;
     if (npc.knownToPlayer === true) {
       const notes = input.facts
         .filter((fact) => fact.status === "active" && fact.aboutId === npc.id)
