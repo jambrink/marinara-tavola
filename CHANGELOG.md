@@ -6,7 +6,7 @@ This release improves Story pitches and painted portraits. It includes everythin
 
 ### Story pitches
 
-- New pitch asks for four candidate pitches and chooses one for you.
+- Story pitch generation asks for four candidate pitches. Tavola chooses one for you.
 - The choice prefers a candidate that differs from the opening pitches of your recent campaigns.
 
 ### Portraits and figures

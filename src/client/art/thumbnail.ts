@@ -15,9 +15,10 @@ import {
 //
 // Every failure keeps the plain existing image path: no canvas or 2D context,
 // a drawing or encode failure, a cross-origin image that taints the canvas, an
-// unusable device pixel ratio or display size, or a source too small to
-// downscale. The displayed <img> keeps ownership of candidate error walking;
-// this module never advances or marks candidates itself.
+// unusable device pixel ratio or display size, a source already at or below
+// its display target, or a source below the large-source floor. The displayed
+// <img> keeps ownership of candidate error walking; this module never advances
+// or marks candidates itself.
 
 // One bounded process-wide cache: renders and remounts repeat no resampling,
 // and the entry cap plus data URLs (no object URLs) bound memory.
@@ -63,8 +64,8 @@ export interface ArtThumbnailInput {
 // plain image path. The result is keyed on the source URL, so a thumbnail for
 // an earlier candidate is never shown. While a new display variant generates,
 // the previous variant's thumbnail keeps showing instead of flickering back to
-// the full source; when no plan applies (small jump, tiny source, unusable
-// sizing), the plain path returns at once.
+// the full source; when no plan applies (source below the large-source floor,
+// no downscale needed, unusable sizing), the plain path returns at once.
 export function useArtThumbnail(input: ArtThumbnailInput): string | null {
   const { url, naturalWidth, naturalHeight, displayWidthCss, displayHeightCss } = input;
   const devicePixelRatio = typeof window === "undefined" ? 1 : window.devicePixelRatio;

@@ -2,14 +2,18 @@
 // SpeakerPortrait, SpeakerFace, presence chips, and margin avatars display a
 // 768/1024+ px source at roughly 48-140 CSS px. Letting the browser shrink
 // that in one jump resamples poorly, so the client draws a once-per-image
-// canvas thumbnail, halving stepwise until the display size at the device
-// pixel ratio. This module is pure: no DOM, no React, no canvas.
+// canvas thumbnail: every full halving step that stays at or above the
+// display target at the device pixel ratio, then a final exact-target draw.
+// This module is pure: no DOM, no React, no canvas.
 //
-// A plan is returned only when stepwise downscaling beats the browser's
-// single resample: at least two halving steps, meaning the source is about
-// four times the display target or larger. Smaller jumps and tiny sources
-// keep the plain image path (null), so small seeded images and already-small
-// sources are never resampled or upscaled unnecessarily.
+// A plan is returned for every beneficial downscale from a large source: any
+// source at or above THUMBNAIL_MIN_SOURCE_EDGE on its smaller edge that is
+// still larger than its display target, at any ratio. One halving plus the
+// final draw is valid, and a direct final draw is valid when the source is
+// below twice the target. Null keeps the plain image path for unusable
+// inputs, sources already at or below their target in either dimension
+// (never upscale), and sources below the large-source floor, where one
+// browser resample is cheap.
 
 export interface ThumbnailSize {
   width: number;
@@ -27,8 +31,13 @@ export interface ThumbnailPlan {
 /** Most halving steps a plan may take; bounds work for very large sources. */
 export const THUMBNAIL_MAX_HALVING_STEPS = 8;
 
-/** Halving steps required before a thumbnail replaces the plain image path. */
-export const THUMBNAIL_MIN_HALVING_STEPS = 2;
+/**
+ * Smaller-edge size that marks a large source. Every Tavola-painted image is
+ * 768 px or larger on both edges, so painted portraits and figures always
+ * take the canvas path when they downscale, at any ratio. Smaller library
+ * art keeps the browser's single resample, which is cheap at that size.
+ */
+export const THUMBNAIL_MIN_SOURCE_EDGE = 512;
 
 function isPositiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0;
@@ -56,9 +65,12 @@ export function coverDrawnSize(
 }
 
 // Stepwise halving plan from the real source size to the display size at the
-// device pixel ratio. Null means "keep the plain image path": unusable
-// inputs, a source already at or below the target (never upscale), or a jump
-// small enough that one browser resample is fine.
+// device pixel ratio: every full halving step that stays at or above the
+// target, then a final exact-target draw when the last step is not already
+// the target. A source below twice the target gets a direct final draw.
+// Null means "keep the plain image path": unusable inputs, a source at or
+// below its target in either dimension (never upscale), or a source below
+// the large-source floor.
 export function thumbnailStepPlan(
   sourceWidth: number,
   sourceHeight: number,
@@ -77,7 +89,8 @@ export function thumbnailStepPlan(
   }
   const targetWidth = Math.max(1, Math.round(displayWidthCss * devicePixelRatio));
   const targetHeight = Math.max(1, Math.round(displayHeightCss * devicePixelRatio));
-  if (sourceWidth <= targetWidth && sourceHeight <= targetHeight) return null;
+  if (sourceWidth <= targetWidth || sourceHeight <= targetHeight) return null;
+  if (Math.min(sourceWidth, sourceHeight) < THUMBNAIL_MIN_SOURCE_EDGE) return null;
   const steps: ThumbnailSize[] = [];
   let width = sourceWidth;
   let height = sourceHeight;
@@ -90,9 +103,8 @@ export function thumbnailStepPlan(
     height = Math.max(1, Math.floor(height / 2));
     steps.push({ width, height });
   }
-  if (steps.length < THUMBNAIL_MIN_HALVING_STEPS) return null;
-  const last = steps[steps.length - 1]!;
-  if (last.width !== targetWidth || last.height !== targetHeight) {
+  const last = steps[steps.length - 1];
+  if (!last || last.width !== targetWidth || last.height !== targetHeight) {
     steps.push({ width: targetWidth, height: targetHeight });
   }
   return { steps, targetWidth, targetHeight };
