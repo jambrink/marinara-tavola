@@ -1286,29 +1286,34 @@ test("dispose mid-generation makes the late result stale: no commit, no retain, 
 // --- Follow-up re-review: pre-paid currency (finding 1) ---------------------
 
 test("head null or change before the paid request never re-drives the old reserved job", async () => {
-  for (const where of ["preview", "review"]) {
-    for (const head of [null, OTHER_TURN_ID]) {
-      const preview = deferred();
-      const rig = makeRig({ previewDeferred: where === "preview" ? preview : null });
+  for (const where of ["preview", "review", "heartbeat"]) {
+    for (const head of [null, OTHER_TURN_ID, "switch-off"]) {
+      const point = deferred();
+      const rig = makeRig({ [where + "Deferred"]: point });
       rig.server.artView = onlyPlaceArt();
       rig.live.reviewBeforeSend = where === "review";
       rig.push();
       if (where === "preview") {
         await waitFor(() => rig.calls.preview.length === 1);
+      } else if (where === "heartbeat") {
+        await waitFor(() => rig.calls.heartbeat.length === 1);
       } else {
         await waitFor(() => rig.controller.getState().phase === "ready_review");
       }
-      rig.push({ headTurn: head === null ? null : headTurn({ id: head }) });
-      if (where === "preview") preview.resolve();
-      else rig.controller.confirmReview();
+      if (head === "switch-off") rig.server.artAuto.artAuto.paintAutomatically = false;
+      rig.push(head === "switch-off" ? {} : { headTurn: head === null ? null : headTurn({ id: head }) });
+      if (where === "review") rig.controller.confirmReview();
+      else point.resolve();
       await waitForQuiescence(rig);
-      const label = `${where} + head ${head === null ? "null" : "changed"}`;
+      const label = `${where} + head ${head}`;
+      const notice = rig.controller.getState().notice;
       assert.equal(rig.calls.generate.length, 0, `${label}: no paid call`);
+      assert.equal(rig.calls.commit.length, 0, `${label}: no commit`);
       assert.equal(rig.calls.reserveAuto.length, 1, `${label}: no new reserve`);
       assert.equal(rig.calls.putArtAuto.length, 0, `${label}: no durable stop`);
       assert.equal(rig.controller.getState().phase, "idle", `${label}: the run dropped`);
-      assert.equal(rig.controller.getState().notice.kind, "head_changed", `${label}: distinct notice`);
-      assert.equal(rig.controller.getState().notice.message, AUTO_COPY.headChanged);
+      assert.equal(notice?.kind ?? null, head === "switch-off" ? null : "head_changed", label);
+      if (head !== "switch-off") assert.equal(notice.message, AUTO_COPY.headChanged);
     }
   }
 });
@@ -1328,36 +1333,38 @@ test("inter-step currency: a head change settles the head commit and reserves no
 
 test("connection removal or replacement: distinct policies, and the retry never re-drives the old job", async () => {
   // Removal before the paid request: durable connection_lost stop, no paid call.
-  {
-    const preview = deferred();
-    const rig = makeRig({ previewDeferred: preview });
+  for (const where of ["preview", "heartbeat"]) {
+    const point = deferred();
+    const rig = makeRig({ [where + "Deferred"]: point });
     rig.server.artView = onlyPlaceArt();
     rig.push();
-    await waitFor(() => rig.calls.preview.length === 1);
+    await waitFor(() => rig.calls[where].length === 1);
     rig.server.campaign = { ...rig.server.campaign, imageConnectionId: null };
     rig.push({});
-    preview.resolve();
+    point.resolve();
     await waitFor(() => rig.controller.getState().phase === "stopped");
     await waitForQuiescence(rig);
     assert.equal(rig.calls.generate.length, 0, "no paid call after the connection was removed");
+    assert.equal(rig.calls.commit.length, 0, "no commit after the connection was removed");
     assert.equal(rig.calls.putArtAuto[0].stopped.reason, "connection_lost");
   }
   // Replacement before the paid request: halt with no reusable job; the retry
   // re-bases onto the current connection and reserves fresh.
-  {
-    const preview = deferred();
-    const rig = makeRig({ previewDeferred: preview });
+  for (const where of ["preview", "heartbeat"]) {
+    const point = deferred();
+    const rig = makeRig({ [where + "Deferred"]: point });
     rig.server.artView = onlyPlaceArt();
     rig.push();
-    await waitFor(() => rig.calls.preview.length === 1);
+    await waitFor(() => rig.calls[where].length === 1);
     rig.server.campaign = { ...rig.server.campaign, imageConnectionId: "image-2" };
     rig.push({});
-    preview.resolve();
+    point.resolve();
     await waitFor(() => rig.controller.getState().phase === "halted");
     await waitForQuiescence(rig);
     const state = rig.controller.getState();
     const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
     assert.equal(rig.calls.generate.length, 0, "the old connection's job never generates");
+    assert.equal(rig.calls.commit.length, 0, "the old connection's job never commits");
     assert.equal(status.message, AUTO_COPY.haltedConnectionChanged);
     assert.equal(state.failure.job, null, "no reusable job across a connection change");
     assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a settings change");
@@ -1454,28 +1461,33 @@ test("ordinary gate reopening continues automatically with no Resume and no dura
   // ordinary gate: it drops the run honestly, and the server claims it
   // recorded at reserve are never removed, so re-enabling cannot repaint the
   // dropped target (the re-plan answers already_claimed).
-  for (const gate of ["lookArtShown", "isLivePlayPage"]) {
-    const preview = deferred();
-    const rig = makeRig({ previewDeferred: preview });
+  for (const [gate, where] of [
+    ["lookArtShown", "preview"],
+    ["isLivePlayPage", "preview"],
+    ["isLivePlayPage", "heartbeat"],
+  ]) {
+    const point = deferred();
+    const rig = makeRig({ [where + "Deferred"]: point });
     rig.server.artView = onlyPlaceArt();
     rig.push();
-    await waitFor(() => rig.calls.preview.length === 1);
+    await waitFor(() => rig.calls[where].length === 1);
     rig.push({ [gate]: false });
-    preview.resolve();
+    point.resolve();
     await waitForQuiescence(rig);
-    assert.equal(rig.calls.generate.length, 0, `${gate}: no paid call against the closed gate`);
-    assert.equal(rig.calls.putArtAuto.length, 0, `${gate}: no durable stop`);
+    assert.equal(rig.calls.generate.length, 0, `${gate}@${where}: no paid call against the closed gate`);
+    assert.equal(rig.calls.commit.length, 0, `${gate}@${where}: no commit against the closed gate`);
+    assert.equal(rig.calls.putArtAuto.length, 0, `${gate}@${where}: no durable stop`);
     // The gate parks the run and keeps the reservation heartbeat; reopening
     // continues AUTOMATICALLY, re-driving the preserved job. No Resume call.
-    assert.equal(rig.controller.getState().phase, "paused", `${gate}: parked`);
+    assert.equal(rig.controller.getState().phase, "paused", `${gate}@${where}: parked`);
     assert.equal(rig.controller.getState().notice.kind, "gate_closed");
-    assert.equal(rig.timerCount(), 1, `${gate}: a non-dialog gate keeps the heartbeat`);
+    assert.equal(rig.timerCount(), 1, `${gate}@${where}: a non-dialog gate keeps the heartbeat`);
     rig.push({ [gate]: true });
     await waitFor(() => rig.controller.getState().phase === "idle");
     await waitForQuiescence(rig);
-    assert.equal(rig.calls.reserveAuto.length, 1, `${gate}: the preserved job was re-driven`);
+    assert.equal(rig.calls.reserveAuto.length, 1, `${gate}@${where}: the preserved job was re-driven`);
     assert.deepEqual(rig.calls.generate, ["job-1"]);
-    assert.equal(rig.calls.commit.length, 1, `${gate}: completed without any Resume call`);
+    assert.equal(rig.calls.commit.length, 1, `${gate}@${where}: completed without any Resume call`);
   }
 });
 
@@ -1668,42 +1680,4 @@ test("a partial prompt mismatch discards the returned bytes with partial-specifi
   assert.equal(state.held, null, "mismatched bytes are never retained for Save");
   assert.equal(rig.calls.commit.length, 1, "only the head committed");
   assert.equal(rig.calls.putArtAuto[0].stopped.reason, "generation_failed");
-});
-
-// --- Release blocker: the paid gate is re-checked after the heartbeat --------
-// Each case changes one gate while the pre-request heartbeat pends (isCurrent
-// never sees head, connection, switch, or live-page changes): no paid call, no
-// commit, the block's existing stop or pause policy.
-test("a gate change while the pre-request heartbeat pends stops before any paid call", async () => {
-  const setConnection = (id) => (rig) => {
-    rig.server.campaign = { ...rig.server.campaign, imageConnectionId: id };
-    rig.push({});
-  };
-  const setAutomatic = (on) => (rig) => {
-    rig.server.artAuto = { artAuto: { ...rig.server.artAuto.artAuto, paintAutomatically: on }, revision: 2 };
-    rig.push({});
-  };
-  const cases = [
-    [(rig) => rig.push({ headTurn: null }), "idle", "head_changed", null],
-    [(rig) => rig.push({ headTurn: headTurn({ id: OTHER_TURN_ID }) }), "idle", "head_changed", null],
-    [setConnection(null), "stopped", null, "connection_lost"],
-    [setConnection("image-2"), "halted", null, null],
-    [setAutomatic(false), "idle", null, null],
-    [(rig) => rig.push({ isLivePlayPage: false }), "paused", "gate_closed", null],
-  ];
-  for (const [change, phase, notice, stop] of cases) {
-    const heartbeat = deferred();
-    const rig = makeRig({ heartbeatDeferred: heartbeat });
-    rig.server.artView = onlyPlaceArt();
-    rig.push();
-    await waitFor(() => rig.calls.heartbeat.length === 1);
-    change(rig);
-    heartbeat.resolve();
-    await waitForQuiescence(rig);
-    const state = rig.controller.getState();
-    assert.deepEqual([rig.calls.generate.length, rig.calls.commit.length], [0, 0], `${phase}: no paid work`);
-    assert.equal(state.phase, phase);
-    if (notice !== null) assert.equal(state.notice?.kind, notice);
-    if (stop !== null) assert.equal(rig.calls.putArtAuto[0]?.stopped.reason, stop);
-  }
 });
