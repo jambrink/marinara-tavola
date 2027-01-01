@@ -4,6 +4,7 @@ import { speakerFaceQForParagraph, type SpeakerFaceResolution } from "../art/spe
 import {
   SPEAKER_QUOTE_LINK_INSTRUCTION,
   speakerNameLinesForParagraphs,
+  speakerPendingFocusAction,
   speakerProseParagraphs,
   speakerProseParagraphQs,
   speakerQuoteKeyAction,
@@ -136,20 +137,59 @@ export function SpeakerProseView({
   const dialogRefs = useRef(new Map<number, HTMLSpanElement>());
   const restoreFocusQRef = useRef<number | null>(null);
   // Pending focus move after a dialog open/close state change. Set by the key
-  // handler, consumed by the effect below after React commits the DOM.
+  // handler, kept by the effect below until the target exists and holds focus.
   const pendingFocusRef = useRef<{ q: number; target: "quote" | "first-choice" } | null>(null);
 
   useEffect(() => {
     const pending = pendingFocusRef.current;
     if (pending === null) return;
-    pendingFocusRef.current = null;
-    if (pending.target === "quote") {
-      quoteLinkRefs.current.get(pending.q)?.focus();
+    if (!interactive || correction === null) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const quoteLink = quoteLinkRefs.current.get(pending.q);
+    if (quoteLink === undefined) {
+      pendingFocusRef.current = null;
       return;
     }
     const dialog = dialogRefs.current.get(pending.q);
-    const firstChoice = dialog?.querySelector<HTMLButtonElement>("button.tavola-speaker-choice");
-    firstChoice?.focus();
+    const target =
+      pending.target === "quote"
+        ? quoteLink
+        : dialog?.querySelector<HTMLButtonElement>("button.tavola-speaker-choice:not(:disabled)");
+    const root = quoteLink.getRootNode();
+    const shadowRoot = root instanceof ShadowRoot ? root : null;
+    const host = shadowRoot?.host ?? null;
+    const active = shadowRoot !== null ? shadowRoot.activeElement : document.activeElement;
+    const focusIsLost =
+      active === null
+        ? document.activeElement === null ||
+          document.activeElement === document.body ||
+          document.activeElement === document.documentElement ||
+          document.activeElement === host
+        : active === document.body || active === host || !active.isConnected;
+    // Focus is still at its starting point when it never left the quote link or
+    // was lost. For a quote return it can also still sit inside the open dialog
+    // when an earlier commit's effect runs before the close commit.
+    const activeIsOrigin =
+      focusIsLost ||
+      active === quoteLink ||
+      (pending.target === "quote" && dialog !== undefined && active !== null && dialog.contains(active));
+    const action = speakerPendingFocusAction({
+      targetReady: target != null && target.isConnected && target.closest("[inert]") === null,
+      activeIsTarget: target != null && active === target,
+      activeIsOrigin,
+    });
+    if (action === "wait") return;
+    if (action === "clear" || target == null) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    target.focus();
+    const afterActive = shadowRoot !== null ? shadowRoot.activeElement : document.activeElement;
+    if (afterActive === target) {
+      pendingFocusRef.current = null;
+    }
   });
 
   useEffect(() => {
@@ -174,13 +214,11 @@ export function SpeakerProseView({
   });
 
   // Applies one key result from the pure speakerQuoteKeyAction helper: updates
-  // the open dialog and queues the focus move for after the DOM commits.
+  // the open dialog and queues or clears the focus move after the DOM commits.
   const applyKeyResult = (result: ReturnType<typeof speakerQuoteKeyAction>, q: number): boolean => {
     if (!result.handled) return false;
     setOpenQ(result.openQ);
-    if (result.focusTarget !== null) {
-      pendingFocusRef.current = { q, target: result.focusTarget };
-    }
+    pendingFocusRef.current = result.focusTarget === null ? null : { q, target: result.focusTarget };
     return true;
   };
 
@@ -283,7 +321,10 @@ export function SpeakerProseView({
             if (element !== null) quoteLinkRefs.current.set(q, element);
             else quoteLinkRefs.current.delete(q);
           }}
-          onClick={() => setOpenQ(dialogOpen ? null : q)}
+          onClick={() => {
+            pendingFocusRef.current = null;
+            setOpenQ(dialogOpen ? null : q);
+          }}
           onKeyDown={(event) => {
             const result = speakerQuoteKeyAction({
               key: event.key,
@@ -327,6 +368,7 @@ export function SpeakerProseView({
                 data-testid={`speaker-choice-q${q}-${choice.speaker}`}
                 disabled={saving}
                 onClick={() => {
+                  pendingFocusRef.current = null;
                   restoreFocusQRef.current = q;
                   setOpenQ(null);
                   correction.onCorrect(q, choice.speaker);

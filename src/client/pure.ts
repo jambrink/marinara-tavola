@@ -2397,6 +2397,24 @@ export function speakerQuoteKeyAction(input: {
   return { openQ, focusTarget: null, handled: false };
 }
 
+// One post-commit attempt for a queued speaker keyboard focus move:
+// - "wait" keeps the request for a later commit because its target is not
+//   mounted or focusable yet (an earlier commit's effect must not consume it).
+// - "clear" drops the request without focusing because focus is already on
+//   the target or has moved somewhere else on purpose.
+// - "focus" focuses the target now. The caller clears the request only once
+//   focus lands on the target, so a blocked focus call stays pending.
+export function speakerPendingFocusAction(input: {
+  targetReady: boolean;
+  activeIsTarget: boolean;
+  activeIsOrigin: boolean;
+}): "wait" | "focus" | "clear" {
+  if (input.activeIsTarget) return "clear";
+  if (!input.activeIsOrigin) return "clear";
+  if (!input.targetReady) return "wait";
+  return "focus";
+}
+
 export const SPEAKER_POLL_INTERVAL_MS = 1_000;
 export const SPEAKER_POLL_WINDOW_MS = 30_000;
 

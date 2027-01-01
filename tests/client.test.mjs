@@ -387,6 +387,7 @@ import {
   speakerLabelText,
   speakerNameEntryForLabel,
   speakerNameLinesForParagraphs,
+  speakerPendingFocusAction,
   speakerPollContinues,
   speakerPollTickDue,
   speakerPollWindowOpen,
@@ -6153,6 +6154,103 @@ test("speaker quote key action: other keys and dialog-internal keys are left to 
     focusTarget: null,
     handled: false,
   });
+});
+
+test("speaker pending focus survives an earlier commit's effect and applies once mounted", () => {
+  const keyResult = speakerQuoteKeyAction({ key: "Enter", q: 2, openQ: null, insideDialog: false });
+  assert.equal(keyResult.focusTarget, "first-choice");
+
+  const quoteLink = { name: "speaker-label-q2", isConnected: true };
+  const firstChoice = { name: "speaker-choice-q2-you", isConnected: true, focusBlocked: false };
+  const focusState = { active: quoteLink };
+  const focusCalls = [];
+  firstChoice.focus = () => {
+    focusCalls.push("first-choice");
+    if (!firstChoice.focusBlocked) focusState.active = firstChoice;
+  };
+  let pending = { q: 2, target: keyResult.focusTarget };
+
+  // One post-commit pass, mirroring the component effect: only clear the
+  // request when the pure decision says clear, or after focus lands on target.
+  const runEffect = (target) => {
+    if (pending === null) return;
+    const active = focusState.active;
+    const focusIsLost = active === null || active.isConnected === false;
+    const action = speakerPendingFocusAction({
+      targetReady: target != null && target.isConnected,
+      activeIsTarget: target != null && active === target,
+      activeIsOrigin: focusIsLost || active === quoteLink,
+    });
+    if (action === "wait") return;
+    if (action === "clear") {
+      pending = null;
+      return;
+    }
+    target.focus();
+    if (focusState.active === target) pending = null;
+  };
+
+  // Earlier commit's passive effect flushes after Enter but before the dialog
+  // mounts: target is missing, so the request must stay pending and unfocused.
+  runEffect(null);
+  assert.deepEqual(pending, { q: 2, target: "first-choice" });
+  assert.equal(focusState.active, quoteLink);
+  assert.deepEqual(focusCalls, []);
+
+  // Dialog mounts while focus() cannot move focus yet: the request is still
+  // not consumed because focus did not land on the target.
+  firstChoice.focusBlocked = true;
+  runEffect(firstChoice);
+  assert.deepEqual(pending, { q: 2, target: "first-choice" });
+  assert.equal(focusState.active, quoteLink);
+  firstChoice.focusBlocked = false;
+
+  // Focus can apply on a later commit: the still-pending request focuses the
+  // first choice and then clears itself.
+  runEffect(firstChoice);
+  assert.equal(pending, null);
+  assert.equal(focusState.active, firstChoice);
+  assert.deepEqual(focusCalls, ["first-choice", "first-choice"]);
+
+  // Later renders do not re-focus once the request has been consumed.
+  runEffect(firstChoice);
+  assert.deepEqual(focusCalls, ["first-choice", "first-choice"]);
+
+  // A fresh keyboard open whose target is not ready yet yields to a player
+  // who deliberately moves focus elsewhere before it mounts.
+  pending = { q: 2, target: "first-choice" };
+  const composer = { name: "composer", isConnected: true };
+  focusState.active = composer;
+  runEffect(null);
+  assert.equal(pending, null);
+  assert.equal(focusState.active, composer);
+  assert.deepEqual(focusCalls, ["first-choice", "first-choice"]);
+});
+
+test("speaker pending focus never overrides later deliberate focus or re-focuses", () => {
+  // Focus already on the target: clear without calling focus again.
+  assert.equal(
+    speakerPendingFocusAction({ targetReady: true, activeIsTarget: true, activeIsOrigin: true }),
+    "clear",
+  );
+  // Player moved focus elsewhere before or after target mount: clear, never focus.
+  assert.equal(
+    speakerPendingFocusAction({ targetReady: false, activeIsTarget: false, activeIsOrigin: false }),
+    "clear",
+  );
+  assert.equal(
+    speakerPendingFocusAction({ targetReady: true, activeIsTarget: false, activeIsOrigin: false }),
+    "clear",
+  );
+  // Focus lost (null/body/host) still counts as at origin for an open request.
+  assert.equal(
+    speakerPendingFocusAction({ targetReady: false, activeIsTarget: false, activeIsOrigin: true }),
+    "wait",
+  );
+  assert.equal(
+    speakerPendingFocusAction({ targetReady: true, activeIsTarget: false, activeIsOrigin: true }),
+    "focus",
+  );
 });
 
 test("speaker poll helpers bound ticks to one second and the window to 30 elapsed seconds", () => {
