@@ -11,7 +11,7 @@ This release fixes setup recovery, Say Ideas, NPC names and status, story-end Id
 
 ### Say Ideas and people
 
-- Spoken Say Ideas stay Say in the fixed ask, tell, and say cases that look like commands.
+- Spoken Ideas that ask or tell me or us keep the Say label. Spoken Ideas with a question mark or colon also keep it.
 - An NPC rename cannot duplicate another active NPC name.
 - Free-text NPC status no longer hides a present person. Only inactive, gone, or closed status counts as inactive. Fallback Ideas do not address dead or gone people.
 
