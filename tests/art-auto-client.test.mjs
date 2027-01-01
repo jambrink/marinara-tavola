@@ -315,7 +315,7 @@ test("status copy matches the exact design strings", () => {
   assert.equal(AUTO_COPY.resumeAction, "Resume");
   assert.equal(
     AUTO_COPY.importPolicy,
-    "Automatic painting is off for imported campaigns. Turning it on may repaint places or people whose earlier automatic painting failed.",
+    "Campaigns imported from a backup start with automatic painting off. You can turn it on here for any campaign.",
   );
 });
 

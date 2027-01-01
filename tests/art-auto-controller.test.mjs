@@ -412,6 +412,7 @@ test("classifyAutoReserveFailure maps every structural signal", () => {
   assert.deepEqual(classifyAutoReserveFailure(mapped(null, "connection_unavailable")), {
     kind: "connection_lost",
   });
+  assert.deepEqual(classifyAutoReserveFailure(mapped("busy")), { kind: "busy" });
   assert.deepEqual(classifyAutoReserveFailure(new Error("network")), { kind: "transient" });
   assert.deepEqual(classifyAutoReserveFailure(mapped("conflict", "conflict")), { kind: "transient" });
   assert.deepEqual(classifyAutoReserveFailure(null), { kind: "transient" });
@@ -707,7 +708,7 @@ test("commit failure holds the exact job and bytes; Save commits them with no ne
   assert.equal(status.kind, "two_image_partial");
   assert.equal(status.actionLabel, "Save painting", "returned bytes offer Save, not a new request");
   assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
-  assert.equal(rig.timerCount(), 1, "the heartbeat keeps the reservation alive while held");
+  assert.equal(rig.timerCount(), 0, "the heartbeat stops while held so the reservation frees at its TTL");
   assert.equal(rig.calls.putArtAuto.length, 0, "a commit failure records no stop");
   const generates = rig.calls.generate.length;
   await rig.controller.saveHeldPainting();
@@ -1302,7 +1303,7 @@ test("head null or change before the paid request never re-drives the old reserv
       }
       if (head === "switch-off") rig.server.artAuto.artAuto.paintAutomatically = false;
       rig.push(head === "switch-off" ? {} : { headTurn: head === null ? null : headTurn({ id: head }) });
-      if (where === "review") rig.controller.confirmReview();
+      if (where === "review") await rig.controller.confirmReview();
       else point.resolve();
       await waitForQuiescence(rig);
       const label = `${where} + head ${head}`;
@@ -1313,7 +1314,7 @@ test("head null or change before the paid request never re-drives the old reserv
       assert.equal(rig.calls.putArtAuto.length, 0, `${label}: no durable stop`);
       assert.equal(rig.controller.getState().phase, "idle", `${label}: the run dropped`);
       assert.equal(notice?.kind ?? null, head === "switch-off" ? null : "head_changed", label);
-      if (head !== "switch-off") assert.equal(notice.message, AUTO_COPY.headChanged);
+      if (head !== "switch-off") assert.equal(notice.message, AUTO_COPY.headChangedAfterReview);
     }
   }
 });
@@ -1328,7 +1329,13 @@ test("inter-step currency: a head change settles the head commit and reserves no
   assert.equal(rig.calls.putArtAuto.length, 0, "a currency drop records no durable stop");
   assert.equal(rig.controller.getState().phase, "idle");
   assert.equal(rig.controller.getState().notice.kind, "head_changed");
-  assert.equal(rig.controller.getState().lastAnnouncement, null, "the run did not complete");
+  // The head-saved/full-body-skipped outcome is visible: a target status line
+  // and a live-region announcement, not just the hidden notice.
+  const status = rig.controller.getState().targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+  assert.equal(status.kind, "two_image_partial");
+  assert.equal(status.message, AUTO_COPY.fullBodySkippedAfterHead);
+  assert.equal(status.actionLabel, null);
+  assert.equal(rig.controller.getState().lastAnnouncement.message, AUTO_COPY.fullBodySkippedAfterHead);
 });
 
 test("connection removal or replacement: distinct policies, and the retry never re-drives the old job", async () => {
@@ -1680,4 +1687,194 @@ test("a partial prompt mismatch discards the returned bytes with partial-specifi
   assert.equal(state.held, null, "mismatched bytes are never retained for Save");
   assert.equal(rig.calls.commit.length, 1, "only the head committed");
   assert.equal(rig.calls.putArtAuto[0].stopped.reason, "generation_failed");
+});
+
+// --- Parked jobs must not block manual Paint forever ---
+
+test("ready_review parks with the heartbeat stopped; the reservation frees at its TTL for manual Paint", async () => {
+  const rig = makeRig({ oneReservation: true });
+  rig.server.artView = onlyPlaceArt();
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  // The heartbeat stopped while parked: the one-reservation server frees up at
+  // the normal TTL, never held forever by the parked review.
+  assert.equal(rig.timerCount(), 0, "no heartbeat while parked at ready_review");
+  // A manual Paint reserve for another target is busy only until the TTL.
+  const target = { kind: "person", id: "player" };
+  const options = { framing: null, referenceAssetId: null };
+  await assert.rejects(rig.deps.reserveManual(target, TURN_ID, options), (cause) => {
+    return cause?.mapped?.kind === "conflict";
+  });
+  rig.advance(EXPIRES_MS + 1);
+  const manual = await rig.deps.reserveManual(target, TURN_ID, options);
+  assert.equal(manual.jobId, "job-2", "manual Paint proceeds at the normal bounded TTL");
+});
+
+test("held parks with the heartbeat stopped; Save revalidates and commits the same bytes", async () => {
+  const rig = makeRig({ commitFailsAt: [1], oneReservation: true });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
+  assert.equal(rig.timerCount(), 0, "no heartbeat while held");
+  // Save revalidates with a fresh heartbeat (the reservation is still within
+  // its TTL) and commits the retained bytes against the same job.
+  await rig.controller.saveHeldPainting();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 1, "Save made no new generation");
+  const lastCommit = rig.calls.commit[rig.calls.commit.length - 1];
+  assert.equal(lastCommit.jobId, "job-1", "Save committed the same job");
+  assert.equal(lastCommit.image, "data:image/png;base64,job-1", "Save committed the same bytes");
+});
+
+test("Confirm with an expired reservation starts a fresh MANUAL run: one paid call, no duplicate", async () => {
+  const rig = makeRig({ oneReservation: true });
+  rig.server.artView = onlyPlaceArt();
+  rig.live.reviewBeforeSend = true;
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  assert.equal(rig.timerCount(), 0, "heartbeat stopped while parked");
+  // Let the reservation expire at its TTL while the review is parked.
+  rig.advance(EXPIRES_MS + 1);
+  // Confirm revalidates: the heartbeat fails (expired), so the old run stops
+  // and a fresh MANUAL run starts for the same target.
+  await rig.controller.confirmReview();
+  // The fresh run re-parks at review (reviewBeforeSend is still on).
+  await waitFor(() => rig.controller.getState().phase === "ready_review");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveManual.length, 1, "a fresh MANUAL reservation was made");
+  assert.equal(rig.calls.generate.length, 0, "no paid call before the second confirm");
+  // The second confirm proceeds with the fresh reservation: exactly one paid call.
+  await rig.controller.confirmReview();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 1, "exactly one paid request across both confirms");
+  assert.equal(rig.calls.commit.length, 1);
+});
+
+test("Save with an expired reservation takes a fresh MANUAL reserve and commits the retained bytes", async () => {
+  const rig = makeRig({ commitFailsAt: [1], oneReservation: true });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "held");
+  await waitForQuiescence(rig);
+  const heldImage = rig.controller.getState().held.image;
+  // Let the reservation expire while held.
+  rig.advance(EXPIRES_MS + 1);
+  // Save revalidates: the heartbeat fails (expired), so a fresh MANUAL reserve
+  // is made and the SAME retained bytes are committed against it.
+  await rig.controller.saveHeldPainting();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveManual.length, 1, "a fresh MANUAL reservation was made");
+  assert.equal(rig.calls.generate.length, 1, "no new generation: the paid image is preserved");
+  const lastCommit = rig.calls.commit[rig.calls.commit.length - 1];
+  assert.equal(lastCommit.image, heldImage, "the same retained bytes were committed");
+  assert.notEqual(lastCommit.jobId, "job-1", "committed against the fresh job");
+});
+
+// --- Transient errors must not halt the session forever ---
+
+test("a byte-less halted record clears on a head change and the pump re-plans", async () => {
+  const rig = makeRig({ reserveAutoError: new Error("network down") });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "halted");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a transient failure");
+  // The halt status stays as honest history.
+  const key = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  assert.equal(rig.controller.getState().targetStatuses[key].kind, "halted");
+  // A head change clears the byte-less halted record and re-plans. Replace the
+  // failing reserve so the re-plan succeeds.
+  rig.deps.reserveAutomatic = async (target, atTurnId, options) => {
+    rig.calls.reserveAuto.push({ target, atTurnId, options });
+    return {
+      outcome: "reserved",
+      job: makeJob(99, "place"),
+      claim: { target, atTurnId },
+    };
+  };
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    place: null,
+    portraits: { player: portrait(["u"]), "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.generate.length, 1, "the pump re-planned under the new head");
+});
+
+test("a busy second tab skips the target instead of halting the session", async () => {
+  const rig = makeRig();
+  rig.server.artView = onlyPlaceArt();
+  // Every reserve gets busy: a second tab holds the one campaign reservation.
+  rig.deps.reserveAutomatic = async (target, atTurnId, options) => {
+    rig.calls.reserveAuto.push({ target, atTurnId, options });
+    throw {
+      mapped: { code: "busy", kind: "request", message: "Another painting is already reserved." },
+    };
+  };
+  rig.push();
+  await waitForQuiescence(rig);
+  // The busy target was skipped, not halted: the phase is idle, not halted.
+  assert.equal(rig.controller.getState().phase, "idle");
+  assert.equal(rig.controller.getState().notice.kind, "busy_skipped");
+  assert.equal(rig.calls.putArtAuto.length, 0, "a busy skip records no durable stop");
+  assert.equal(rig.calls.generate.length, 0, "no paid call against a busy reservation");
+  // The busy notice is visible through the live region.
+  assert.equal(rig.controller.getState().lastAnnouncement.message, AUTO_COPY.busySkipped);
+  // A context update re-plans but the settled cache suppresses a re-reserve
+  // within the same head: no loop.
+  const reserves = rig.calls.reserveAuto.length;
+  rig.push({});
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.reserveAuto.length, reserves, "no reserve spin within the same head");
+});
+
+// --- Preserve paid images when leaving Play ---
+
+test("detach during a paid generate lets the commit finish and starts no next target", async () => {
+  const generation = deferred();
+  const rig = makeRig({ generateDeferred: generation });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.calls.generate.length === 1);
+  // Navigate away (PlayView unmounts) while the paid request is in flight.
+  rig.controller.detach();
+  // The in-flight paid request still completes and commits.
+  generation.resolve({ image: "data:image/png;base64,late", prompt: "prompt-1" });
+  await waitForQuiescence(rig);
+  assert.equal(rig.calls.commit.length, 1, "the in-flight paid request committed after detach");
+  assert.equal(rig.calls.generate.length, 1, "no duplicate paid call");
+  assert.equal(rig.calls.reserveAuto.length, 1, "no next target started after detach");
+  assert.equal(rig.controller.getState().phase, "disposed", "fully disposed after the commit settled");
+});
+
+test("detach during a non-paid state disposes immediately", async () => {
+  // Parked at ready_review: no paid call in flight.
+  const review = makeRig();
+  review.server.artView = onlyPlaceArt();
+  review.live.reviewBeforeSend = true;
+  review.push();
+  await waitFor(() => review.controller.getState().phase === "ready_review");
+  review.controller.detach();
+  await waitForQuiescence(review);
+  assert.equal(review.controller.getState().phase, "disposed");
+  assert.equal(review.calls.generate.length, 0, "no paid call from a parked review");
+
+  // Byte-less halted: no paid call in flight.
+  const halted = makeRig({ reserveAutoError: new Error("network down") });
+  halted.server.artView = onlyPlaceArt();
+  halted.push();
+  await waitFor(() => halted.controller.getState().phase === "halted");
+  halted.controller.detach();
+  await waitForQuiescence(halted);
+  assert.equal(halted.controller.getState().phase, "disposed");
 });

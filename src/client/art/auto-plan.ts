@@ -169,16 +169,23 @@ export const AUTO_COPY = Object.freeze({
   stopUnrecorded:
     "Automatic painting stopped, but the stop could not be saved. Reload the campaign to refresh its state.",
   gatePaused:
-    "Automatic painting paused because a run gate closed. It continues automatically when the gate reopens.",
+    "Automatic painting is paused while you paint or are away from the story. It continues when you return.",
   headChanged: "Automatic painting moved on to the current turn.",
+  headChangedAfterReview:
+    "The story moved on while you reviewed. Automatic painting skipped that image; no new image was requested.",
+  fullBodySkippedAfterHead:
+    "Your portrait was saved. The story moved on before the full-body painting, so it was skipped.",
+  reservationExpired:
+    "The painting reservation expired while waiting. A new reservation was made; no extra image was requested.",
+  busySkipped: "Another tab is painting for this campaign. Automatic painting skipped this target for now.",
   pausedReview: "Automatic painting paused after a declined prompt review. Resume to continue.",
   paused: "Automatic painting paused.",
   retryAction: "Paint again",
-  // Explanatory Off-state copy for Campaign settings. States the policy only;
-  // the document has no origin field, so this must not claim a specific
-  // campaign was imported.
+  // Explanatory Off-state copy for Campaign settings. States the import policy
+  // generally; the document has no origin field, so this must not claim every
+  // manually Off campaign was imported.
   importPolicy:
-    "Automatic painting is off for imported campaigns. Turning it on may repaint places or people whose earlier automatic painting failed.",
+    "Campaigns imported from a backup start with automatic painting off. You can turn it on here for any campaign.",
 });
 
 // The running line at the target's Paint control: "Painting this place",

@@ -32,6 +32,7 @@ import {
   PLACE_PAINT_PLAN,
   paintCauseMessage,
   personPaintErrorDisplay,
+  reserveOptionsForStep,
   runPaintPlan,
   type PaintPlanStep,
   type PaintReserveOptions,
@@ -195,6 +196,7 @@ export class AutomaticTargetSkip extends Error {
 
 export type AutoReserveFailureClass =
   | { kind: "skip"; reason: "already_claimed" | "ineligible" }
+  | { kind: "busy" }
   | { kind: "adopt_stopped" }
   | { kind: "connection_lost" }
   | { kind: "gate_closed" }
@@ -219,6 +221,10 @@ export function classifyAutoReserveFailure(cause: unknown): AutoReserveFailureCl
   if (code === ROUTE_ERROR_CODES.automaticDisabled || code === ROUTE_ERROR_CODES.automaticUnavailable) {
     return { kind: "gate_closed" };
   }
+  // A second tab or device holds the one campaign reservation: a skip for this
+  // head, not a halt. The settled cache clears on the next head change and the
+  // target is re-planned against the chain-scoped claims.
+  if (code === ROUTE_ERROR_CODES.busy) return { kind: "busy" };
   if (mapped.kind === "connection_unavailable") return { kind: "connection_lost" };
   if (code !== null && CONNECTION_ERROR_CODES.includes(code)) return { kind: "connection_lost" };
   return { kind: "transient" };
@@ -282,6 +288,9 @@ interface RunRecord {
   /** A durable stop was recorded for this record (failWithStop). Read by the
    *  external stop-clear reconciliation in updateContext. */
   stopRecorded: boolean;
+  /** Set when Confirm found the parked reservation expired: the review-declined
+   *  outcome starts a fresh MANUAL run instead of parking as a player decline. */
+  expiredConfirmRecovery: boolean;
   startedAt: number;
 }
 
@@ -324,6 +333,8 @@ const FAILURE_HISTORY_KINDS: ReadonlySet<AutoStatusKind> = new Set<AutoStatusKin
   "two_image_partial",
   "connection_gone",
   "commit_failed",
+  "halted",
+  "paused",
 ]);
 
 // --- Controller --------------------------------------------------------------
@@ -334,6 +345,8 @@ export class AutomaticPaintController {
   private context: AutoPaintContext | null = null;
   private current: RunRecord | null = null;
   private disposed = false;
+  private detached = false;
+  private paidCallsInFlight = 0;
   private refreshEpoch = 0;
   private heartbeatTimer: unknown = null;
   // Same-head cache of settled targets. The durable truth is the chain-scoped
@@ -361,7 +374,7 @@ export class AutomaticPaintController {
   // Resume, no durable stop); a currency violation while paused takes its distinct
   // policy instead of re-driving the old reserved request.
   updateContext(ctx: AutoPaintContext): void {
-    if (this.disposed) return;
+    if (this.disposed || this.detached) return;
     const prev = this.context;
     this.context = ctx;
     const prevHeadId = prev?.headTurn?.id ?? null;
@@ -451,14 +464,49 @@ export class AutomaticPaintController {
 
   // Confirm lets the shared runner proceed (the paid request still re-checks the
   // gates); decline resolves the gate with no paid call and parks the record.
-  confirmReview(): void {
+  // The heartbeat was stopped while parked at ready_review, so the reservation
+  // may have expired at its normal TTL. Confirm revalidates with a fresh
+  // heartbeat before continuing: a live reservation proceeds with the reviewed
+  // image (one paid request); an expired one stops the old run honestly and
+  // starts a fresh MANUAL run for the same target, still at most one paid
+  // request from this explicit player action.
+  async confirmReview(): Promise<void> {
     const record = this.current;
     if (record === null || this.disposed) return;
     if (record.disposition !== "ready_review" || record.review === null) return;
     const review = record.review;
+    const job = record.job;
     record.review = null;
+    if (job === null) {
+      review.resolve(false);
+      this.emit();
+      return;
+    }
+    // Revalidate the reservation before continuing.
+    try {
+      await this.deps.heartbeat(job);
+    } catch {
+      if (!this.isRecordCurrent(record)) {
+        review.resolve(false);
+        return;
+      }
+      // The reservation expired while parked. Flag the recovery so the
+      // review-declined outcome starts a fresh MANUAL run instead of parking
+      // as a player decline.
+      record.expiredConfirmRecovery = true;
+      this.notice = { kind: "reservation_expired", message: AUTO_COPY.reservationExpired };
+      review.resolve(false);
+      this.emit();
+      return;
+    }
+    if (!this.isRecordCurrent(record)) {
+      review.resolve(false);
+      return;
+    }
     record.disposition = "running";
     this.setRunningStatus(record);
+    // Restart the heartbeat for the paid request.
+    this.startHeartbeat(record, job);
     review.resolve(true);
     this.emit();
   }
@@ -518,6 +566,12 @@ export class AutomaticPaintController {
   // work: the record must be parked held and turns running synchronously. A
   // successful Save is an explicit recovery: it clears a durable stop and any
   // continuation reserves manually.
+  //
+  // The heartbeat was stopped while held, so the reservation may have expired
+  // at its normal TTL. Save revalidates with a fresh heartbeat before
+  // committing: a live reservation commits the retained bytes against the same
+  // job; an expired one takes a fresh MANUAL reservation for the same target
+  // and commits the same retained bytes against it — still no new generation.
   async saveHeldPainting(): Promise<void> {
     const record = this.current;
     if (record === null || this.context === null || this.disposed) return;
@@ -526,8 +580,46 @@ export class AutomaticPaintController {
     record.explicitRecovery = true;
     record.manual = true;
     this.emit();
-    const job = record.job;
+    let job = record.job;
     const image = record.retainedImage;
+    // Revalidate the reservation before committing.
+    try {
+      await this.deps.heartbeat(job);
+      if (!this.isRecordCurrent(record)) return;
+      this.startHeartbeat(record, job);
+    } catch {
+      if (!this.isRecordCurrent(record)) return;
+      // The reservation expired while held. Take a fresh MANUAL reservation
+      // for the same target and commit the retained bytes against it.
+      try {
+        const step = record.plan[record.stepIndex];
+        if (step === undefined) throw new Error("No plan step for the held painting.");
+        const freshJob = await this.deps.reserveManual(
+          record.target,
+          record.atTurnId,
+          reserveOptionsForStep(step, record.headAssetId),
+        );
+        if (!this.isRecordCurrent(record)) return;
+        job = freshJob;
+        record.job = freshJob;
+        record.heartbeatFailed = false;
+        this.startHeartbeat(record, freshJob);
+        this.notice = { kind: "reservation_expired", message: AUTO_COPY.reservationExpired };
+      } catch {
+        if (!this.isRecordCurrent(record)) return;
+        // The fresh reserve also failed. Park back as held with honest copy.
+        record.disposition = "held";
+        this.setTargetStatus(record, {
+          kind: record.headAssetId !== null ? "two_image_partial" : "commit_failed",
+          message: record.headAssetId !== null ? AUTO_COPY.twoImagePartial : AUTO_COPY.commitFailed,
+          actionLabel: AUTO_COPY.commitFailedAction,
+          detail: "The painting reservation expired and a new one could not be made.",
+        });
+        this.emit();
+        return;
+      }
+    }
+    if (!this.isRecordCurrent(record)) return;
     let commitResult: ArtCommitResult;
     try {
       commitResult = await this.commitWithRecovery(record, job, image);
@@ -660,10 +752,47 @@ export class AutomaticPaintController {
     this.snapshot = null;
   }
 
+  // Navigation detach: the PlayView unmounted (campaign switch or leaving
+  // Play). If a paid generation or commit is in flight, let that exact request
+  // finish and commit through the existing campaign-bound server path before
+  // final disposal — the player already authorized the paid call, and the
+  // image must not be thrown away silently. No next target starts and no
+  // duplicate paid call is made: every gate reads detached and closes.
+  // Non-paid states (parked review, byte-less halts, gate pauses, held bytes
+  // with no call in flight) dispose immediately. A full page unload cannot be
+  // covered: the browser drops every in-flight request; this seam covers
+  // in-app navigation only.
+  detach(): void {
+    if (this.disposed || this.detached) return;
+    this.detached = true;
+    this.stopHeartbeat();
+    // Decline any parked review: no paid call will follow it.
+    const record = this.current;
+    if (record !== null && record.review !== null) {
+      const review = record.review;
+      record.review = null;
+      review.resolve(false);
+    }
+    this.listeners.clear();
+    this.snapshot = null;
+    this.maybeFinalizeDetach();
+  }
+
+  // Fully disposes once no paid call is in flight and no record is still
+  // running. Called after every paid-call settle and every emit while
+  // detached, so the in-flight request's commit lands before disposal.
+  private maybeFinalizeDetach(): void {
+    if (!this.detached || this.disposed) return;
+    if (this.paidCallsInFlight > 0) return;
+    const record = this.current;
+    if (record !== null && record.disposition === "running") return;
+    this.dispose();
+  }
+
   // --- Pump ------------------------------------------------------------------
 
   private requestPump(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.detached) return;
     this.pumpQueued = true;
     if (this.pumping) return;
     this.pumping = true;
@@ -717,6 +846,7 @@ export class AutomaticPaintController {
       pausedReason: null,
       stopReason: null,
       stopRecorded: false,
+      expiredConfirmRecovery: false,
       startedAt: this.deps.nowMs(),
     };
     this.current = record;
@@ -770,7 +900,7 @@ export class AutomaticPaintController {
   // gate applies.
   private evaluateContinuation(record: RunRecord): ContinuationBlock {
     const ctx = this.context;
-    if (this.disposed || ctx === null) return { kind: "gate", reason: "disabled" };
+    if (this.disposed || this.detached || ctx === null) return { kind: "gate", reason: "disabled" };
     if (record.connectionId !== null) {
       const current = ctx.campaign.imageConnectionId ?? null;
       if (current === null) return { kind: "connection_removed" };
@@ -813,6 +943,7 @@ export class AutomaticPaintController {
     record.review = null;
     record.pausedReason = null;
     record.stopReason = null;
+    record.expiredConfirmRecovery = false;
     this.notice = null;
     this.setRunningStatus(record);
     this.emit();
@@ -862,7 +993,15 @@ export class AutomaticPaintController {
         await this.deps.heartbeat(job);
       },
       preview: (job) => this.deps.preview(job),
-      generate: (job) => this.deps.generate(job),
+      generate: async (job) => {
+        this.paidCallsInFlight += 1;
+        try {
+          return await this.deps.generate(job);
+        } finally {
+          this.paidCallsInFlight -= 1;
+          this.maybeFinalizeDetach();
+        }
+      },
       commit: (job, image) => this.commitWithRecovery(record, job, image),
       backgroundHeartbeatFailed: (job) => jobIsCurrent(job) && record.heartbeatFailed,
       confirmReview: (job, prompt, negativePrompt) =>
@@ -872,9 +1011,13 @@ export class AutomaticPaintController {
             return;
           }
           // Parked ready-review state: the exact job and prompt survive context
-          // updates until an explicit confirm or decline.
+          // updates until an explicit confirm or decline. The heartbeat stops
+          // while parked so the one-reservation server frees up at the
+          // reservation's normal TTL — bounded, never forever. Confirm
+          // revalidates with a fresh heartbeat before any paid request.
           record.disposition = "ready_review";
           record.review = { prompt, negativePrompt, resolve };
+          this.stopHeartbeat();
           this.setTargetStatus(record, {
             kind: "ready_review",
             message: AUTO_COPY.readyToReview,
@@ -939,7 +1082,15 @@ export class AutomaticPaintController {
   private commitWithRecovery(record: RunRecord, job: ArtJobStart, image: string): Promise<ArtCommitResult> {
     return commitReservedPaintingWithRecovery(job, image, {
       isCurrent: () => this.isRecordCurrent(record) && record.job?.jobId === job.jobId,
-      commit: (revision) => this.deps.commitAtRevision(job, image, revision),
+      commit: async (revision) => {
+        this.paidCallsInFlight += 1;
+        try {
+          return await this.deps.commitAtRevision(job, image, revision);
+        } finally {
+          this.paidCallsInFlight -= 1;
+          this.maybeFinalizeDetach();
+        }
+      },
       refresh: async () => (await this.doRefresh()).campaignRevision,
     });
   }
@@ -970,6 +1121,17 @@ export class AutomaticPaintController {
   // an automatic commit never clears it server-side, and claims are never
   // touched — then refreshes, releases the record, and continues the queue.
   private async finishCompleted(record: RunRecord): Promise<void> {
+    if (this.detached) {
+      // Navigation detach: the in-flight paid request already committed through
+      // the campaign-bound server path. No refresh, no stop-clear, no next
+      // target — release the record and let maybeFinalizeDetach dispose.
+      this.stopHeartbeat();
+      record.job = null;
+      record.retainedImage = null;
+      this.current = null;
+      this.emit();
+      return;
+    }
     if (record.explicitRecovery) {
       await this.clearStoppedExplicitly();
       if (!this.isRecordCurrent(record)) return;
@@ -1000,6 +1162,17 @@ export class AutomaticPaintController {
       case "reservation-error": {
         const classified = classifyAutoReserveFailure(outcome.cause);
         if (classified.kind === "skip") {
+          this.skipRecord(record);
+          return;
+        }
+        if (classified.kind === "busy") {
+          // A second tab or device holds the one campaign reservation. Skip
+          // this target for this head (the settled cache clears on the next
+          // head change and the target is re-planned), continue with the next
+          // planned target, and surface the honest notice. No durable stop, no
+          // halt, no loop.
+          this.notice = { kind: "busy_skipped", message: AUTO_COPY.busySkipped };
+          this.announceWith(AUTO_COPY.busySkipped);
           this.skipRecord(record);
           return;
         }
@@ -1092,6 +1265,21 @@ export class AutomaticPaintController {
         return;
       }
       case "review-declined": {
+        if (record.expiredConfirmRecovery) {
+          // Confirm found the parked reservation expired. The player's explicit
+          // Confirm authorizes one fresh MANUAL reservation and at most one paid
+          // request for the same target. The old run stops honestly; the fresh
+          // run re-plans from the current step with no inherited job.
+          record.expiredConfirmRecovery = false;
+          record.manual = true;
+          record.explicitRecovery = true;
+          await this.driveRecord(record, {
+            stepIndex: record.stepIndex,
+            headAssetId: record.headAssetId,
+            firstJob: null,
+          });
+          return;
+        }
         // A declined review makes no paid call and parks the record: no spin, no
         // repeated reserve. The target is settled for this head.
         this.noteSettled(record);
@@ -1257,8 +1445,24 @@ export class AutomaticPaintController {
       return;
     }
     if (block.kind === "head_changed") {
-      this.notice = { kind: "head_changed", message: AUTO_COPY.headChanged };
+      // The head moved on mid-run. Surface the outcome on the target's own
+      // status line (visible at its Paint control) and through the live
+      // region, once. A committed head is preserved; a skipped full body says
+      // so honestly.
+      const partial = this.isPartialFullBody(record, record.stepIndex, record.headAssetId);
+      const message = partial ? AUTO_COPY.fullBodySkippedAfterHead : AUTO_COPY.headChangedAfterReview;
+      this.notice = { kind: "head_changed", message };
       this.clearCurrent(record);
+      this.targetStatuses[autoTargetKey(record.target)] = {
+        kind: partial ? "two_image_partial" : "halted",
+        target: record.target,
+        personName: this.personNameFor(record.target),
+        message,
+        actionLabel: null,
+        detail: null,
+        startedAt: null,
+      };
+      this.announceWith(message);
       this.emit();
       this.requestPump();
       return;
@@ -1373,9 +1577,13 @@ export class AutomaticPaintController {
   }
 
   // Commit failure or background-heartbeat hold: retain the exact job and bytes,
-  // keep the heartbeat running so the reservation stays alive, and show the Save
-  // action. No durable stop and no new generation.
+  // stop the heartbeat so the one-reservation server frees up at the normal TTL
+  // (bounded, never forever), and show the Save action. Save revalidates with a
+  // fresh heartbeat before committing; an expired reservation takes a fresh
+  // MANUAL reserve and commits the same retained bytes with no new generation.
+  // No durable stop and no new generation.
   private parkHeld(record: RunRecord, job: ArtJobStart, image: string, display: FailureDisplay): void {
+    this.stopHeartbeat();
     record.disposition = "held";
     record.job = job;
     record.retainedImage = image;
@@ -1555,9 +1763,27 @@ export class AutomaticPaintController {
 
   // A new head Turn (a new Turn or a sibling line) resets the in-memory per-target
   // cache: every target is re-evaluated and the chain-scoped server claims decide
-  // durable suppression. The parked or running record's own status line survives.
+  // durable suppression. A byte-less halted or paused record with no durable stop
+  // clears on the head change: its status line stays as honest history, any
+  // byte-less reservation is released safely (the heartbeat is already stopped,
+  // so the server frees it at the normal TTL), and the pump re-plans under the
+  // new head. Durable stops and retained-image recovery are preserved.
   private onHeadChanged(): void {
     this.settled.clear();
+    const record = this.current;
+    if (record !== null) {
+      const hasRetainedBytes = record.retainedImage !== null;
+      const hasDurableStop = record.stopRecorded || (this.context?.artAuto?.artAuto.stopped ?? null) !== null;
+      const isClearable =
+        (record.disposition === "halted" || record.disposition === "paused") &&
+        !hasRetainedBytes &&
+        !hasDurableStop;
+      if (isClearable) {
+        // Keep the failure status as history (action label stripped), release
+        // the record, and let the pump re-plan under the new head.
+        this.clearCurrent(record, true);
+      }
+    }
     const keepKey = this.current !== null ? autoTargetKey(this.current.target) : null;
     for (const key of Object.keys(this.targetStatuses)) {
       if (key !== keepKey) delete this.targetStatuses[key];
@@ -1634,10 +1860,17 @@ export class AutomaticPaintController {
   // One generic announcement per completion. The copy never names the target, so
   // an unread place or person is never leaked through the live region.
   private announce(): void {
+    this.announceWith(AUTO_COPY.doneAnnouncement);
+  }
+
+  // Announces a message through the existing live-region seam, once per call.
+  // Used for completions and for player-facing notices (head changes, busy
+  // skips, expired reservations) that must produce visible text.
+  private announceWith(message: string): void {
     this.announcementSeq += 1;
     this.lastAnnouncement = {
       seq: this.announcementSeq,
-      message: AUTO_COPY.doneAnnouncement,
+      message,
       at: this.deps.nowMs(),
     };
   }
@@ -1704,5 +1937,6 @@ export class AutomaticPaintController {
   private emit(): void {
     this.snapshot = null;
     for (const listener of this.listeners) listener();
+    this.maybeFinalizeDetach();
   }
 }

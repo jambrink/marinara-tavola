@@ -30,9 +30,9 @@ export interface AutoPaintRootValue {
 }
 
 // The campaign-root hook. PlayView mounts it once per campaign (the view is
-// keyed by campaign id); unmount disposes the controller, which stops the
-// heartbeat, declines any parked review with no paid call, and fences every
-// in-flight continuation.
+// keyed by campaign id); unmount detaches the controller, which lets an
+// in-flight paid generation or commit finish through the campaign-bound server
+// path before final disposal, and disposes immediately for non-paid states.
 export function useAutoPaintRoot(
   campaignId: string,
   options: {
@@ -58,7 +58,7 @@ export function useAutoPaintRoot(
         createAutoControllerDeps(campaignId, realAutoRootApi, { onArtAuto }),
       ),
   );
-  useEffect(() => () => controller.dispose(), [controller]);
+  useEffect(() => () => controller.detach(), [controller]);
 
   const refreshArtAuto = useCallback(async (): Promise<ArtAutoView | null> => {
     try {
