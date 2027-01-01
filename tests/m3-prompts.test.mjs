@@ -409,7 +409,7 @@ test("all system and repair messages end with CHILD_SAFETY_RULE and respect thei
     { ...PROMPT_SYSTEM_CAPS },
     {
       narrator: 6200,
-      records: 7015,
+      records: 7365,
       decision: 4150,
       plan: 4400,
       storyPlan: 5600,
@@ -2314,11 +2314,18 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.match(worldResolvesDirection, /HIDDEN_CONCLUSION_TEXT/);
   assert.ok(
     worldResolvesDirection.includes(
-      "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.",
+      "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
     ),
   );
   assert.ok(worldResolvesDirection.includes(WORLD_RESOLVES_ENDING));
   assert.ok(!worldResolvesDirection.includes(NARRATOR_AFTERMATH_SUFFIX));
+  // The player-action-first branch and the no-invent protection survive alongside the concrete-act sentence.
+  assert.ok(
+    worldResolvesDirection.includes("Answer the player's current action first.") &&
+      worldResolvesDirection.includes("do not invent a choice, decision, action, or line for them") &&
+      worldResolvesDirection.includes("Make the decision a concrete act on this turn"),
+    "player-action-first wording and no-invent protection survive alongside the concrete-act sentence",
+  );
 
   const beatDirection = buildNarratorMessages({
     campaign: campaignDoc,
@@ -2518,14 +2525,14 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
 });
 
 test("Records system text names Carrying, time, and due and stays at the system cap", () => {
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7365);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7365);
   // Source pin for the composed Records text: the exact UTF-16 length and
   // sha256 of the string in src/core/prompt.ts. The expected hash is a
   // literal here, so the test has no dependency on any external file.
   assert.equal(
     sha256(RECORDS_SYSTEM_TEXT),
-    "64ab6f0244ec94412bda1136c39a2e3aa05ec129bd325fe7deef36208f6414d5",
+    "40fdb0b9a2261de30cc25d99a5fae9d7c3c1662b4f86db2ba0bf8e7efbe232af",
   );
   assert.ok(RECORDS_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.records);
   const recordsLines = RECORDS_SYSTEM_TEXT.split("\n");
@@ -3231,7 +3238,7 @@ test("E1 pace system texts have exact lengths, line placement, and the child-saf
   const lengths = [
     ["narrator", NARRATOR_SYSTEM_TEMPLATE.length, 6168],
     ["decision", DECISION_SYSTEM_TEXT.length, 4119],
-    ["records", RECORDS_SYSTEM_TEXT.length, 7015],
+    ["records", RECORDS_SYSTEM_TEXT.length, 7365],
     ["plan", PLAN_SYSTEM_TEXT.length, 4340],
     ["replan", REPLAN_SYSTEM_TEXT.length, 3128],
     ["chapterReplan", CHAPTER_REPLAN_SYSTEM_TEXT.length, 4514],
@@ -5765,7 +5772,7 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
   const addedLines = [
     "- When state changes, close the fact it replaces in the same reply. Fact closes do not count against the 4-add fact limit.",
     "- Set scene.time whenever prose skips ahead through a wait, travel, or a routine cut, even without clock words.",
-    "- Link a quest to the thread it serves: set threadId on quest create to that live thread's id.",
+    "- Link a quest to the thread it serves: set threadId on quest create to that live thread's id, and set threadId on quest update when an existing quest starts to serve a live thread. Use only a live thread id from the prompt's live-thread list.",
     "- In scene.present, use new:npc:N only for a person created in this reply and npc:N from Current records for an existing NPC; new: refs do not carry to later turns.",
   ];
   for (const line of addedLines) {
@@ -5775,7 +5782,6 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
 
   // Existing CP3 Records wording is untouched and sayCovered stays absent.
   for (const kept of [
-    "threadId optional.",
     "present: only who is still present at turn end (player, exact npc:N, or new:npc:N from a create here)",
     "time {part:morning|afternoon|evening|night,days?} if prose shows time passing: part at turn end; days: nights passing this turn; omit if none.",
     "- Limits: 4 ops/kind, 12 total, 3 Ideas of one sentence each. Never send dice/pressure clocks/cadences/seeds/origins/reasons.",
@@ -5785,8 +5791,8 @@ test("CP4 Records rules and world_resolves time line fit caps without removing C
   assert.equal(/sayCovered/iu.test(RECORDS_SYSTEM_TEXT), false);
 
   // Records cap is the exact final system length; Narrator cap stays 6,200.
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7365);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7365);
   assert.equal(RECORDS_SYSTEM_TEXT.length, PROMPT_SYSTEM_CAPS.records);
   assert.equal(NARRATOR_SYSTEM_TEMPLATE.length, 6168);
   assert.equal(PROMPT_SYSTEM_CAPS.narrator, 6200);
@@ -5861,7 +5867,7 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
   const arrivalTail =
     "The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.";
   const worldResolvesBody =
-    "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.";
+    "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.";
   const turnTail =
     "Show this change of meaning now, where the player character is, through events they perceive. Do not move them or cut forward in time. Do not decide the player character's actions.";
 
@@ -6041,8 +6047,8 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
   assert.equal(STORY_PLAN_SYSTEM_TEXT.length, 5496);
   assert.ok(STORY_PLAN_SYSTEM_TEXT.length <= 5600);
   assert.equal(PROMPT_SYSTEM_CAPS.storyPlan, 5600);
-  assert.equal(RECORDS_SYSTEM_TEXT.length, 7015);
-  assert.equal(PROMPT_SYSTEM_CAPS.records, 7015);
+  assert.equal(RECORDS_SYSTEM_TEXT.length, 7365);
+  assert.equal(PROMPT_SYSTEM_CAPS.records, 7365);
 });
 
 test("world_resolves directions end with the player in place and carry no cut/leave wording; ordinary aftermath keeps its suffix", () => {
@@ -6100,7 +6106,7 @@ test("world_resolves directions end with the player in place and carry no cut/le
     // The no-invent body text is preserved exactly before the new ending.
     assert.ok(
       line.includes(
-        "do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Keep it consistent with the player character's last stance.",
+        "do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
       ),
       line,
     );

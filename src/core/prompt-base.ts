@@ -18,7 +18,7 @@ export const CHILD_SAFETY_RULE =
 // cut by the fitter.
 export const PROMPT_SYSTEM_CAPS = Object.freeze({
   narrator: 6200,
-  records: 7015,
+  records: 7365,
   decision: 4150,
   plan: 4400,
   storyPlan: 5600,

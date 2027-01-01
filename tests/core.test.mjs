@@ -1473,10 +1473,10 @@ test("caps fixture renders within the shared prompt budget", () => {
 
   // Near-max prose still fits. After all Records cut steps, the largest
   // fitting prose under the 8,000-token unknown-context budget measures
-  // 8,997 units. This 8,900-unit fixture keeps a small margin under that
+  // 8,907 units. This 8,800-unit fixture keeps a small margin under that
   // maximum.
   const longProse = fitSideMessages(
-    { ...recordsInput, prose: "w".repeat(8900) },
+    { ...recordsInput, prose: "w".repeat(8800) },
     {
       maxTokens: UNKNOWN_PROMPT_TOKEN_BUDGET,
     },
@@ -1487,7 +1487,7 @@ test("caps fixture renders within the shared prompt budget", () => {
     longProse.messages
       .map((m) => m.content)
       .join("\n")
-      .includes("w".repeat(8900)),
+      .includes("w".repeat(8800)),
   );
 
   const objectiveBoundaryState = structuredClone(state);
