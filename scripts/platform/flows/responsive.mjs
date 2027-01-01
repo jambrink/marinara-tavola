@@ -413,18 +413,29 @@ export async function runResponsiveStep(ctx) {
   const desktopFitLight = await assertShellFit(page, "1440x900 Light initial");
   // Light masthead hover check with pointer moved away: no stale grey box after leave.
   await page.mouse.move(2, 2);
-  await page.evaluate(
-    () =>
-      new Promise((r) => {
-        requestAnimationFrame(() => requestAnimationFrame(r));
-      }),
-  );
   const mastBtnLoc = element.locator('[data-testid="masthead-here-button"]');
-  const baseCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
-    bg: getComputedStyle(btn).backgroundColor,
-    color: getComputedStyle(btn).color,
-    hovered: btn.matches(":hover"),
-  }));
+  let baseCampaignStyle;
+  let previousBaseStyle;
+  let stableBaseSamples = 0;
+  await waitForCondition(
+    async () => {
+      const current = await mastBtnLoc.evaluate((btn) => ({
+        bg: getComputedStyle(btn).backgroundColor,
+        color: getComputedStyle(btn).color,
+        hovered: btn.matches(":hover"),
+      }));
+      const settled =
+        current.bg === previousBaseStyle?.bg &&
+        current.color === previousBaseStyle?.color &&
+        current.hovered === previousBaseStyle?.hovered;
+      stableBaseSamples = settled ? stableBaseSamples + 1 : 0;
+      previousBaseStyle = current;
+      baseCampaignStyle = current;
+      return stableBaseSamples >= 2;
+    },
+    5_000,
+    "campaign button base colors settle after Light theme",
+  );
   assert.equal(baseCampaignStyle.hovered, false, "campaign masthead button not hovered at (2,2)");
   assert.ok(
     baseCampaignStyle.bg === "rgba(0, 0, 0, 0)" || baseCampaignStyle.bg === "transparent",
@@ -443,28 +454,24 @@ export async function runResponsiveStep(ctx) {
   }));
   assert.equal(hoverCampaignStyle.hovered, true, "campaign button hover state active while pointer over it");
   await page.mouse.move(2, 2);
-  await page.evaluate(
-    () =>
-      new Promise((r) => {
-        requestAnimationFrame(() => requestAnimationFrame(r));
-      }),
+  let afterLeaveCampaignStyle;
+  await waitForCondition(
+    async () => {
+      afterLeaveCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
+        bg: getComputedStyle(btn).backgroundColor,
+        color: getComputedStyle(btn).color,
+        hovered: btn.matches(":hover"),
+      }));
+      return (
+        !afterLeaveCampaignStyle.hovered &&
+        afterLeaveCampaignStyle.bg === baseCampaignStyle.bg &&
+        afterLeaveCampaignStyle.color === baseCampaignStyle.color
+      );
+    },
+    5_000,
+    "campaign button hover clears and both colors return to exact base after pointer leave",
   );
-  const afterLeaveCampaignStyle = await mastBtnLoc.evaluate((btn) => ({
-    bg: getComputedStyle(btn).backgroundColor,
-    color: getComputedStyle(btn).color,
-    hovered: btn.matches(":hover"),
-  }));
   assert.equal(afterLeaveCampaignStyle.hovered, false, "campaign button :hover cleared after pointer left");
-  assert.equal(
-    afterLeaveCampaignStyle.bg,
-    baseCampaignStyle.bg,
-    "campaign button background returns to exact base after pointer leave (no stale grey box)",
-  );
-  assert.equal(
-    afterLeaveCampaignStyle.color,
-    baseCampaignStyle.color,
-    "campaign button text color returns to base after leave",
-  );
 
   const lookBtnLoc = element.locator('[data-testid="look-button"]');
   await page.mouse.move(2, 2);
