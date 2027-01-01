@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.4
+
+This release fixes Say dialogue, New pitch without feedback, place labels, automatic painting, New turn signs, and known people chips. It includes everything from 0.4.3.
+
+### Say and pitches
+
+- Say action words always show. When prose omits them, Tavola shows a cast-style player dialogue with your portrait.
+- Art Off or a missing image keeps the dialogue text and shows no placeholder.
+- New pitch without feedback rejects the old initiating situation instead of rewording it.
+
+### Places, painting, and people
+
+- Place headings and labels use the short place name. The full location stays available in details.
+- Automatic painting starts when an exposed new Turn reaches a new place or person without leaving or reopening Tavola.
+- The current-place status shows work, paused, or failure.
+- Your just-sent Turn never shows the New turn sign. A cleared New turn sign does not return during that visit.
+- Known Introduced and Arrives chips open the person drawer or Records People. This works even when the person is absent from Here & Now.
+
+**Save compatibility:** This release uses package version 0.4.4. It keeps save version 16 and backup format 16, the same as 0.4.3. Campaigns and backups from 0.4.3 keep working.
+
+Campaigns and backups from 0.3.0-beta.12 (save version 15) and all older versions remain unsupported. Old campaigns show as unsupported with a Remove action. Tavola refuses old backups, and the import writes nothing. There is no migration.
+
 ## 0.4.3
 
 This release fixes setup recovery, Say Ideas, NPC names and status, story-end Ideas, and prompt wording. It includes everything from 0.4.2.
