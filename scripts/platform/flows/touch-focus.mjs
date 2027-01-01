@@ -17,12 +17,11 @@ import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
 // Item 4 remaining touch focus sites: in a real hasTouch 390px context, after
 // a branch from a mid-page Turn assert p=1, the Say/Do group is focused and
-// the textarea is not; when Turn the page is available assert the same after
-// its activation. Branches from a mid-page Turn via its Here/Now drawer (the
-// page-branch button targets the chapter-end Turn, which correctly lands on
-// a chapter-closed card with the composer hidden). Uses the existing
-// finite-story earlier-page fixture. Desktop textarea-focus assertions stay
-// in the CP4 flow.
+// the textarea is not. Then restore the original line and branch from the
+// chapter-end Turn so the live page shows the chapter-end card; Turn the page
+// is guaranteed visible and its activation asserts the same focus rule.
+// Branches go through the Here/Now drawer. Uses the existing finite-story
+// earlier-page fixture. Desktop textarea-focus assertions stay in the CP4 flow.
 async function runTouchFocusSitesProof(ctx, captureOn, finite) {
   await ensureBrowserPage(ctx);
   const evidence = { checks: [], screenshots: [] };
@@ -165,45 +164,104 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
       value: { p: pAfterBranch, focus: afterBranch },
     });
 
-    // If the branched page ended a chapter, Turn the page is available on the
-    // live page. Activate it and assert the same focus behavior.
-    const turnPageBtn = touchElement.locator('[data-testid="turn-page-button"]');
-    const turnPageAvailable =
-      (await turnPageBtn.count()) > 0 && (await turnPageBtn.isVisible().catch(() => false));
-    evidence.checks.push({ name: "touch-turn-page-available", value: turnPageAvailable });
-    if (turnPageAvailable) {
-      // Blur first so we can prove the activation itself moves focus.
-      await touchElement.evaluate((host) => {
-        const active = host.shadowRoot?.activeElement;
-        if (active instanceof HTMLElement) active.blur();
-      });
-      await touchElement.evaluate(
-        () =>
-          new Promise((r) => {
-            requestAnimationFrame(() => requestAnimationFrame(r));
-          }),
-      );
-      await turnPageBtn.click();
+    // Restore the original line, then branch from the chapter-end Turn (the
+    // last Turn on the earlier page, which carries the chapter card). A branched
+    // line tips at its branch point, so branching from the chapter-end Turn
+    // makes the live page show the chapter-end card and Turn the page is
+    // guaranteed to be available. This makes the Turn-the-page focus assertion
+    // unconditional.
+    {
+      const restoreChip = touchElement.locator('[data-testid="line-chip"]');
+      await restoreChip.click();
+      await touchElement
+        .locator('[data-testid="lines-panel"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await touchElement.locator(`[data-testid="line-row"][data-line-id="${originalActiveLineId}"]`).click();
+      await touchElement
+        .locator('[data-testid="lines-panel"]')
+        .waitFor({ state: "detached", timeout: 10_000 });
       await waitForCondition(
-        async () => (await readDockP()) >= 0.99,
-        8_000,
-        "touch bar open at p=1 after Turn the page",
+        async () => {
+          const d = await readCampaignDetail(ctx, finite.campaignId);
+          return d.progress?.activeLineId === originalActiveLineId;
+        },
+        10_000,
+        "original line restored before chapter-end branch",
       );
-      await waitForCondition(
-        async () => (await readActiveInfo()).isIntentGroup,
-        8_000,
-        "touch Say/Do group focused after Turn the page",
-      );
-      const afterTurnPage = await readActiveInfo();
-      assert.equal(afterTurnPage.isIntentGroup, true, "Say/Do group focused after Turn the page on touch");
-      assert.equal(afterTurnPage.isTextarea, false, "textarea NOT focused after Turn the page on touch");
-      const pAfterTurnPage = await readDockP();
-      assert.ok(pAfterTurnPage >= 0.99, `bar at p=1 after Turn the page on touch (p=${pAfterTurnPage})`);
-      evidence.checks.push({
-        name: "touch-after-turn-page",
-        value: { p: pAfterTurnPage, focus: afterTurnPage },
-      });
+
+      // Navigate back to the first chapter page.
+      await touchElement.locator('[data-testid="your-story-button"]').click();
+      await touchElement
+        .locator('[data-testid="play-drawer"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await touchElement
+        .locator(`[data-testid="play-drawer"] .chap-btn[data-chapter-key="${firstChapterKey}"]`)
+        .click();
+      await touchElement.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+      await touchElement
+        .locator(".play-ui article[data-turn-id]")
+        .first()
+        .waitFor({ state: "visible", timeout: 10_000 });
+
+      // Branch from the chapter-end Turn via its Here/Now drawer.
+      const chapterEndTurnIds = await touchElement
+        .locator(".play-ui article[data-turn-id]")
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-turn-id")));
+      const chapterEndTurnId = chapterEndTurnIds[chapterEndTurnIds.length - 1];
+      assert.ok(chapterEndTurnId, "earlier page has a last Turn as chapter-end branch target");
+
+      await touchElement.locator(`.play-ui article[data-turn-id="${chapterEndTurnId}"] .then-link`).click();
+      await touchElement
+        .locator('[data-testid="play-drawer"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await touchElement.locator('[data-testid="branch-from-turn-button"]').click();
+      await touchElement
+        .locator('[data-testid="branch-panel"]')
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await touchElement.locator('[data-testid="branch-name-input"]').fill("Touch focus chapter end line");
+      await touchElement.locator('[data-testid="branch-start"]').click();
+      await touchElement
+        .locator('[data-testid="branch-panel"]')
+        .waitFor({ state: "detached", timeout: 15_000 });
     }
+
+    // The branched line tips at the chapter-end Turn, so the live page shows
+    // the chapter-end card. Turn the page must be visible; fail if it is not.
+    const turnPageBtn = touchElement.locator('[data-testid="turn-page-button"]');
+    await turnPageBtn.waitFor({ state: "visible", timeout: 15_000 });
+    evidence.checks.push({ name: "touch-turn-page-available", value: true });
+
+    // Blur first so we can prove the activation itself moves focus.
+    await touchElement.evaluate((host) => {
+      const active = host.shadowRoot?.activeElement;
+      if (active instanceof HTMLElement) active.blur();
+    });
+    await touchElement.evaluate(
+      () =>
+        new Promise((r) => {
+          requestAnimationFrame(() => requestAnimationFrame(r));
+        }),
+    );
+    await turnPageBtn.click();
+    await waitForCondition(
+      async () => (await readDockP()) >= 0.99,
+      8_000,
+      "touch bar open at p=1 after Turn the page",
+    );
+    await waitForCondition(
+      async () => (await readActiveInfo()).isIntentGroup,
+      8_000,
+      "touch Say/Do group focused after Turn the page",
+    );
+    const afterTurnPage = await readActiveInfo();
+    assert.equal(afterTurnPage.isIntentGroup, true, "Say/Do group focused after Turn the page on touch");
+    assert.equal(afterTurnPage.isTextarea, false, "textarea NOT focused after Turn the page on touch");
+    const pAfterTurnPage = await readDockP();
+    assert.ok(pAfterTurnPage >= 0.99, `bar at p=1 after Turn the page on touch (p=${pAfterTurnPage})`);
+    evidence.checks.push({
+      name: "touch-after-turn-page",
+      value: { p: pAfterTurnPage, focus: afterTurnPage },
+    });
 
     // No model calls beyond the fixture's expected calls, and no sideways overflow.
     assert.equal(provider.totalCalls(), callsBefore, "touch branch and Turn the page made zero model calls");
@@ -296,7 +354,7 @@ export async function runTouchFocusStep(ctx) {
   ctx.assertions?.record("touch_focus.proof", "pass");
   return {
     summary:
-      "In a real hasTouch 390px context, branching from a mid-page Turn lands at p=1 with the Say/Do group focused and the textarea not focused; Turn the page activation keeps the same focus rule; chapter rail navigation and branch writes behave with zero unintended model calls.",
+      "In a real hasTouch 390px context, branching from a mid-page Turn lands at p=1 with the Say/Do group focused and the textarea not focused; branching from the chapter-end Turn shows the chapter-end card where Turn the page is always visible and its activation keeps the same focus rule; chapter rail navigation and branch writes behave with zero unintended model calls.",
     touchFocusSites: proof,
     screenshots: [...screenshots, ...(proof.screenshots ?? [])],
   };

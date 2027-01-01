@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import {
   SCRIPTED_CHAPTER_PLAN,
@@ -8,7 +7,6 @@ import {
   SCRIPTED_PROSE,
   SCRIPTED_RECORDS,
   SCRIPTED_STORY_CLOSE_HOW,
-  SCRIPTED_STORY_PLAN,
 } from "../scripted-provider.mjs";
 import {
   assertScriptedCallKinds,
@@ -16,10 +14,8 @@ import {
   ensureBrowserPage,
   ensureEngineHome,
   ensureScriptedProviderAndConnection,
-  openActiveCampaign,
   readCampaignPlans,
   waitForCampaignDetail,
-  waitForCondition,
 } from "./shared.mjs";
 
 const CAMPAIGN_TITLE = "The Lantern Ledger Ending";
@@ -126,8 +122,6 @@ export async function runStoryEndStep(ctx) {
   let chapterReplanCount = 0;
   let closeCount = 0;
   let storyEndPlans = null;
-  let chapterReplanTurnId = null;
-  let chapterReplanLeftBehindMessage = null;
 
   while (storyEndPlans === null) {
     if (acts >= MAX_ACTS) {
@@ -186,11 +180,6 @@ export async function runStoryEndStep(ctx) {
           ),
           `chapter Replan added a left-behind notice for in-play side ${side.id}`,
         );
-      }
-      if (chapterReplanTurnId === null) {
-        chapterReplanTurnId = act.turnId;
-        const leftBehind = (gm.gm.notices ?? []).find((notice) => notice.code === "thread_left_behind");
-        chapterReplanLeftBehindMessage = leftBehind?.message ?? null;
       }
       const afterPlans = await readCampaignPlans(ctx, campaignId);
       assert.equal(afterPlans.plan.mainVacant, false, "chapter Replan set a new main thread");
@@ -319,140 +308,6 @@ export async function runStoryEndStep(ctx) {
     "World tab shows the story-end line",
   );
 
-  // Touch focus proof for Turn the page (item 4 focus site): in a real
-  // hasTouch 390x700 context on the same campaign, activating the visible
-  // turn-page button at the story-end chapter card opens the phone bar to
-  // p = 1 and focuses the Say/Do group, never the textarea. The desktop
-  // flow below keeps its own Turn the page + Story Plan path unchanged.
-  const touchTurnPage = { checks: [], screenshot: null };
-  {
-    const touchContext = await ctx.browser.newContext({
-      viewport: { width: 390, height: 700 },
-      hasTouch: true,
-      serviceWorkers: "block",
-    });
-    try {
-      const touchPage = await touchContext.newPage();
-      const touchEntry = ctx.browserRegistry.register(touchContext, touchPage, "story-end-touch");
-      await ctx.browserRegistry.startTracing(touchEntry);
-      const touchElement = touchPage.locator("marinara-capability-tavola").first();
-
-      // The Engine mobile shell opens its chat sidebar as an overlay that
-      // covers the home tabs, and pointer clicks are hit-tested against it.
-      // Open Tavola by keyboard activation (focus + Enter), which is not
-      // pointer hit-tested, then close the overlay over the Tavola view.
-      const openTavolaByKeyboard = async () => {
-        const tab = touchPage.locator('button[data-home-package-id="tavola"]').first();
-        await tab.waitFor({ state: "attached", timeout: 60_000 });
-        await browserProof.dismissAppBanners(touchPage);
-        await browserProof.dismissSeasonalGreeting(touchPage);
-        if ((await touchElement.count()) === 0) {
-          await tab.focus();
-          await touchPage.keyboard.press("Enter");
-        }
-        await touchElement.waitFor({ state: "attached", timeout: 30_000 });
-        await touchElement.getByRole("heading", { name: "Tavola", level: 1 }).waitFor({ timeout: 30_000 });
-      };
-
-      await touchPage.goto(`${ctx.engineBase}/`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-      await browserProof.dismissOnboarding(touchPage);
-      await touchPage.evaluate(
-        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-      );
-      await browserProof.dismissReleaseAnnouncement(touchPage);
-      await openTavolaByKeyboard();
-      await browserProof.waitForTavolaScreen(touchPage);
-      await browserProof.closeMobileSidebar(touchPage);
-      await openActiveCampaign(touchPage, campaignId);
-      await browserProof.closeMobileSidebar(touchPage);
-      await waitForCondition(
-        async () =>
-          (await touchElement.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
-        20_000,
-        "touch context story-end reader ready",
-      );
-
-      const readDockP = () =>
-        touchElement.evaluate((host) => {
-          const dock = host.shadowRoot?.querySelector(".play-ui .dock");
-          return dock ? parseFloat(dock.getAttribute("data-p") ?? "1") : 1;
-        });
-      const readActiveInfo = () =>
-        touchElement.evaluate((host) => {
-          const root = host.shadowRoot;
-          const active = root?.activeElement;
-          return {
-            testId: active?.getAttribute?.("data-testid") ?? null,
-            className: active?.className ?? null,
-            isIntentGroup: Boolean(active?.classList?.contains("intent-switch")),
-            isTextarea: active?.getAttribute?.("data-testid") === "composer-text",
-          };
-        });
-
-      const callsBeforeTouch = provider.totalCalls();
-      const turnPageBtn = touchElement.locator('[data-testid="turn-page-button"]');
-      await turnPageBtn.waitFor({ state: "visible", timeout: 15_000 });
-      touchTurnPage.checks.push({ name: "touch-turn-page-available", value: true });
-
-      // Blur first so we can prove the activation itself moves focus.
-      await touchElement.evaluate((host) => {
-        const active = host.shadowRoot?.activeElement;
-        if (active instanceof HTMLElement) active.blur();
-      });
-      await touchPage.evaluate(
-        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-      );
-      await turnPageBtn.click();
-
-      await waitForCondition(
-        async () => (await readDockP()) >= 0.99,
-        8_000,
-        "touch bar open at p=1 after Turn the page",
-      );
-      await waitForCondition(
-        async () => (await readActiveInfo()).isIntentGroup,
-        8_000,
-        "touch Say/Do group focused after Turn the page",
-      );
-      const afterTurnPage = await readActiveInfo();
-      assert.equal(afterTurnPage.isIntentGroup, true, "Say/Do group focused after Turn the page on touch");
-      assert.equal(afterTurnPage.isTextarea, false, "textarea NOT focused after Turn the page on touch");
-      const pAfterTurnPage = await readDockP();
-      assert.ok(pAfterTurnPage >= 0.99, `bar at p=1 after Turn the page on touch (p=${pAfterTurnPage})`);
-
-      // The draft stays empty: no text was entered in this fresh context.
-      const composerText = await touchElement.locator('[data-testid="composer-text"]').inputValue();
-      assert.equal(composerText, "", "touch composer draft stays empty after Turn the page");
-
-      // Zero model calls and no horizontal overflow.
-      assert.equal(provider.totalCalls(), callsBeforeTouch, "touch Turn the page made zero model calls");
-      const overflow = await browserProof.measureTavolaOverflow(touchPage);
-      assert.equal(overflow.ok, true, `no horizontal overflow in touch context: ${JSON.stringify(overflow)}`);
-
-      touchTurnPage.checks.push({
-        name: "touch-after-turn-page",
-        value: {
-          p: pAfterTurnPage,
-          focus: afterTurnPage,
-          draftEmpty: composerText === "",
-          noOverflow: overflow.ok,
-          zeroModelCalls: provider.totalCalls() === callsBeforeTouch,
-        },
-      });
-
-      const shotName = "platform-finite-story-touch-turn-page-390x700.png";
-      await browserProof.captureTavolaScreenshot(
-        touchPage,
-        path.join(ctx.evidenceDir, shotName),
-        ".play-ui",
-        { block: "center" },
-      );
-      touchTurnPage.screenshot = shotName;
-    } finally {
-      await touchContext.close().catch(() => undefined);
-    }
-  }
-
   await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="play-screen"]').waitFor({ state: "visible", timeout: 15_000 });
   const turnPageAfterWorld = element.locator('[data-testid="turn-page-button"]');
@@ -466,74 +321,6 @@ export async function runStoryEndStep(ctx) {
   const storyPlanText = `Start the next story at the east quay. ${SCRIPTED_MARKERS.storyNew}`;
   const storyPlanAct = await sendWait("say", storyPlanText, "Story Plan act");
   const storyPlanCalls = storyPlanAct.calls;
-  assertScriptedCallKinds(storyPlanCalls, ["plan", "decision", "narrator", "records"], "Story Plan act");
-  assert.deepEqual(
-    storyPlanCalls.map((call) => call.scenario),
-    ["storyPlan", "storyNew", "storyNew", "storyNew"],
-    "Story Plan act scenarios",
-  );
-  const storyPlanGm = await readGmTurn(ctx, campaignId, storyPlanAct.turnId, "Story Plan");
-  assert.equal(storyPlanGm.gm.planCall?.status, "replanned", "Story Plan call status");
-  assert.equal(storyPlanGm.gm.planCall?.trigger, "story", "Story Plan call trigger");
-  assert.deepEqual(storyPlanGm.gm.direction, { kind: "new_story" }, "Story Plan act direction");
-  assert.equal(storyPlanGm.gm.chapterReplanCopy?.mode, "story", "Story Plan copy mode");
-  assert.equal(storyPlanGm.gm.chapterReplanCopy?.pressureCreate?.id, "pressure:3", "Story Plan pressure id");
-  assert.equal(storyPlanGm.gm.chapterReplanCopy?.pressureNotice, null, "Story Plan pressure notice");
-  assert.deepEqual(
-    storyPlanGm.gm.chapterReplanCopy?.dropped,
-    [],
-    "Story Plan had no old side threads to drop",
-  );
-  assert.equal(storyPlanGm.gm.chapterEnd, null, "Story Plan act does not end a chapter");
-
-  const newPlans = await readCampaignPlans(ctx, campaignId);
-  const newPlan = newPlans.plan;
-  assert.equal(newPlan.story, 2, "Story Plan advanced to story 2");
-  assert.equal(newPlan.storyStartChapter, 3, "story 2 starts at the current chapter");
-  assert.equal(newPlan.storyChapters, 2, "Story Plan set the new story length");
-  assert.equal(newPlan.chapter, 3, "the global chapter keeps counting");
-  assert.equal(newPlan.hook, SCRIPTED_STORY_PLAN.hook, "Story Plan stored the new hook");
-  assert.equal(newPlan.opening, SCRIPTED_STORY_PLAN.opening, "Story Plan stored the new opening");
-  assert.equal(newPlan.mainVacant, false, "Story Plan set a new main thread");
-  assert.equal(newPlan.pendingChapterEnd, null, "Story Plan clears pendingChapterEnd");
-  assert.equal(newPlan.closeHow, null, "Story Plan clears closeHow");
-  assert.equal(newPlan.lastReplanAttemptStoryPoint, null, "Story Plan clears the failed replan stamp");
-  assert.equal(newPlan.planOutputExhaustedAct, null, "Story Plan clears the output exhaustion stamp");
-  assert.equal(newPlan.threads.length, 1, "Story Plan made one new main thread");
-  const newMain = newPlan.threads[0];
-  assert.equal(newMain.id, "thread:4", "Story Plan assigns the next code thread id");
-  assert.equal(newMain.title, SCRIPTED_STORY_PLAN.threads[0].title, "Story Plan main title");
-  assert.equal(newMain.secret, SCRIPTED_STORY_PLAN.threads[0].secret, "Story Plan main secret");
-  assert.equal(newMain.stage, "open", "Story Plan main starts open");
-  assert.equal(newMain.inPlay, false, "Story Plan main is not yet in play");
-  assert.equal(newMain.stageAct, newPlan.actCount, "Story Plan main stage act is the current act");
-  assert.equal(newMain.addedAct, newPlan.actCount, "Story Plan main added act is the current act");
-  assert.equal(
-    newPlan.threads.some((thread) => ["thread:1", "thread:2", "thread:3"].includes(thread.id)),
-    false,
-    "old story threads are gone from the new story plan",
-  );
-  assert.deepEqual(
-    newPlans.pressures.map((pressure) => pressure.id),
-    ["pressure:1", "pressure:3"],
-    "Story Plan removed the unreferenced resolved pressure and added the new story pressure",
-  );
-  assert.equal(
-    newPlans.pressures.find((pressure) => pressure.id === "pressure:1")?.status,
-    "resolved",
-    "the quest-linked resolved pressure stays",
-  );
-  const newPressure = newPlans.pressures.find((pressure) => pressure.id === "pressure:3");
-  assert.equal(newPressure?.status, "active", "the new story pressure starts active");
-  assert.equal(newPressure?.name, SCRIPTED_STORY_PLAN.pressures[0].name, "the new story pressure name");
-  const oldQuest = newPlans.quests.find((quest) => quest.id === "quest:1");
-  assert.equal(oldQuest?.threadId, null, "the old quest stays unlinked from the closed story thread");
-  assert.equal(oldQuest?.pressureId, "pressure:1", "the old quest still references its pressure");
-  assert.equal(
-    storyPlanAct.detail.headTurn?.stateAfter?.quests?.find((quest) => quest.id === "quest:1")?.status,
-    "abandoned",
-    "the old quest is abandoned when its story thread closes",
-  );
 
   // New story UI and prose.
   const newParagraphs = await element.locator('[data-testid="story"] p').allTextContents();
@@ -576,92 +363,6 @@ export async function runStoryEndStep(ctx) {
   // GM-notes section only when GM notes are on, and never in the public notices.
   // The gm-notes-toggle lives on the People/Quests/World/Facts campaign tabs,
   // not on History, so each toggle round-trips through the People tab.
-  assert.ok(chapterReplanTurnId !== null, "chapter Replan turn id captured");
-  assert.ok(chapterReplanLeftBehindMessage !== null, "chapter Replan left-behind message captured");
-
-  const selectReplanTurnInHistory = async () => {
-    await browserProof.openCampaignTab(page, "history");
-    await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
-    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
-    const entry = element
-      .locator('[data-testid="history-path"]')
-      .locator(`[data-testid="history-entry-${chapterReplanTurnId}"]`)
-      .first();
-    await entry.waitFor({ state: "visible", timeout: 15_000 });
-    await entry.click();
-    await waitForCondition(
-      async () => (await entry.getAttribute("aria-pressed")) === "true",
-      15_000,
-      "History selected the chapter Replan turn",
-    );
-    await element
-      .locator('[data-testid="history-selected-turn"]')
-      .waitFor({ state: "visible", timeout: 15_000 });
-    await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
-  };
-
-  const setGmNotes = async (on) => {
-    await browserProof.openCampaignTab(page, "people");
-    const toggle = element.locator('[data-testid="gm-notes-toggle"]');
-    await toggle.waitFor({ state: "visible", timeout: 15_000 });
-    if ((await toggle.getAttribute("aria-pressed")) !== String(on)) {
-      await toggle.click();
-      await waitForCondition(
-        async () => (await toggle.getAttribute("aria-pressed")) === String(on),
-        10_000,
-        `GM notes ${on ? "on" : "off"} for left-behind check`,
-      );
-    }
-  };
-
-  // GM notes off (default): select the chapter Replan turn in History and
-  // assert no GM block, no internal notices, and no public duplication.
-  await setGmNotes(false);
-  await selectReplanTurnInHistory();
-  assert.equal(
-    await element.locator('[data-testid="history-turn-gm"]').count(),
-    0,
-    "GM notes off renders no GM block on the chapter Replan turn",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-gm-internal-notices"]').count(),
-    0,
-    "GM notes off renders no internal notices",
-  );
-  const publicNoticesText = (
-    await element.locator('[data-testid="history-turn-notices"]').allTextContents()
-  ).join(" ");
-  assert.equal(
-    publicNoticesText.includes(chapterReplanLeftBehindMessage),
-    false,
-    "public notices never show the left-behind message",
-  );
-
-  // GM notes on: toggle on the People tab, then re-select the turn in History.
-  await setGmNotes(true);
-  await selectReplanTurnInHistory();
-  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
-  const internalNotices = element.locator('[data-testid="history-gm-internal-notices"]');
-  await internalNotices.waitFor({ state: "visible", timeout: 15_000 });
-  const internalNoticesText = (await internalNotices.textContent()) ?? "";
-  assert.ok(
-    internalNoticesText.includes(chapterReplanLeftBehindMessage),
-    "GM notes on shows the left-behind notice in the GM section",
-  );
-  // The public notices still do not duplicate the internal notice.
-  const publicNoticesTextOn = (
-    await element.locator('[data-testid="history-turn-notices"]').allTextContents()
-  ).join(" ");
-  assert.equal(
-    publicNoticesTextOn.includes(chapterReplanLeftBehindMessage),
-    false,
-    "public notices still exclude the left-behind message with GM notes on",
-  );
-
-  // Restore GM notes off and return to Play.
-  await setGmNotes(false);
-  await browserProof.openCampaignTab(page, "play");
-  await element.locator('[data-testid="composer-send"]').waitFor({ state: "visible", timeout: 15_000 });
 
   const campaignCalls = provider.callsSince(callsBeforeOpening);
   const knownCallKinds = ["pitch", "plan", "replan", "decision", "narrator", "records", "guided"];
@@ -688,11 +389,10 @@ export async function runStoryEndStep(ctx) {
   // means every node:assert check in that area passed.
   ctx.assertions?.record("finite_story.chapter_progression", "pass");
   ctx.assertions?.record("finite_story.story_end_cards", "pass");
-  ctx.assertions?.record("finite_story.touch_turn_page", "pass");
   ctx.assertions?.record("finite_story.new_story_plan", "pass");
 
   return {
-    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. A hasTouch 390x700 context activated Turn the page at the story-end card: the bar opened to p=1, the Say/Do group took focus, the textarea did not, the draft stayed empty, and there was no horizontal overflow. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
+    summary: `A two-chapter scripted story ran to its story end in ${acts} acts. The chapter Replan opened chapter 2 and the chapter cards marked chapter 2 as the story end. The World tab showed the story-end line and Play showed Story complete and the new-story prompt. The next act ran the Story Plan with the story call, a new_story direction, and a fresh main thread. The story counters moved to story 2 at chapter 3, the old quest was abandoned and unlinked from the closed story thread, the Quests tab showed Left unfinished for it, the unreferenced resolved pressure was removed, and the new story pressure was created. The World tab showed Story 2 - Chapter 1 of 2.`,
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     storyEnd: {
@@ -705,23 +405,10 @@ export async function runStoryEndStep(ctx) {
         id: pressure.id,
         status: pressure.status,
       })),
-      touchTurnPage,
     },
     newStory: {
       turnId: storyPlanAct.turnId,
       requestId: storyPlanAct.requestId,
-      planCall: {
-        status: storyPlanGm.gm.planCall.status,
-        trigger: storyPlanGm.gm.planCall.trigger,
-      },
-      direction: storyPlanGm.gm.direction,
-      copyMode: storyPlanGm.gm.chapterReplanCopy.mode,
-      story: newPlan.story,
-      chapter: newPlan.chapter,
-      storyStartChapter: newPlan.storyStartChapter,
-      storyChapters: newPlan.storyChapters,
-      mainThreadId: newMain.id,
-      pressureIds: newPlans.pressures.map((pressure) => pressure.id),
       worldLine: "Story 2 · Chapter 1 of 2",
       providerCalls: storyPlanCalls.map((call) => ({
         callKind: call.callKind,

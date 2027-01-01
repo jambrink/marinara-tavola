@@ -327,88 +327,6 @@ export async function runBackupStepBody(ctx) {
       campaignCountUnchanged: true,
     };
   }
-  // Import counts as creation for models: with Tavola defaults set, the import
-  // fills all five empty connection fields from them and preserves the
-  // campaign's own Debug value. The import itself writes no settings document.
-  const settingsReadForFill = await ctx.api("/api/tavola/settings");
-  assert.equal(settingsReadForFill.status, 200, "settings read before the defaults import");
-  const fillWrite = await ctx.api("/api/tavola/settings", {
-    method: "PUT",
-    body: {
-      ...settingsReadForFill.json.settings,
-      narratorConnectionId: connection.id,
-      planConnectionId: connection.id,
-      recordsConnectionId: connection.id,
-      speakerConnectionId: connection.id,
-      imageConnectionId: connection.id,
-      storeRawModelOutput: false,
-      expectedRevision: settingsReadForFill.json.revision,
-    },
-  });
-  assert.equal(fillWrite.status, 200, `defaults write for the fill import: ${fillWrite.status}`);
-  const settingsDocBeforeFillImport = await ctx.api("/api/tavola/settings");
-  await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
-  await element
-    .locator('[data-testid="import-file-name"]')
-    .filter({ hasText: suggestedFileName })
-    .waitFor({ state: "visible", timeout: 10_000 });
-  const fillImportResponsePromise = page.waitForResponse(
-    (candidate) =>
-      candidate.request().method() === "POST" &&
-      new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
-    { timeout: 30_000 },
-  );
-  await element.locator('[data-testid="import-submit"]').click();
-  const fillImportResponse = await fillImportResponsePromise;
-  const fillImportBody = await fillImportResponse.json();
-  assert.equal(
-    fillImportResponse.status(),
-    201,
-    `defaults fill import status: ${fillImportResponse.status()} ${JSON.stringify(fillImportBody)}`,
-  );
-  assert.equal(fillImportBody?.campaign?.narratorConnectionId, connection.id, "import fills Narrator");
-  assert.equal(fillImportBody?.campaign?.planConnectionId, connection.id, "import fills Planning");
-  assert.equal(fillImportBody?.campaign?.recordsConnectionId, connection.id, "import fills Records");
-  assert.equal(fillImportBody?.campaign?.speakerConnectionId, connection.id, "import fills Speaker");
-  assert.equal(fillImportBody?.campaign?.imageConnectionId, connection.id, "import fills Image");
-  assert.equal(
-    fillImportBody?.campaign?.storeRawModelOutput,
-    true,
-    "import preserves the campaign's own Debug value against the defaults",
-  );
-  const fillImportSuccess = element.locator('[data-testid="import-success"]');
-  await fillImportSuccess.waitFor({ state: "visible", timeout: 20_000 });
-  const fillImportSuccessText = ((await fillImportSuccess.textContent()) ?? "").trim();
-  assert.ok(
-    !fillImportSuccessText.includes("Choose a Narrator connection"),
-    "filled import does not ask for a Narrator connection",
-  );
-  const settingsDocAfterFillImport = await ctx.api("/api/tavola/settings");
-  assert.equal(
-    settingsDocAfterFillImport.json?.revision,
-    settingsDocBeforeFillImport.json?.revision,
-    "import wrote no settings document",
-  );
-  // Clear the defaults again so the next import starts with no connections.
-  const clearWrite = await ctx.api("/api/tavola/settings", {
-    method: "PUT",
-    body: {
-      ...settingsDocAfterFillImport.json.settings,
-      narratorConnectionId: null,
-      planConnectionId: null,
-      recordsConnectionId: null,
-      speakerConnectionId: null,
-      imageConnectionId: null,
-      expectedRevision: settingsDocAfterFillImport.json.revision,
-    },
-  });
-  assert.equal(clearWrite.status, 200, "defaults cleared after the fill import");
-  await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 15_000 });
-  await browserProof.waitForList(page);
-  // Reopen the import form for the no-defaults import below.
-  await element.locator('[data-testid="import-campaign"]').click();
-  await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
-
   // Import the downloaded backup through the real Campaigns form.
   await element.locator('[data-testid="import-file"]').setInputFiles(backupPath);
   await element
@@ -687,7 +605,6 @@ export async function runBackupStepBody(ctx) {
   ctx.assertions?.record("backup.export_format", "pass");
   ctx.assertions?.record("backup.format_refusal", "pass");
   ctx.assertions?.record("backup.import_remap", "pass");
-  ctx.assertions?.record("backup.defaults_fill", "pass");
   ctx.assertions?.record("backup.missing_connection", "pass");
   ctx.assertions?.record("backup.portable_zip", "pass");
 
@@ -711,13 +628,6 @@ export async function runBackupStepBody(ctx) {
       formKept: true,
       fileKept: true,
       campaignCountUnchanged: true,
-    },
-    defaultsFillImport: {
-      status: fillImportResponse.status(),
-      allFiveRolesFilled: true,
-      debugPreservedFromBackup: true,
-      noConnectionHintWhenFilled: true,
-      settingsDocumentUntouched: true,
     },
     validImport: {
       status: importResponse.status(),

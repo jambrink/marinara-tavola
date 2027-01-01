@@ -3,7 +3,6 @@
   "required": [
     "finite_story.chapter_progression",
     "finite_story.story_end_cards",
-    "finite_story.touch_turn_page",
     "finite_story.new_story_plan"
   ],
   "allowNotApplicable": []

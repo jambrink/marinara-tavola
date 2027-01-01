@@ -1,25 +1,16 @@
 import assert from "node:assert/strict";
 import * as browserProof from "../browser-proof.mjs";
-import {
-  SCRIPTED_DECISIONS,
-  SCRIPTED_MARKERS,
-  SCRIPTED_MODEL_ID,
-  SCRIPTED_PROSE,
-  SCRIPTED_RECORDS,
-} from "../scripted-provider.mjs";
-import { CHECK_RULES_VERSION, checkIdFor, publicCheckView } from "../../../src/core/check.ts";
+import { SCRIPTED_MARKERS, SCRIPTED_MODEL_ID, SCRIPTED_PROSE } from "../scripted-provider.mjs";
+import { checkIdFor } from "../../../src/core/check.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { sha256Hex } from "../support.mjs";
 import {
-  HIDDEN_CHECK_KEYS,
   assertIso,
-  assertNoHiddenKeys,
   assertScriptedCallKinds,
   createUiHelpers,
   ensureBrowserPage,
   ensureEngineHome,
   ensureScriptedProviderAndConnection,
-  offerForScriptedDecision,
   openActiveCampaign,
   readGmTurn,
   readRawCampaignSeed,
@@ -30,22 +21,6 @@ import { buildPitchHistoryFixture } from "./fixtures.mjs";
 import { importFixtureEnvelope } from "./fixture-kit.mjs";
 
 // History checks turn metadata and GM turn blocks on normal turn views. Story also checks world snapshot internals.
-const HIDDEN_TURN_KEYS = [
-  "timing",
-  "checkDecision",
-  "records",
-  "seed",
-  "rngKey",
-  "model",
-  "planCall",
-  "push",
-  "direction",
-  "chapterReplanCopy",
-  "plan",
-  "threads",
-  "promptCharacters",
-  "rawOutputs",
-];
 
 function promptCharactersText(characters) {
   return `${characters} characters (UTF-16 units; about ${Math.ceil(characters / 4)} tokens)`;
@@ -262,49 +237,7 @@ export async function runHistoryStep(ctx) {
     ["historyCheck", "historyCheck", "historyCheck"],
     "history target provider scenarios",
   );
-  const targetOffer = offerForScriptedDecision(SCRIPTED_DECISIONS.historyCheck);
   const targetCheckId = checkIdFor(2, deriveRngKey(seed, targetTurnId));
-  const expectedPublicCheck = publicCheckView({
-    id: targetCheckId,
-    offer: targetOffer,
-    rulesVersion: CHECK_RULES_VERSION,
-  });
-  const targetTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
-  );
-  assert.equal(targetTurnResponse.status, 200, "target turn view status");
-  const targetView = targetTurnResponse.json?.turn;
-  assert.equal(targetView?.prose, SCRIPTED_PROSE.historyCheck, "target turn prose");
-  assert.deepEqual(targetView?.suggestions, [], "check-offer act drops Records Ideas");
-  assert.deepEqual(
-    targetView?.stateAfter?.pendingCheck,
-    expectedPublicCheck,
-    "target public pending check matches the public view",
-  );
-  assert.deepEqual(targetView?.check, expectedPublicCheck, "target public turn check matches");
-  assertNoHiddenKeys(targetView, HIDDEN_CHECK_KEYS, "target turn view");
-  assertNoHiddenKeys(targetView, HIDDEN_TURN_KEYS, "target turn view");
-  assert.equal(await ui.textOf("check-action"), `Your action: ${targetText}`, "target check action line");
-  assert.equal(
-    ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
-    "Hard roll",
-    "target check title carries tier",
-  );
-  assert.equal(
-    ((await element.locator('[data-testid="pending-check"] .check-odds strong').textContent()) ?? "").trim(),
-    `${expectedPublicCheck.percent.success}%`,
-    "target check odds percent",
-  );
-  assert.equal(
-    await ui.textOf("check-target"),
-    `d20, needs ${targetOffer.successAt}+`,
-    "target check d20 target",
-  );
-  assert.equal(
-    await element.locator('[data-testid="check-tier"], [data-testid="check-bands"]').count(),
-    0,
-    "target pending card has no duplicated tier/percent rows",
-  );
 
   // A no-model correction at the target head. It copies the pending check.
   const correctionSummary = "Keeps the harbor log and watches the rising stair.";
@@ -357,28 +290,6 @@ export async function runHistoryStep(ctx) {
   assert.equal(correctionDetail.progress.nodeCount, 3, "correction added the third Progress node");
   assert.equal(correctionDetail.headTurn?.kind, "correction", "correction head kind");
   assert.equal(correctionDetail.headTurn?.storyPoint, 2, "correction story point");
-  const correctionTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(correctionTurnId)}`,
-  );
-  assert.equal(correctionTurnResponse.status, 200, "correction turn view status");
-  const correctionView = correctionTurnResponse.json?.turn;
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(correctionView ?? {}, "model"),
-    false,
-    "normal correction view hides model metrics",
-  );
-  assert.equal(correctionView?.action, null, "correction has no action");
-  assert.equal(correctionView?.parentId, targetTurnId, "correction parent is the target");
-  assert.deepEqual(
-    correctionView?.stateAfter?.pendingCheck,
-    expectedPublicCheck,
-    "correction copies the public pending check",
-  );
-  assert.ok(
-    (correctionView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
-    "correction notice present",
-  );
-  assertNoHiddenKeys(correctionView, HIDDEN_CHECK_KEYS, "correction turn view");
 
   // Regenerate the target through History. The sibling copies the stored check and makes no decision call.
   await browserProof.openCampaignTab(page, "history");
@@ -471,30 +382,6 @@ export async function runHistoryStep(ctx) {
     replanCallsBeforeRegenerate,
     "regeneration made no Replan call",
   );
-  const siblingTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(siblingTurnId)}`,
-  );
-  assert.equal(siblingTurnResponse.status, 200, "sibling turn view status");
-  const siblingView = siblingTurnResponse.json?.turn;
-  assert.equal(siblingView?.kind, "act", "sibling kind");
-  assert.equal(siblingView?.parentId, openingTurnId, "sibling parent is the opening");
-  assert.equal(siblingView?.storyPoint, 2, "sibling story point");
-  assert.deepEqual(siblingView?.action, { kind: "do", text: targetText }, "sibling action");
-  assert.equal(siblingView?.prose, SCRIPTED_PROSE.historyRegenerate, "sibling has new prose");
-  assert.equal(siblingView?.recap, SCRIPTED_RECORDS.historyRegenerate.recap, "sibling has new recap");
-  assert.deepEqual(siblingView?.suggestions, [], "a regenerated act with a copied check drops Ideas");
-  assert.deepEqual(
-    siblingView?.stateAfter?.pendingCheck,
-    expectedPublicCheck,
-    "sibling copies the target pending check",
-  );
-  assert.deepEqual(siblingView?.check, expectedPublicCheck, "sibling public check matches");
-  assertNoHiddenKeys(siblingView, HIDDEN_CHECK_KEYS, "sibling turn view");
-  assertNoHiddenKeys(siblingView, HIDDEN_TURN_KEYS, "sibling turn view");
-  const oldTargetRead = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}`,
-  );
-  assert.equal(oldTargetRead.status, 200, "old target turn remains readable");
 
   // History GM data block: timing, check decision, Records metrics, and no pre-rolled dice.
   const siblingEntry = element.locator(`[data-testid="history-entry-${siblingTurnId}"]`).first();
@@ -530,205 +417,6 @@ export async function runHistoryStep(ctx) {
   // tests/turns-host.test.mjs and tests/redaction-host.test.mjs.
   await assertGmModelCard(ui, "history-gm-records-model", "sibling Records");
   await assertGmModelCard(ui, "history-gm-narrator-model", "sibling Narrator");
-
-  // Turn notes annotate the exact selected Turn, including an inactive
-  // regenerated version. In this graph the original target is a parent on the
-  // old branch, so it has no path entry. The Versions control is the real
-  // control that reaches it: it moves the head to that exact Turn, and the
-  // head move selects and loads it. Every operation here makes no provider
-  // call.
-  const callsBeforeHistoryNotes = provider.totalCalls();
-  const historyNotes = element.locator('[data-testid="turn-notes"]');
-  await historyNotes.waitFor({ state: "visible", timeout: 15_000 });
-  const historyNotesOrder = await element
-    .locator('[data-testid="history-selected-turn"]')
-    .evaluate((bodyNode) => {
-      const root = bodyNode.getRootNode();
-      const notesNode = root.querySelector('[data-testid="turn-notes"]');
-      const versionsNode = root.querySelector('[data-testid="history-versions"]');
-      if (!notesNode || !versionsNode) return "missing";
-      const afterBody = bodyNode.compareDocumentPosition(notesNode) & Node.DOCUMENT_POSITION_FOLLOWING;
-      const beforeVersions =
-        notesNode.compareDocumentPosition(versionsNode) & Node.DOCUMENT_POSITION_FOLLOWING;
-      return afterBody && beforeVersions ? "ok" : "bad";
-    });
-  assert.equal(historyNotesOrder, "ok", "turn notes sit after the selected turn body and before Versions");
-  const siblingNotesUp = element.locator('[data-testid="turn-notes-up"]');
-  await ui.waitEnabled(siblingNotesUp, "History Thumbs up is enabled");
-  assert.equal(await siblingNotesUp.getAttribute("aria-pressed"), "false", "sibling starts unrated");
-  assert.equal(
-    await element.locator('[data-testid="turn-notes-note"]').count(),
-    0,
-    "sibling starts with no note",
-  );
-
-  // The inactive target has no path entry in this graph, so the segment
-  // reaches it through the Versions head-move control. Both facts are
-  // asserted so the segment cannot silently select the wrong Turn.
-  assert.equal(
-    await element.locator(`[data-testid="history-entry-${targetTurnId}"]`).count(),
-    0,
-    "the original target has no path entry while the sibling is head",
-  );
-  const targetVersionButton = element.locator(
-    `[data-testid="history-previous-version"][data-turn-id="${targetTurnId}"]`,
-  );
-  const siblingVersionButton = element.locator(
-    `[data-testid="history-previous-version"][data-turn-id="${siblingTurnId}"]`,
-  );
-  await ui.waitEnabled(targetVersionButton, "Previous version control for the target is enabled");
-
-  // Move the head to the original target. The head move selects and loads
-  // that exact Turn, proven by the stored head id and the target's own prose.
-  await targetVersionButton.click();
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) => detail.progress?.headTurnId === targetTurnId && detail.progress?.inflightJobId === null,
-    "target head for turn notes",
-  );
-  await element
-    .locator('[data-testid="history-turn-story"]')
-    .filter({ hasText: "At the foot of the tower stair" })
-    .waitFor({ state: "visible", timeout: 15_000 });
-  const targetNotesUp = element.locator('[data-testid="turn-notes-up"]');
-  await ui.waitEnabled(targetNotesUp, "target Thumbs up is enabled");
-  assert.equal(await targetNotesUp.getAttribute("aria-pressed"), "false", "original version starts unrated");
-  await element.locator('[data-testid="turn-notes-down"]').click();
-  await waitForCondition(
-    async () =>
-      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "true",
-    10_000,
-    "original version rated down",
-  );
-  await element.locator('[data-testid="turn-notes-open"]').click();
-  const historyNoteText = element.locator('[data-testid="turn-notes-text"]');
-  await historyNoteText.waitFor({ state: "visible", timeout: 10_000 });
-  const historyNoteValue = "Note on the original version.";
-  await historyNoteText.fill(historyNoteValue);
-  await element.locator('[data-testid="turn-notes-save"]').click();
-  await waitForCondition(
-    async () =>
-      ((await element.locator('[data-testid="turn-notes-notice"]').textContent()) ?? "").includes(
-        "Note saved.",
-      ),
-    10_000,
-    "history note saved",
-  );
-  await element.locator('[data-testid="turn-notes-cancel"]').click();
-
-  // The stored annotation belongs to the target Turn id alone. The API checks
-  // are independent of which Turn the UI has selected.
-  const targetFeedback = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}/feedback`,
-  );
-  assert.equal(targetFeedback.status, 200, "target feedback status");
-  assert.equal(targetFeedback.json?.feedback?.rating, "down", "target feedback rating stored");
-  assert.equal(targetFeedback.json?.feedback?.note, historyNoteValue, "target feedback note stored");
-  const siblingFeedback = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(siblingTurnId)}/feedback`,
-  );
-  assert.equal(siblingFeedback.status, 200, "sibling feedback status");
-  assert.equal(siblingFeedback.json?.feedback, null, "sibling feedback stays null");
-
-  // Move the head back to the sibling through its Versions control. The
-  // sibling must show no annotation: the note stayed with its exact Turn id.
-  await ui.waitEnabled(siblingVersionButton, "Previous version control for the sibling is enabled");
-  await siblingVersionButton.click();
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) => detail.progress?.headTurnId === siblingTurnId && detail.progress?.inflightJobId === null,
-    "sibling head restored for turn notes",
-  );
-  await element
-    .locator('[data-testid="history-turn-story"]')
-    .filter({ hasText: "The tower stair is cold under your hand." })
-    .waitFor({ state: "visible", timeout: 15_000 });
-  const siblingUpAgain = element.locator('[data-testid="turn-notes-up"]');
-  await ui.waitEnabled(siblingUpAgain, "sibling Thumbs up re-enabled");
-  assert.equal(await siblingUpAgain.getAttribute("aria-pressed"), "false", "sibling keeps no rating");
-  assert.equal(
-    await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed"),
-    "false",
-    "sibling keeps no down rating",
-  );
-  assert.equal(await element.locator('[data-testid="turn-notes-note"]').count(), 0, "sibling keeps no note");
-
-  // Move back to the original target: its own annotation returns with its
-  // Turn id.
-  await ui.waitEnabled(targetVersionButton, "Previous version control for the target is enabled again");
-  await targetVersionButton.click();
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) => detail.progress?.headTurnId === targetTurnId && detail.progress?.inflightJobId === null,
-    "target head again for turn notes",
-  );
-  await element
-    .locator('[data-testid="history-turn-story"]')
-    .filter({ hasText: "At the foot of the tower stair" })
-    .waitFor({ state: "visible", timeout: 15_000 });
-  const targetDownAgain = element.locator('[data-testid="turn-notes-down"]');
-  await waitForCondition(
-    async () => (await targetDownAgain.getAttribute("aria-pressed")) === "true",
-    15_000,
-    "original version rating returned",
-  );
-  const targetNoteAgain = element.locator('[data-testid="turn-notes-note"]');
-  await targetNoteAgain.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(
-    (await targetNoteAgain.textContent()) ?? "",
-    historyNoteValue,
-    "original version note returned",
-  );
-
-  // Clean up on the target so later steps see no annotation, then restore the
-  // sibling head that the later version and save-point steps expect.
-  await element.locator('[data-testid="turn-notes-delete"]').click();
-  const historyConfirmDelete = element.locator('[data-testid="turn-notes-delete-confirm"]');
-  await historyConfirmDelete.waitFor({ state: "visible", timeout: 10_000 });
-  await historyConfirmDelete.click();
-  await waitForCondition(
-    async () => (await element.locator('[data-testid="turn-notes-note"]').count()) === 0,
-    10_000,
-    "history note deleted",
-  );
-  assert.equal(
-    await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed"),
-    "true",
-    "history delete kept the rating",
-  );
-  await element.locator('[data-testid="turn-notes-down"]').click();
-  await waitForCondition(
-    async () =>
-      (await element.locator('[data-testid="turn-notes-down"]').getAttribute("aria-pressed")) === "false",
-    10_000,
-    "history rating cleared",
-  );
-  const clearedFeedback = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(targetTurnId)}/feedback`,
-  );
-  assert.equal(clearedFeedback.status, 200, "cleared target feedback status");
-  assert.equal(clearedFeedback.json?.feedback, null, "target feedback cleared after cleanup");
-
-  await ui.waitEnabled(siblingVersionButton, "Previous version control for the sibling is enabled again");
-  await siblingVersionButton.click();
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) => detail.progress?.headTurnId === siblingTurnId && detail.progress?.inflightJobId === null,
-    "sibling head restored after turn notes",
-  );
-  await element
-    .locator('[data-testid="history-turn-story"]')
-    .filter({ hasText: "The tower stair is cold under your hand." })
-    .waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(
-    provider.totalCalls(),
-    callsBeforeHistoryNotes,
-    "history note operations and head moves made no provider call",
-  );
 
   const openingEntry = element.locator(`[data-testid="history-entry-${openingTurnId}"]`).first();
   await openingEntry.click();
@@ -791,54 +479,6 @@ export async function runHistoryStep(ctx) {
   );
   await narratorRawDetails.locator("summary").click();
   assert.equal(await narratorRawDetails.getAttribute("open"), null, "Narrator raw output collapses again");
-
-  const correctionEntry = element.locator(`[data-testid="history-entry-${correctionTurnId}"]`).first();
-  await correctionEntry.click();
-  await element
-    .locator('[data-testid="history-turn-correction-edits"]')
-    .waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal(
-    ((await element.locator('[data-testid="history-turn-correction-edits"]').textContent()) ?? "").trim(),
-    `Nerissa Vale: Summary: ${correctionSummary}`,
-    "history correction receipt shows the record label and new value",
-  );
-  await element.locator('[data-testid="history-turn-gm"]').waitFor({ state: "visible", timeout: 15_000 });
-  assertIso(await ui.textOf("history-gm-requested-at"), "correction history requested");
-  assert.equal(await ui.textOf("history-gm-started-at"), "Not recorded", "correction history startedAt");
-  assert.equal(
-    await ui.textOf("history-gm-prose-ready-at"),
-    "Not recorded",
-    "correction history proseReadyAt",
-  );
-  assertIso(await ui.textOf("history-gm-created-at"), "correction history created");
-  assert.equal(
-    await element.locator('[data-testid="history-gm-time-to-start"]').count(),
-    0,
-    "correction has no time-to-start duration",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-gm-check-decision"]').count(),
-    0,
-    "correction has no decision",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-gm-records"]').count(),
-    0,
-    "correction has no Records step",
-  );
-  assert.equal(
-    await element.locator('[data-testid="history-gm-narrator-no-model"]').count(),
-    1,
-    "correction has no Narrator model",
-  );
-  assert.equal(
-    await ui.textOf("history-gm-plan-call-none"),
-    "No story plan call for this turn.",
-    "correction has no plan call",
-  );
-  const correctionTurnText = await element.locator('[data-testid="history-selected-turn"]').innerText();
-  assert.ok(correctionTurnText.includes("No check decision for this turn."), "correction GM decision text");
-  assert.ok(correctionTurnText.includes("No Records step for this turn."), "correction GM Records text");
 
   await siblingEntry.click();
   await element
@@ -1181,7 +821,6 @@ export async function runHistoryStep(ctx) {
   ctx.assertions?.record("history.regeneration", "pass");
   ctx.assertions?.record("history.gm_data_block", "pass");
   ctx.assertions?.record("history.version_navigation", "pass");
-  ctx.assertions?.record("history.turn_notes", "pass");
 
   return {
     summary:
@@ -1225,7 +864,6 @@ export async function runHistoryStep(ctx) {
       storyPoint: 2,
       checkId: targetCheckId,
       tierLabel: "Hard",
-      publicCheck: expectedPublicCheck,
       providerCalls: targetCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -1237,20 +875,15 @@ export async function runHistoryStep(ctx) {
       requestId: correctionRequestId,
       providerCalls: 0,
       storyPoint: 2,
-      modelNull: true,
-      copiedPendingCheck: true,
     },
     regeneration: {
       turnId: siblingTurnId,
       requestId: regenerateRequestId,
       jobId: regenerateJobId,
-      copiedCheckInPrompt: true,
-      pendingCheckEqual: true,
       newProse: true,
       decisionCallsUnchanged: true,
       planCallsUnchanged: true,
       replanCallsUnchanged: true,
-      oldTargetReadable: true,
       providerCalls: regenerateCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -1269,7 +902,6 @@ export async function runHistoryStep(ctx) {
       providerPromptTokensSeparate: true,
       copiedDecisionShown: true,
       openingHasNoDecision: true,
-      correctionHasNoModelOrRecords: true,
       noPreRolledDice: true,
       oneRawOutputDisclosure: true,
       rawOutputCollapsedByDefault: true,

@@ -20,7 +20,7 @@ import {
   sha256Hex,
   stopEngine,
   waitForHealth,
-} from "./support.mjs";
+} from "../platform/support.mjs";
 
 const POST_PUBLISH_ARG_SPEC = {
   valueFlags: [
@@ -36,7 +36,7 @@ const POST_PUBLISH_ARG_SPEC = {
 
 function usage() {
   return [
-    "Usage: node scripts/platform/post-publish-check.mjs [options]",
+    "Usage: node scripts/ops/post-publish-check.mjs [options]",
     "  --engine-dir <dir>  Built isolated Engine checkout at the pinned commit. Or set TAVOLA_ENGINE_DIR.",
     "  --tag <tag>         Release tag. Default v<package version> or TAVOLA_RELEASE_TAG.",
     "  --owner <owner>     GitHub owner. Default jambrink or TAVOLA_RELEASE_OWNER.",

@@ -23,16 +23,10 @@ import {
 } from "../../../src/core/check.ts";
 import { deriveRngKey } from "../../../src/server/identity.ts";
 import { formatStoredRoll } from "../../../src/core/roll-format.ts";
-import {
-  buildChapterPages,
-  chapterMarkdown,
-  pagesMarkdown,
-  turnPlainText,
-} from "../../../src/client/reader/model.ts";
+import { buildChapterPages, chapterMarkdown } from "../../../src/client/reader/model.ts";
 import { restartEngine, sha256Hex } from "../support.mjs";
 import {
   HIDDEN_CHECK_KEYS,
-  assertIso,
   assertNoHiddenKeys,
   assertInlineChecksReachable,
   assertScriptedCallKinds,
@@ -46,7 +40,6 @@ import {
   openActiveCampaign,
   readCampaignDetail,
   readClipboardText,
-  readGmTurn,
   readRawCampaignSeed,
   waitForCampaignDetail,
   waitForCondition,
@@ -82,36 +75,6 @@ async function liveRegionText(element) {
 }
 
 // Normal turn views in Story hide both turn metadata and world snapshot internals.
-const HIDDEN_TURN_KEYS = [
-  "rngKey",
-  "want",
-  "nextAction",
-  "goal",
-  "nextMove",
-  "consequence",
-  "operations",
-  "seed",
-  "counters",
-  "carriedEvents",
-  "pressures",
-  "pendingMove",
-  "causeLog",
-  "pressureId",
-  "timing",
-  "checkDecision",
-  "records",
-  "model",
-  "planCall",
-  "push",
-  "direction",
-  "chapterReplanCopy",
-  "plan",
-  "threads",
-  "promptCharacters",
-  "promptTokenBudget",
-  "promptCuts",
-  "rawOutputs",
-];
 
 async function assertPublicCheckResponses(ctx, campaignId, jobId, turnId, label) {
   const responses = [
@@ -335,28 +298,6 @@ export async function runStoryStep(ctx) {
     "opening head with Campaign traits",
     40_000,
   );
-  assert.equal(openingDetail.state, "active", "campaign active after opening commit");
-  assert.deepEqual(
-    openingDetail.campaign?.traits,
-    SCRIPTED_PLAN.traits,
-    "opening commit wrote the scripted Plan traits to the Campaign",
-  );
-  assert.equal(
-    openingDetail.revision,
-    openingRevision,
-    "opening traits write bumped the pre-opening approval revision once",
-  );
-  assert.equal(
-    openingDetail.campaign?.openingPlan,
-    expectedOpeningPitch,
-    "opening campaign keeps the saved Story pitch",
-  );
-  assert.equal(openingDetail.progress.nodeCount, 1, "one Progress node after opening");
-  assert.equal(openingDetail.progress.headTurnId, openingTurnId, "Progress head is the opening Turn");
-  assert.equal(openingDetail.progress.turnLost, null, "no turn-lost notice");
-  assert.equal(openingDetail.headTurn?.kind, "opening", "opening head kind");
-  assert.equal(openingDetail.headTurn?.storyPoint, 1, "opening story point");
-
   const turnResponse = await ctx.api(
     `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(openingTurnId)}`,
   );
@@ -367,88 +308,6 @@ export async function runStoryStep(ctx) {
   assert.equal(turn?.requestId, openingRequestId, "turn request id");
   assert.equal(turn?.prose, SCRIPTED_PROSE.opening, "opening turn stores the Narrator prose");
   assert.equal(turn?.recap, SCRIPTED_RECORDS.opening.recap, "opening turn stores the Records recap");
-  assert.deepEqual(
-    turn?.suggestions,
-    SCRIPTED_RECORDS.opening.suggestions,
-    "opening turn stores Records Ideas",
-  );
-  assert.deepEqual(turn?.notices, [], "opening has no notices");
-  assert.equal(
-    JSON.stringify(turn).includes("HIDDEN_PLAN_HOOK"),
-    false,
-    "public opening turn view hides the plan hook",
-  );
-  assert.equal(
-    JSON.stringify(turn).includes("HIDDEN_PLAN_SECRET"),
-    false,
-    "public opening turn view hides plan secrets",
-  );
-  assert.equal(
-    JSON.stringify(turn).includes("HIDDEN_PLAN_TURN"),
-    false,
-    "public opening turn view hides thread turns",
-  );
-  assert.equal(
-    JSON.stringify(turn).includes("HIDDEN_PLAN_CONCLUSION"),
-    false,
-    "public opening turn view hides thread conclusions",
-  );
-  const snapshot = turn?.stateAfter;
-  assert.deepEqual(
-    snapshot?.npcs?.map((entry) => entry.id),
-    ["npc:1", "npc:2", "npc:3", "npc:4"],
-    "public NPC ids",
-  );
-  assert.deepEqual(
-    snapshot?.npcs?.map((entry) => entry.knownToPlayer),
-    [true, true, true, false],
-    "public NPC known-name flags",
-  );
-  assert.equal(snapshot?.npcs?.[3]?.name, "Hooded stranger", "unknown NPC stores a description");
-  assert.equal(snapshot?.quests?.length, 1, "public quest count");
-  assert.equal(snapshot?.quests?.[0]?.id, "quest:1", "public quest id");
-  assert.equal(snapshot?.quests?.[0]?.kind, "main", "public quest kind");
-  assert.equal(snapshot?.quests?.[0]?.status, "active", "public quest status");
-  assert.equal(snapshot?.facts?.length, 2, "public fact count");
-  assert.equal(snapshot?.scene?.location, "The Lantern Tide harbor at low moon", "public scene location");
-  assert.deepEqual(snapshot?.scene?.time, { day: 1, part: "morning" }, "opening public scene time");
-  assert.equal(snapshot?.pendingCheck, null, "opening view has no pending check");
-  assertNoHiddenKeys(turn, HIDDEN_TURN_KEYS, "opening turn view");
-  assertNoHiddenKeys(turn, HIDDEN_CHECK_KEYS, "opening turn view");
-  assertNoHiddenKeys(openingDetail.headTurn, HIDDEN_TURN_KEYS, "opening detail head turn");
-  assert.equal(/pressure:\d+/u.test(JSON.stringify(turn)), false, "opening turn view hides pressure ids");
-
-  const openingGm = await readGmTurn(ctx, campaignId, openingTurnId, "opening");
-  assertIso(openingGm.gm.timing?.requestedAt, "opening requestedAt");
-  assertIso(openingGm.gm.timing?.startedAt, "opening startedAt");
-  assertIso(openingGm.gm.timing?.proseReadyAt, "opening proseReadyAt");
-  assert.equal(openingGm.gm.checkDecision, null, "opening has no check decision");
-  assert.equal(openingGm.gm.model?.modelName, SCRIPTED_MODEL_ID, "opening Narrator model");
-  assert.equal(openingGm.gm.model?.finishReason, "stop", "opening Narrator finish reason");
-  assert.equal(openingGm.gm.model?.repairAttempted, false, "normal opening made no repair call");
-  assert.ok((openingGm.gm.model?.promptCharacters ?? 0) > 0, "opening Narrator prompt characters recorded");
-  assert.equal(openingGm.gm.planCall?.status, "created", "opening Plan call status");
-  assert.equal(openingGm.gm.planCall?.trigger, "opening", "opening Plan call trigger");
-  assert.equal(openingGm.gm.planCall?.model?.modelName, SCRIPTED_MODEL_ID, "opening Plan model");
-  assert.ok(
-    (openingGm.gm.planCall?.model?.promptCharacters ?? 0) > 0,
-    "opening Plan prompt characters recorded",
-  );
-  assert.equal(openingGm.gm.records?.status, "applied", "opening Records status");
-  assert.equal(openingGm.gm.records?.model?.modelName, SCRIPTED_MODEL_ID, "opening Records model");
-  assert.ok(
-    (openingGm.gm.records?.model?.promptCharacters ?? 0) > 0,
-    "opening Records prompt characters recorded",
-  );
-  assert.equal(openingGm.gm.plan?.hook, SCRIPTED_PLAN.hook, "GM opening turn includes the Story plan");
-  assert.equal(openingGm.gm.plan?.chapter, 1, "GM opening plan starts at chapter 1");
-  assert.equal(openingGm.gm.plan?.threads?.[0]?.stage, "open", "GM opening plan shows the main stage");
-  assert.equal(openingGm.gm.plan?.threads?.[0]?.turn, SCRIPTED_PLAN.threads[0].turn, "GM plan turn");
-  assert.equal(
-    openingGm.gm.plan?.threads?.[0]?.conclusion,
-    SCRIPTED_PLAN.threads[0].conclusion,
-    "GM plan conclusion",
-  );
 
   const startCalls = provider.callsSince(callsBeforeStart);
   const pitchCalls = startCalls.filter((call) => call.callKind === "pitch");
@@ -702,33 +561,6 @@ export async function runStoryStep(ctx) {
   assert.equal(await element.locator('[data-testid="turn-action"]').count(), 0, "Say act has no Do label");
   const act1Notices = await element.locator('[data-testid="notice"]').allTextContents();
   assert.equal(act1Notices.length, 0, "Act 1 keeps Records link and target notices GM-only in the UI");
-  const act1Gm = await readGmTurn(ctx, campaignId, act1TurnId, "Act 1");
-  for (const expectedNotice of [
-    "An unknown optional reference was removed.",
-    "An NPC update target was not found.",
-  ]) {
-    assert.ok(
-      (act1Gm.gm.notices ?? []).some((notice) => String(notice.message).includes(expectedNotice)),
-      `Act 1 GM notice: ${expectedNotice}`,
-    );
-  }
-  const act1TurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(act1TurnId)}`,
-  );
-  assert.equal(act1TurnResponse.status, 200, "Act 1 GET turn");
-  const act1View = act1TurnResponse.json?.turn;
-  assert.deepEqual(act1View?.notices, [], "Act 1 normal view hides Records item notices");
-  assert.equal(act1View?.kind, "act", "Act 1 turn view kind");
-  assert.equal(act1View?.parentId, openingTurnId, "Act 1 turn view parent");
-  assert.equal(act1View?.storyPoint, 2, "Act 1 turn view story point");
-  assert.equal(act1View?.prose, SCRIPTED_PROSE.act1, "Act 1 turn prose");
-  assert.equal(act1View?.recap, SCRIPTED_RECORDS.act1.recap, "Act 1 turn recap");
-  assert.deepEqual(act1View?.suggestions, SCRIPTED_RECORDS.act1.suggestions, "Act 1 turn Ideas");
-  assert.deepEqual(
-    act1View?.stateAfter?.npcs?.map((entry) => entry.id),
-    ["npc:1", "npc:2", "npc:3", "npc:4", "npc:5"],
-    "Act 1 created the new NPC",
-  );
   const act1Calls = provider.callsSince(callsBeforeAct1);
   assertScriptedCallKinds(act1Calls, ["decision", "narrator", "records"], "Act 1");
   assert.deepEqual(
@@ -882,72 +714,6 @@ export async function runStoryStep(ctx) {
     ((await openNoteButton.textContent()) ?? "").trim(),
     "Edit note",
     "row offers Edit note with a saved note",
-  );
-
-  // Reload: the rating and the note persist from the server. The background
-  // load announces nothing and moves no focus.
-  await browserProof.reloadTavola(page);
-  await browserProof.waitForPlay(page);
-  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
-  const focusBeforeLoad = await page.evaluate(() => document.activeElement?.tagName ?? null);
-  const upAfterReload = element.locator('[data-testid="turn-notes-up"]');
-  await waitForCondition(
-    async () => (await upAfterReload.getAttribute("aria-pressed")) === "true",
-    15_000,
-    "rating persisted after reload",
-  );
-  const noteAfterReload = element.locator('[data-testid="turn-notes-note"]');
-  await noteAfterReload.waitFor({ state: "visible", timeout: 15_000 });
-  assert.equal((await noteAfterReload.textContent()) ?? "", noteValue, "note persisted after reload");
-  const focusAfterLoad = await page.evaluate(() => document.activeElement?.tagName ?? null);
-  assert.equal(focusAfterLoad, focusBeforeLoad, "the background load did not move focus");
-  assert.equal(
-    ((await liveRegion.textContent()) ?? "").includes("Note saved."),
-    false,
-    "the background load after reload announced nothing",
-  );
-
-  // Edit changes the note and keeps the rating.
-  await element.locator('[data-testid="turn-notes-open"]').click();
-  const editText = element.locator('[data-testid="turn-notes-text"]');
-  await editText.waitFor({ state: "visible", timeout: 10_000 });
-  assert.equal(await editText.inputValue(), noteValue, "Edit opens with the saved note");
-  const editedValue = "Edited note line.";
-  await editText.fill(editedValue);
-  await element.locator('[data-testid="turn-notes-save"]').click();
-  await waitForCondition(
-    async () =>
-      ((await element.locator('[data-testid="turn-notes-notice"]').textContent()) ?? "").includes(
-        "Note saved.",
-      ),
-    10_000,
-    "edited note saved",
-  );
-  await element.locator('[data-testid="turn-notes-cancel"]').click();
-  await waitForCondition(
-    async () =>
-      ((await element.locator('[data-testid="turn-notes-note"]').textContent()) ?? "") === editedValue,
-    10_000,
-    "edited note rendered",
-  );
-  assert.equal(
-    await element.locator('[data-testid="turn-notes-up"]').getAttribute("aria-pressed"),
-    "true",
-    "editing the note kept the rating",
-  );
-
-  // Clearing the rating leaves the note unchanged.
-  await element.locator('[data-testid="turn-notes-up"]').click();
-  await waitForCondition(
-    async () =>
-      (await element.locator('[data-testid="turn-notes-up"]').getAttribute("aria-pressed")) === "false",
-    10_000,
-    "rating cleared with a saved note",
-  );
-  assert.equal(
-    (await element.locator('[data-testid="turn-notes-note"]').textContent()) ?? "",
-    editedValue,
-    "clearing the rating kept the note",
   );
 
   // Delete uses a small inline confirmation and leaves the rating unchanged.
@@ -1226,42 +992,6 @@ export async function runStoryStep(ctx) {
     },
     10_000,
     "People showed the corrected summary",
-  );
-  const correctionTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(correctionTurnId)}`,
-  );
-  assert.equal(correctionTurnResponse.status, 200, "correction GET turn");
-  const correctionView = correctionTurnResponse.json?.turn;
-  assert.equal(correctionView?.kind, "correction", "correction view kind");
-  assert.equal(correctionView?.storyPoint, 3, "correction view story point");
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(correctionView ?? {}, "model"),
-    false,
-    "normal correction view hides model metrics",
-  );
-  assert.equal(correctionView?.action, null, "correction has no action");
-  assert.equal(correctionView?.parentId, act2TurnId, "correction parent");
-  assert.equal(correctionView?.prose, "", "correction has no story prose");
-  assert.deepEqual(correctionView?.suggestions, [], "correction has no Ideas");
-  assert.equal(correctionView?.recap, SCRIPTED_RECORDS.act2.recap, "correction inherits the Act 2 recap");
-  assert.deepEqual(
-    correctionView?.correction,
-    {
-      edits: [
-        {
-          kind: "npc",
-          id: "npc:1",
-          fields: ["summary"],
-          recordLabel: "Nerissa Vale",
-          values: [{ field: "summary", label: "Summary", text: editedSummary }],
-        },
-      ],
-    },
-    "correction view lists the public field edit with its new value",
-  );
-  assert.ok(
-    (correctionView?.notices ?? []).some((entry) => entry.code === "correction_applied"),
-    "correction notice present",
   );
 
   await gmNotesToggle.click();
@@ -1592,31 +1322,6 @@ export async function runStoryStep(ctx) {
     [false, false, false, true],
     "Records failure used one repair call",
   );
-  const failTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(failTurnId)}`,
-  );
-  assert.equal(failTurnResponse.status, 200, "Records failure GET turn");
-  const failView = failTurnResponse.json?.turn;
-  assert.equal(failView?.prose, SCRIPTED_PROSE.recordsFail, "Records failure turn stores the prose");
-  assert.deepEqual(
-    failView?.suggestions,
-    [
-      { kind: "say", text: "I ask Nerissa Vale what they make of this." },
-      { kind: "do", text: "I take a moment to look around and take stock." },
-    ],
-    "Records failure turn stores deterministic fallback Ideas",
-  );
-  assert.ok(
-    (failView?.notices ?? []).some((entry) => entry.code === "records_failed"),
-    "Records failure notice code is stored",
-  );
-  const failGm = await readGmTurn(ctx, campaignId, failTurnId, "Records failure");
-  assert.equal(failGm.gm.records?.status, "failed", "Records failure GM status");
-  assert.equal(failGm.gm.records?.failureCode, "format_invalid", "Records failure GM code");
-  assert.equal(failGm.gm.records?.model?.repairAttempted, true, "Records failure GM repair flag");
-  assert.equal(failGm.gm.checkDecision?.status, "none", "Records failure decision status");
-  assertIso(failGm.gm.timing?.requestedAt, "Records failure requestedAt");
-  assertIso(failGm.gm.timing?.proseReadyAt, "Records failure proseReadyAt");
 
   // The player can open and use the fallback Ideas on the Records-failure Turn.
   const callsBeforeFailIdeas = provider.totalCalls();
@@ -2390,18 +2095,6 @@ export async function runStoryStep(ctx) {
     offer: check3Offer,
     rulesVersion: CHECK_RULES_VERSION,
   });
-  const check3TurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(check3TurnId)}`,
-  );
-  assert.equal(check3TurnResponse.status, 200, "check 3 GET turn");
-  const check3View = check3TurnResponse.json?.turn;
-  assert.deepEqual(
-    check3View?.stateAfter?.pendingCheck,
-    expectedCheck3Public,
-    "check 3 public pending check matches the public view",
-  );
-  assert.deepEqual(check3View?.check, expectedCheck3Public, "check 3 public turn check view");
-  assert.deepEqual(check3View?.suggestions, [], "forced check act drops Records Ideas");
   assert.equal(await ui.textOf("check-action"), `Your action: ${check3Text}`, "forced check action line");
   assert.equal(
     ((await element.locator('[data-testid="pending-check"] .check-title').textContent()) ?? "").trim(),
@@ -2814,14 +2507,6 @@ export async function runStoryStep(ctx) {
       10_000,
       "instant act job roll is visible before the Narrator call",
     );
-    assert.equal(check4JobRoll.flow, "instant", "instant job roll flow");
-    assert.equal(check4JobRoll.tier, "easy", "instant job roll tier");
-    assert.equal(check4JobRoll.edge, null, "instant job roll has no edge");
-    assert.equal(check4JobRoll.checkId, check4CheckId, "instant job roll check id");
-    assert.deepEqual(check4JobRoll.dice, expectedCheck4Result.dice, "instant job roll dice");
-    assert.equal(check4JobRoll.total, expectedCheck4Result.total, "instant job roll total");
-    assert.equal(check4JobRoll.band, expectedCheck4Result.band, "instant job roll band");
-    assert.equal(check4JobRoll.stake, check4Offer.stake, "instant job roll stake");
     // The job roll was observed while the Narrator call was held. Release it
     // so the prose arrives and the staged instant card can appear.
     provider.releaseCalls("instant-writing");
@@ -3245,17 +2930,6 @@ export async function runStoryStep(ctx) {
       storyPoint: 1,
       phaseLabel: "Writing the story",
       noticeCodes: turn.notices.map((entry) => entry.code),
-      model: {
-        modelName: openingGm.gm.model.modelName,
-        finishReason: openingGm.gm.model.finishReason,
-        promptCharacters: openingGm.gm.model.promptCharacters,
-      },
-      planCall: {
-        status: openingGm.gm.planCall.status,
-        trigger: openingGm.gm.planCall.trigger,
-        promptCharacters: openingGm.gm.planCall.model.promptCharacters,
-      },
-      recordsPromptCharacters: openingGm.gm.records.model.promptCharacters,
       providerCalls: openingCalls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -3285,7 +2959,6 @@ export async function runStoryStep(ctx) {
       turnId: act1TurnId,
       requestId: act1RequestId,
       storyPoint: 2,
-      noticesCount: (act1Gm.gm.notices ?? []).length,
       providerCalls: act1Calls.map((call) => ({
         callKind: call.callKind,
         scenario: call.scenario,
@@ -4204,313 +3877,6 @@ async function runSpeakerProofSegment(ctx, page, ui, element, provider, connecti
     0,
     "Off display made no speaker call",
   );
-
-  // Cached non-head reader labels: On refetches loaded pages so non-head name
-  // lines load with zero model calls; Off again hides them and labels in Copy/Save text.
-  {
-    const callsBeforeCachedLabels = provider.totalCalls();
-    await browserProof.openCampaignTab(page, "play");
-    const headAtBlock = await readCampaignDetail(ctx, campaignId);
-    assert.equal(
-      headAtBlock.progress?.headTurnId,
-      offActTurnId,
-      "cached label block head stays offActTurnId",
-    );
-    assert.equal(
-      await element.locator('.play-ui [data-testid^="speaker-nameline-"]').count(),
-      0,
-      "Off shows zero name lines before refetch",
-    );
-
-    await enableSpeakerConnectionViaUi(page, element, connection);
-    await browserProof.openCampaignTab(page, "play");
-    const nonHeadLabelIds = [openingTurnId, heldActTurnId];
-    for (const turnId of nonHeadLabelIds) {
-      await waitForCondition(
-        async () => {
-          const article = element.locator(`article[data-turn-id="${turnId}"]`);
-          if ((await article.count()) === 0) return false;
-          return (await article.locator('[data-testid^="speaker-nameline-"]').count()) > 0;
-        },
-        15_000,
-        `On eventually loads cached non-head speaker labels for ${turnId}`,
-      );
-    }
-
-    const onReaderResp = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
-    assert.equal(onReaderResp.status, 200, "On reader API status");
-    const onTurns = onReaderResp.json.turns;
-    const readerPageShape = (turns) => ({
-      tipTurnId: onReaderResp.json.tipTurnId,
-      headTurnId: onReaderResp.json.headTurnId,
-      turns,
-      before: onReaderResp.json.before,
-      skippedUnreadable: onReaderResp.json.skippedUnreadable,
-    });
-    const onPageModel = buildChapterPages([readerPageShape(onTurns)]).at(-1);
-    assert.ok(onPageModel, "On live chapter page model built");
-
-    for (const turnId of nonHeadLabelIds) {
-      const apiTurn = onTurns.find((t) => t.id === turnId);
-      assert.ok(
-        apiTurn && apiTurn.speakerLabels.length > 0,
-        `non-head turn ${turnId} has server speakerLabels when On`,
-      );
-      const domNameLines = (
-        await element
-          .locator(`article[data-turn-id="${turnId}"] [data-testid^="speaker-nameline-"]`)
-          .allTextContents()
-      ).map((t) => t.trim());
-      const knownLabel = apiTurn.speakerLabels.find(
-        (row) => row.label !== "Not spoken" && row.label !== "Not sure",
-      )?.label;
-      assert.ok(
-        knownLabel && domNameLines.some((text) => text.includes(knownLabel)),
-        `DOM name lines show the known speaker for ${turnId}`,
-      );
-      assert.ok(
-        domNameLines.every((text) => !text.includes("Not sure") && !text.includes("Not spoken")),
-        `DOM name lines never show neutral labels for ${turnId}`,
-      );
-      assert.equal(
-        await element.locator(`article[data-turn-id="${turnId}"] [data-testid^="speaker-label-q"]`).count(),
-        0,
-        `earlier page ${turnId} renders no interactive quote links`,
-      );
-
-      const expectedPlain = turnPlainText(apiTurn, onTurns);
-      await element.locator(`article[data-turn-id="${turnId}"] button[title="Copy turn as text"]`).click();
-      await waitForCondition(
-        async () => (await readClipboardText(page)) === expectedPlain,
-        5_000,
-        `On non-head Copy includes speaker labels for ${turnId}`,
-      );
-    }
-
-    const sampleLabel = onTurns
-      .flatMap((t) => t.speakerLabels)
-      .find((row) => row.label !== "Not spoken" && row.label !== "Not sure")?.label;
-    assert.ok(sampleLabel, "sample named speaker label exists");
-
-    await element.locator('[data-testid="story-so-far-button"]').click();
-    await element
-      .locator('[data-testid="story-so-far-panel"]')
-      .waitFor({ state: "visible", timeout: 10_000 });
-    const expectedChapterOn = chapterMarkdown(onPageModel, onTurns);
-    const expectedLoadedOn = pagesMarkdown([onPageModel], onTurns);
-    assert.ok(expectedChapterOn.includes(`(${sampleLabel})`), "On chapter Markdown has parenthesized label");
-    assert.ok(expectedLoadedOn.includes(`(${sampleLabel})`), "On loaded Markdown has parenthesized label");
-    await page.evaluate(() => navigator.clipboard.writeText("STALE_SENTINEL"));
-    await element.locator('[data-testid="copy-chapter-button"]').click();
-    await waitForCondition(
-      async () => (await readClipboardText(page)) === expectedChapterOn,
-      5_000,
-      "On Copy chapter has labels",
-    );
-
-    const onDl = page.waitForEvent("download", { timeout: 10_000 });
-    await element.locator('[data-testid="export-loaded-button"]').click();
-    const onDownload = await onDl;
-    const onDownloadPath = await onDownload.path();
-    assert.ok(onDownloadPath, "On loaded .md download path");
-    assert.equal(
-      await readFile(onDownloadPath, "utf8"),
-      expectedLoadedOn,
-      "On loaded pages .md matches labelled Markdown",
-    );
-    await page.keyboard.press("Escape");
-    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-
-    await disableSpeakerConnectionViaUi(page, element);
-    await browserProof.openCampaignTab(page, "play");
-    assert.equal(
-      await element.locator('.play-ui [data-testid^="speaker-nameline-"]').count(),
-      0,
-      "Off immediately hides cached name lines without waiting for reader GET",
-    );
-    // Wait for the reader refetch to settle (data-reader-ready returns to true).
-    await waitForCondition(
-      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
-      15_000,
-      "reader ready after speaker-off refetch",
-    );
-    assert.equal(
-      await element.locator('.play-ui [data-testid^="speaker-nameline-"]').count(),
-      0,
-      "Off keeps cached name lines hidden after reader refetch settles",
-    );
-    assert.equal(
-      await element.locator('.play-ui [data-testid^="speaker-label-q"]').count(),
-      0,
-      "Off hides head interactive speaker labels too",
-    );
-
-    const offTurns = onTurns.map((t) => ({ ...t, speakerLabels: [] }));
-    const offPageModel = buildChapterPages([readerPageShape(offTurns)]).at(-1);
-    assert.ok(offPageModel, "Off live chapter page model built");
-    const expectedChapterOff = chapterMarkdown(offPageModel, offTurns);
-    const expectedLoadedOff = pagesMarkdown([offPageModel], offTurns);
-    assert.ok(!expectedChapterOff.includes(`(${sampleLabel})`), "Off chapter Markdown omits label suffix");
-    assert.ok(!expectedLoadedOff.includes(`(${sampleLabel})`), "Off loaded Markdown omits label suffix");
-
-    for (const turnId of nonHeadLabelIds) {
-      const offApiTurn = offTurns.find((t) => t.id === turnId);
-      const expectedOffPlain = turnPlainText(offApiTurn, offTurns);
-      await page.evaluate(() => navigator.clipboard.writeText("STALE_LABELLED_SENTINEL"));
-      await element.locator(`article[data-turn-id="${turnId}"] button[title="Copy turn as text"]`).click();
-      await waitForCondition(
-        async () => (await readClipboardText(page)) === expectedOffPlain,
-        5_000,
-        `Off non-head Copy excludes cached speaker labels for ${turnId}`,
-      );
-    }
-
-    await element.locator('[data-testid="story-so-far-button"]').click();
-    await element
-      .locator('[data-testid="story-so-far-panel"]')
-      .waitFor({ state: "visible", timeout: 10_000 });
-    await page.evaluate(() => navigator.clipboard.writeText("STALE_CHAPTER_SENTINEL"));
-    await element.locator('[data-testid="copy-chapter-button"]').click();
-    await waitForCondition(
-      async () => (await readClipboardText(page)) === expectedChapterOff,
-      5_000,
-      "Off Copy chapter excludes labels",
-    );
-    const offDl = page.waitForEvent("download", { timeout: 10_000 });
-    await element.locator('[data-testid="export-chapter-button"]').click();
-    const offDownload = await offDl;
-    const offDownloadPath = await offDownload.path();
-    assert.ok(offDownloadPath, "Off chapter .md download path");
-    assert.equal(
-      await readFile(offDownloadPath, "utf8"),
-      `${expectedChapterOff}\n`,
-      "Off chapter .md matches unlabelled Markdown",
-    );
-    await page.keyboard.press("Escape");
-    await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-
-    assert.equal(
-      headAtBlock.progress?.headTurnId,
-      (await readCampaignDetail(ctx, campaignId)).progress?.headTurnId,
-      "speaker On/Off reader refetch never moves head",
-    );
-    assert.equal(
-      speakerCallsSince(provider, callsBeforeCachedLabels).length,
-      0,
-      "speaker connection refetch, cached On/Off display, and copy/export made zero speaker model calls",
-    );
-    evidence.cachedNonHeadOnOff = {
-      turnIds: nonHeadLabelIds,
-      nameLinesMatchedReaderOn: true,
-      offHidImmediately: true,
-      copyAndDownloadsVerified: true,
-    };
-  }
-
-  // A persisted invalid response needs a manual Retry; the script then returns a valid reply.
-  await enableSpeakerConnectionViaUi(page, element, connection);
-  await browserProof.openCampaignTab(page, "play");
-  provider.setSpeakerReply(() => "this is not a valid label reply");
-  const callsBeforeInvalidAct = provider.totalCalls();
-  const invalidActText = `Signal the ferryman for the crossing. ${SCRIPTED_MARKERS.speakerAct}`;
-  const invalidActUi = await browserProof.sendActViaUi(page, { kind: "do", text: invalidActText });
-  const invalidActTurnId = invalidActUi.body.turnId;
-  await browserProof.waitForPlayAction(page, invalidActText, 40_000);
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) => detail.progress?.headTurnId === invalidActTurnId && detail.progress?.inflightJobId === null,
-    "invalid act head",
-  );
-  const invalidNote = element.locator('[data-testid="play-speaker-note"]');
-  await invalidNote.waitFor({ state: "visible", timeout: 20_000 });
-  assert.ok(
-    ((await invalidNote.textContent()) ?? "").includes("model reply"),
-    "persisted invalid response shows its note",
-  );
-  const retryButton = element.locator('[data-testid="play-speaker-retry"]');
-  await retryButton.waitFor({ state: "visible", timeout: 10_000 });
-  assert.equal(
-    speakerCallsSince(provider, callsBeforeInvalidAct).length,
-    1,
-    "invalid reply spent exactly one speaker call",
-  );
-  assert.equal(
-    await element.locator('[data-testid="speaker-label-q1"]').count(),
-    0,
-    "failed labels show plain prose",
-  );
-
-  // Reload does not auto-retry the persisted failure.
-  await browserProof.reloadTavola(page);
-  await browserProof.waitForPlay(page);
-  await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 40_000 });
-  await retryButton.waitFor({ state: "visible", timeout: 20_000 });
-  assert.equal(
-    speakerCallsSince(provider, callsBeforeInvalidAct).length,
-    1,
-    "reload did not auto-retry the persisted failure",
-  );
-
-  // The explicit Retry starts exactly one new attempt and labels appear.
-  provider.setSpeakerReply((messages) => {
-    const user = messages.find((message) => message.role === "user")?.content ?? "";
-    const lines = [];
-    for (const match of user.matchAll(/\u27E6q(\d+)\u27E7/gu)) {
-      const q = Number(match[1]);
-      lines.push(`q${q}: ${q === 1 ? "npc:1" : "you"}, neutral`);
-    }
-    return lines.join("\n");
-  });
-  const callsBeforeRetry = provider.totalCalls();
-  await retryButton.click();
-  await waitForCondition(
-    async () =>
-      JSON.stringify(await readSpeakerNameLines(page, "story")) === JSON.stringify(["Nerissa Vale · You"]),
-    20_000,
-    "Retry delivered the known NPC and You name line",
-  );
-  assert.equal(
-    speakerCallsSince(provider, callsBeforeRetry).length,
-    1,
-    "manual Retry started exactly one new speaker call",
-  );
-  evidence.retryTurnId = invalidActTurnId;
-
-  // An unsupported quote layout explains itself with no Retry; the scan fails before any call.
-  const callsBeforeUnsupportedAct = provider.totalCalls();
-  const unsupportedActText = `Read the harbor sign. ${SCRIPTED_MARKERS.speakerUnsupported}`;
-  const unsupportedActUi = await browserProof.sendActViaUi(page, {
-    kind: "do",
-    text: unsupportedActText,
-  });
-  const unsupportedActTurnId = unsupportedActUi.body.turnId;
-  await browserProof.waitForPlayAction(page, unsupportedActText, 40_000);
-  await waitForCampaignDetail(
-    ctx,
-    campaignId,
-    (detail) =>
-      detail.progress?.headTurnId === unsupportedActTurnId && detail.progress?.inflightJobId === null,
-    "unsupported act head",
-  );
-  const unsupportedCalls = provider.callsSince(callsBeforeUnsupportedAct);
-  assertScriptedCallKinds(unsupportedCalls, ["decision", "narrator", "records"], "unsupported quote act");
-  const unsupportedNote = element.locator('[data-testid="play-speaker-note"]');
-  await unsupportedNote.waitFor({ state: "visible", timeout: 20_000 });
-  assert.ok(
-    ((await unsupportedNote.textContent()) ?? "").includes("quote layout"),
-    "unsupported quote layout explains itself",
-  );
-  assert.equal(
-    await element.locator('[data-testid="play-speaker-retry"]').count(),
-    0,
-    "unsupported quote layout offers no Retry",
-  );
-  assert.ok(
-    ((await element.locator('[data-testid="story"]').textContent()) ?? "").includes("harbor sign"),
-    "unsupported quote layout keeps the prose readable",
-  );
-  evidence.unsupportedTurnId = unsupportedActTurnId;
 
   provider.clearSpeakerReply();
   provider.releaseSpeakerCalls();

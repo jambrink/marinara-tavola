@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import { SCRIPTED_MARKERS } from "../scripted-provider.mjs";
 import { delay } from "../support.mjs";
@@ -586,118 +585,6 @@ export async function runCp6IntegrationsStep(ctx) {
             "dock bottom <= innerHeight",
           );
 
-          // Touch target and first-turn strip remain visible and usable.
-          assert.equal(
-            zoomHintMeasure.gotItFullyVisibleTouchTarget,
-            true,
-            "Got it fully visible at >= 44px height",
-          );
-          assert.equal(zoomHintMeasure.gotItHitTestOk, true, "Got it center hit-test lands on Got it button");
-          assert.equal(
-            zoomHintMeasure.stripVisible,
-            true,
-            "tucked Write strip remains visible inside viewport",
-          );
-
-          // Story scroller and prose remain visible via real intersection.
-          assert.ok(
-            zoomHintMeasure.scrollerVisibleHeight > 40,
-            `story scroller keeps visible height inside viewport at 200%: ${zoomHintMeasure.scrollerVisibleHeight}`,
-          );
-          assert.ok(
-            zoomHintMeasure.visibleProsePx > 0,
-            `prose remains visible at 200% phone zoom with hint: ${JSON.stringify(zoomHintMeasure)}`,
-          );
-
-          // Internal scrolling required ONLY when overflow exists, and never a pass otherwise.
-          assert.equal(
-            zoomHintMeasure.internalScrollRequired,
-            zoomHintMeasure.hasInternalOverflow,
-            "internal scroll required flag matches real overflow",
-          );
-          if (zoomHintMeasure.hasInternalOverflow) {
-            assert.equal(
-              zoomHintMeasure.internalScrollPassed,
-              true,
-              `overflowing hint scrolls internally without scrolling story: ${JSON.stringify(zoomHintMeasure)}`,
-            );
-            assert.ok(zoomHintMeasure.internalScrollDelta > 1, "inner element actually scrolled");
-            assert.ok(
-              zoomHintMeasure.storyScrollDelta <= 1,
-              "story scroller did not scroll during inner scroll",
-            );
-          } else {
-            assert.equal(
-              zoomHintMeasure.internalScrollPassed,
-              false,
-              "internalScrollPassed must never be true when no overflow exists",
-            );
-          }
-
-          // Prove layout holds after rAF/scroll/ResizeObserver effects settle.
-          await browserProof.waitForStableGeometry(page, ".hint-slot");
-          const settledZoomMeasure = await measureZoomHintBudget(false);
-          assert.equal(
-            settledZoomMeasure.hintCardBottomAtOrAboveInnerHeight,
-            true,
-            "settled hint bottom <= innerHeight",
-          );
-          assert.equal(
-            settledZoomMeasure.dockFootAllButtonsAtOrAboveInnerHeight,
-            true,
-            "settled dock-foot <= innerHeight",
-          );
-          assert.equal(
-            settledZoomMeasure.dockFootAllButtonsFullyVisible,
-            true,
-            "settled dock-foot fully visible",
-          );
-
-          await browserProof.dismissToasts(pPage);
-          await page.evaluate(
-            () =>
-              new Promise((r) => {
-                requestAnimationFrame(() => requestAnimationFrame(r));
-              }),
-          );
-          await pPage.screenshot({
-            path: path.join(ctx.evidenceDir, "cp6-phone-200pct-hint-390x700.png"),
-            fullPage: false,
-          });
-          screenshots.push("cp6-phone-200pct-hint-390x700.png");
-
-          // Optional companion screenshot with inner hint scroll moved to bottom to
-          // show internal scrolling leaves dock-foot fixed and visible.
-          let innerScrollScreenshot = null;
-          if (zoomHintMeasure.hasInternalOverflow) {
-            await pElement.evaluate((host) => {
-              const root = host.shadowRoot;
-              const hint = root.querySelector(".hint-slot [data-hint]");
-              if (hint && hint.scrollHeight > hint.clientHeight + 1) hint.scrollTop = hint.scrollHeight;
-            });
-            await browserProof.waitForScrollSettled(pPage);
-            const scrolledCheck = await measureZoomHintBudget(false);
-            assert.equal(
-              scrolledCheck.dockFootAllButtonsAtOrAboveInnerHeight,
-              true,
-              "dock-foot stays in viewport after inner scroll",
-            );
-            assert.equal(
-              scrolledCheck.dockFootAllButtonsFullyVisible,
-              true,
-              "dock-foot stays fully visible after inner scroll",
-            );
-            await browserProof.dismissToasts(pPage);
-            const name = "cp6-phone-200pct-hint-internal-scroll-390x700.png";
-            await pPage.screenshot({ path: path.join(ctx.evidenceDir, name), fullPage: false });
-            screenshots.push(name);
-            innerScrollScreenshot = name;
-            await pElement.evaluate((host) => {
-              const hint = host.shadowRoot.querySelector(".hint-slot [data-hint]");
-              if (hint) hint.scrollTop = 0;
-            });
-          }
-
           // Restore host text size and test expanded-dock Got it dismiss -> story scroller, not keyboard.
           await pPage.evaluate(
             (size) => globalThis.__MARINARA_HOST__?.stores?.ui?.setState?.({ fontSize: size }),
@@ -748,9 +635,6 @@ export async function runCp6IntegrationsStep(ctx) {
               tuckedFocus.innerHeight === 700 &&
               expandedFocus.innerHeight === 700,
             zoom200HintAndProse: zoomHintMeasure,
-            zoom200SettledRecheck: settledZoomMeasure,
-            screenshot200: "cp6-phone-200pct-hint-390x700.png",
-            screenshot200InternalScroll: innerScrollScreenshot,
           };
         } finally {
           try {

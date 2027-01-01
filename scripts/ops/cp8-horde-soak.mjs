@@ -25,15 +25,15 @@ import {
   startCatalogServer,
   stopEngine,
   waitForHealth,
-} from "./support.mjs";
-import * as browserProof from "./browser-proof.mjs";
+} from "../platform/support.mjs";
+import * as browserProof from "../platform/browser-proof.mjs";
 import { hasGenerationFallbackHeader } from "../../src/client/art/engine-image.ts";
 import {
   ensureScriptedProviderAndConnection,
   openActiveCampaign,
   readCampaignDetail,
   waitForCondition,
-} from "./flows/shared.mjs";
+} from "../platform/flows/shared.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HORDE_BASE_URL = "https://stablehorde.net/api/v2";

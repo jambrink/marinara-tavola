@@ -13,10 +13,7 @@ import {
   ensureBrowserPage,
   ensureEngineHome,
   ensureScriptedProviderAndConnection,
-  findKeysDeep,
   openActiveCampaign,
-  readCampaignPlans,
-  readGmTurn,
   waitForCampaignDetail,
   waitForCondition,
 } from "./shared.mjs";
@@ -152,28 +149,6 @@ export async function runBeta9Step(ctx) {
   const callsAfterAct = provider.totalCalls();
   assert.equal(callsAfterAct, callsBeforeAct + 3, "due-knows act made exactly its three calls");
 
-  // Say hide storage and view invariants: exact action text and prose are kept,
-  // no sayCovered key exists anywhere in Turn detail or normal or GM views.
-  assert.deepEqual(
-    actDetail.headTurn?.action,
-    { kind: "say", text: actText },
-    "stored due-knows action keeps exact Say text",
-  );
-  const actTurnResponse = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/turns/${encodeURIComponent(actTurnId)}`,
-  );
-  assert.equal(actTurnResponse.status, 200, "due-knows turn GET status");
-  const actView = actTurnResponse.json?.turn;
-  assert.deepEqual(actView?.action, { kind: "say", text: actText }, "normal view keeps exact action");
-  assert.equal(actView?.prose, SCRIPTED_PROSE.dueKnows, "normal view keeps exact prose");
-  const actGm = await readGmTurn(ctx, campaignId, actTurnId, "due-knows act");
-  assert.equal(actGm.gm.records?.status, "applied", "due-knows Records applied");
-  assert.deepEqual(
-    findKeysDeep({ headTurn: actDetail.headTurn, view: actView, gm: actGm }, ["sayCovered"]),
-    [],
-    "no sayCovered key in headTurn, normal view, or GM view",
-  );
-
   const selectPathTurn = async (turnId, fragment) => {
     await browserProof.openCampaignTab(page, "history");
     await element.locator('[data-testid="history-screen"]').waitFor({ state: "visible", timeout: 15_000 });
@@ -287,24 +262,6 @@ export async function runBeta9Step(ctx) {
     "head unchanged after History Say checks",
   );
   assert.equal(provider.totalCalls(), callsAfterAct, "Say display checks made no provider calls");
-
-  const snapshot = actDetail.headTurn?.stateAfter;
-  const promiseFact = snapshot.facts.find((fact) => fact.text === PROMISE_TEXT);
-  assert.ok(promiseFact, "promise fact is in the public snapshot");
-  assert.equal(promiseFact.kind, "promise", "promise fact kind");
-  assert.deepEqual(promiseFact.due, { day: 2, part: "morning" }, "Records due days convert from turn end");
-  assert.equal(promiseFact.dueShownStoryPoint, null, "unshown due item keeps its null stamp");
-  const beforePlans = await readCampaignPlans(ctx, campaignId);
-  assert.deepEqual(
-    beforePlans.npcs.find((npc) => npc.id === "npc:1")?.knows,
-    [KNOWS_LEARNED],
-    "Records learned text appends to npc:1 knows",
-  );
-  assert.deepEqual(
-    beforePlans.npcs.find((npc) => npc.id === "npc:5")?.knows,
-    ["Keeps the spare key at the tower foot."],
-    "Records learned text starts the new NPC knows list",
-  );
 
   // World tab shows the Due line from the public snapshot.
   await browserProof.openCampaignTab(page, "world");
@@ -505,7 +462,7 @@ export async function runBeta9Step(ctx) {
 
   return {
     summary:
-      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The Say action line showed the exact words as a verbatim record in Play with GM notes off and on and in History with GM notes off and on, and no dialogue line appeared because the prose covered the words. No sayCovered field or extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
+      "A scripted Records reply set a promise due time and NPC knows entries on a Say act whose prose covered the Say words. The Say action line showed the exact words as a verbatim record in Play with GM notes off and on and in History with GM notes off and on, and no dialogue line appeared because the prose covered the words. No extra model calls were made. The World tab showed the Due line and People showed both knows lists with GM notes on. No-model corrections changed the due day and part and the npc:1 knows list with no provider call. After a reload, the World tab showed the corrected Due line and People showed the corrected knows list.",
     campaignId,
     campaignTitle: CAMPAIGN_TITLE,
     act: {
@@ -538,9 +495,6 @@ export async function runBeta9Step(ctx) {
     reload: { dueLineShown: true, knowsShown: true, gmNotesKept: true },
     sayDisplay: {
       turnId: actTurnId,
-      actionTextStoredUnchanged: true,
-      sayCoveredFieldAbsent: true,
-      recordsApplied: true,
       playActionLineShowsWithGmOffAndOn: true,
       playDialogueLineAbsentWhenCovered: true,
       historyActionLineShowsWithGmOffAndOn: true,

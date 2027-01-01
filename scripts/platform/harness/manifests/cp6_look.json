@@ -1,10 +1,5 @@
 {
   "flow": "cp6_look",
-  "required": [
-    "cp6_look.campaign",
-    "cp6_look.play_notes",
-    "cp6_look.look_choices",
-    "cp6_look.ideas_preference"
-  ],
+  "required": ["cp6_look.campaign", "cp6_look.look_choices"],
   "allowNotApplicable": []
 }

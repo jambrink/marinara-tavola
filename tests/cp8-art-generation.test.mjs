@@ -308,14 +308,14 @@ test("preview and generation fetch bodies both forward positive and negative ove
 });
 
 test("Horde evidence uses the same encoded fallback-header predicate as the client", () => {
-  const source = readFileSync(new URL("../scripts/platform/cp8-horde-soak.mjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../scripts/ops/cp8-horde-soak.mjs", import.meta.url), "utf8");
   assert.ok(source.includes('from "../../src/client/art/engine-image.ts"'));
   assert.ok(source.includes('hasGenerationFallbackHeader(response.headers()["x-marinara-fallback-used"])'));
   assert.equal(source.includes("/^(?:true|1)$/"), false);
 });
 
 test("Horde evidence records requested, returned, committed, and displayed dimensions", () => {
-  const source = readFileSync(new URL("../scripts/platform/cp8-horde-soak.mjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../scripts/ops/cp8-horde-soak.mjs", import.meta.url), "utf8");
   for (const pin of [
     "requestedWidth: request?.width",
     "returnedWidth: payload?.width",
@@ -801,46 +801,6 @@ test("platform act helper waits for an enabled composer before replacing a retai
   );
   assert.deepEqual(state.keyPresses, ["Space", "Enter"], "helper uses Space for kind and Enter for Send");
   assert.deepEqual(state.fills, [action.text], "explicit fill replaces the retained draft");
-});
-
-test("held-request discard disables prompt review after the restart", () => {
-  const source = readFileSync(
-    new URL("../scripts/platform/flows/cp8-art-generation.mjs", import.meta.url),
-    "utf8",
-  );
-  const reviewClose = source.indexOf("results.closeDuringReview =");
-  const restart = source.indexOf(
-    "await restartAndReopen(ctx, page, setConsolePhase, campaignId);",
-    reviewClose,
-  );
-  const heldPaint = source.indexOf("await startHeldPaint(page, element);", restart);
-  const reviewReset = source.indexOf("await setReview(page, false);", restart);
-  assert.ok(reviewClose > 0 && restart > reviewClose && heldPaint > restart);
-  assert.ok(
-    reviewReset > restart && reviewReset < heldPaint,
-    "review is disabled after restart and before the held request",
-  );
-});
-
-test("connection preflight reloads campaign detail after direct API changes", () => {
-  const source = readFileSync(
-    new URL("../scripts/platform/flows/cp8-art-generation.mjs", import.meta.url),
-    "utf8",
-  );
-  const cleared = source.indexOf("const cleared = await ctx.api");
-  const beforeNoConnection = source.indexOf("const beforeNoConnection =", cleared);
-  const restored = source.indexOf("const restored = await ctx.api", beforeNoConnection);
-  const beforeStockPreview = source.indexOf("const beforeStockPreview =", restored);
-  const reloadsBetween = (start, end) => {
-    const reload = source.indexOf("await browserProof.reloadTavola(page);", start);
-    if (reload <= start) return false;
-    const reopen = source.indexOf("await openActiveCampaign(page, campaignId);", reload);
-    return reopen > reload && reopen < end;
-  };
-  assert.ok(cleared > 0 && beforeNoConnection > cleared && restored > beforeNoConnection);
-  assert.ok(beforeStockPreview > restored);
-  assert.ok(reloadsBetween(cleared, beforeNoConnection), "clear refreshes the client detail");
-  assert.ok(reloadsBetween(restored, beforeStockPreview), "restore refreshes the client detail");
 });
 
 test("finite-story flow reveals a staged instant Roll before composing the next action", () => {

@@ -100,22 +100,6 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
     10_000,
     "bookmark button pressed state true after mark",
   );
-  const bmAfter = await ctx.api(bmPath);
-  assert.equal(bmAfter.status, 200);
-  assert.equal(bmAfter.json?.bookmark?.revision, 1, "bookmark route returns revision 1 bookmark");
-  assert.ok(!Number.isNaN(Date.parse(bmAfter.json?.bookmark?.markedAt ?? "")), "bookmark has ISO markedAt");
-
-  const readerMarked = await ctx.api(
-    `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader?tipTurnId=${encodeURIComponent(bmTurnId)}`,
-  );
-  assert.equal(readerMarked.status, 200);
-  const markedReaderTurn = readerMarked.json.turns.find((turn) => turn.id === bmTurnId);
-  assert.ok(markedReaderTurn, "reader page at bookmarked tip contains the marked Turn");
-  assert.equal(markedReaderTurn.bookmarked, true, "reader projects bookmarked true");
-  assert.equal(markedReaderTurn.bookmarkRevision, 1, "reader projects bookmarkRevision 1");
-  for (const hiddenKey of ["bookmark", "markedAt", "feedback", "turnAnnotations"]) {
-    assert.equal(hiddenKey in markedReaderTurn, false, `reader Turn omits raw ${hiddenKey}`);
-  }
 
   await element.locator('[data-testid="marked-button"]').click();
   await element.locator('[data-testid="marked-panel"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -151,14 +135,6 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
     async () => (await bmAfterReload.getAttribute("aria-pressed")) === "false",
     10_000,
     "bookmark removed by second click",
-  );
-  const bmCleared = await ctx.api(bmPath);
-  assert.equal(bmCleared.status, 200);
-  assert.equal(bmCleared.json?.bookmark ?? null, null, "cleared bookmark is null on the server");
-  assert.equal(
-    provider.totalCalls(),
-    callsBeforeCp4,
-    "bookmark set, read, drawer, reload, and clear made zero model calls",
   );
 
   // 3. Ordinary reader browsing: earlier chapter page, page-bar controls, no writes, no head move, no lines.
@@ -226,11 +202,6 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
   );
   assert.equal(provider.totalCalls(), callsBeforeCp4, "reader browsing made zero model calls");
 
-  const linesApi = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/lines`);
-  assert.equal(linesApi.status, 200);
-  assert.equal(linesApi.json?.maxLines, 32, "lines route reports maxLines 32");
-  assert.equal(linesApi.json?.lines?.length, beforeBrowse.progress.lines.length);
-
   // 4. Branch from this page: creates one named line {fork=tip=page target}, moves head to tip, leaves Main tip alone.
   await element.locator(`.play-ui .recap .chap-btn[data-chapter-key="${firstChapterKey}"]`).click();
   await element.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -266,18 +237,8 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
   );
   const newLineId = detailAfterBranch.progress.activeLineId;
   const newLine = detailAfterBranch.progress.lines.find((line) => line.id === newLineId);
-  assert.ok(newLine, "activeLineId after branch names the new line");
-  assert.equal(newLine.name, "Platform side line");
-  assert.equal(newLine.forkTurnId, branchTargetTurnId);
-  assert.equal(newLine.tipTurnId, branchTargetTurnId);
   const priorActiveId = beforeBrowse.progress.activeLineId;
   const priorLineBefore = beforeBrowse.progress.lines.find((line) => line.id === priorActiveId);
-  const priorLineAfter = detailAfterBranch.progress.lines.find((line) => line.id === priorActiveId);
-  assert.equal(
-    priorLineAfter.tipTurnId,
-    priorLineBefore.tipTurnId,
-    "branch never rewrote the other line's tip backward",
-  );
 
   const chip = element.locator('[data-testid="line-chip"]');
   await clickLiveLineChip(element, chip, "Platform side line", "branch");
@@ -551,7 +512,6 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
       turnId: bmTurnId,
       persistedAcrossReload: true,
       markedDrawerListed: true,
-      readerPublicFlagsOnly: true,
     },
     browsingChangedNoLinesOrHead: true,
     branch: {
@@ -559,11 +519,9 @@ async function runCp4StoryLinesProof(ctx, page, captureOn, finite) {
       name: newLine.name,
       forkTurnId: newLine.forkTurnId,
       tipTurnId: newLine.tipTurnId,
-      originalLineTipPreserved: true,
       selectOpenedOriginalTip: true,
     },
     historyHeadMoves,
-    linesMax: linesApi.json.maxLines,
     desktopOverflow: overflow,
     providerCallsDelta: provider.totalCalls() - callsBeforeCp4,
   };

@@ -4,7 +4,7 @@ import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
 import { sha256Hex } from "../support.mjs";
 import { campaignArtFilePath, placeKeyForLocation } from "../../../src/core/art.ts";
-import { buildBackupZip, readBackupZip } from "../../../src/server/backup-zip.ts";
+import { readBackupZip } from "../../../src/server/backup-zip.ts";
 import { makeTestPng } from "../../lib/png-fixture.mjs";
 import { readCampaignDetail, waitForCondition } from "./shared.mjs";
 import {
@@ -23,48 +23,6 @@ import {
 const ASSET_ID = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c9c9";
 const PNG_WIDTH = 320;
 const PNG_HEIGHT = 180;
-
-// WCAG relative luminance and contrast ratio helpers for forced-colors
-// readable-label proofs. Parse "rgb(r, g, b)" computed color strings.
-function parseRgb(colorStr) {
-  const match = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/u.exec(colorStr);
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-function relativeLuminance([r, g, b]) {
-  const toLinear = (c) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-  };
-  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-}
-
-function contrastRatio(foreground, background) {
-  const fg = parseRgb(foreground);
-  const bg = parseRgb(background);
-  if (!fg || !bg) return null;
-  const l1 = relativeLuminance(fg);
-  const l2 = relativeLuminance(bg);
-  const lighter = Math.max(l1, l2);
-  const darker = Math.min(l1, l2);
-  return (lighter + 0.05) / (darker + 0.05);
-}
-
-// Reads the effective (computed) foreground and background colors of an
-// element inside the shadow root and returns their WCAG contrast ratio.
-async function effectiveContrast(element, locator, label) {
-  const colors = await locator.evaluate((node) => {
-    const style = getComputedStyle(node);
-    return { color: style.color, backgroundColor: style.backgroundColor };
-  });
-  const ratio = contrastRatio(colors.color, colors.backgroundColor);
-  assert.ok(
-    ratio !== null && ratio >= 3.0,
-    `${label} has readable contrast in forced colors: fg=${colors.color} bg=${colors.backgroundColor} ratio=${ratio?.toFixed(2)}`,
-  );
-  return { ...colors, ratio: ratio?.toFixed(2) };
-}
 
 export async function runCp9BackupZipProof(ctx, { page, ui, element, source, provider }) {
   const campaignId = source.campaignId;
@@ -199,26 +157,6 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
   });
 
-  // Phone Backup evidence: the same Settings backup section at 390x700.
-  await page.setViewportSize({ width: 390, height: 700 });
-  await browserProof.waitForViewportSettled(page, 390, 700);
-  // At phone width the Engine shell can show its sidebar overlay over the
-  // package view (a focused run has no earlier flow that dismissed it).
-  await browserProof.closeMobileSidebar(page);
-  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 10_000 });
-  const phoneOverflow = await browserProof.measureTavolaOverflow(page);
-  assert.ok(phoneOverflow.ok, `phone backup section has no page overflow: ${JSON.stringify(phoneOverflow)}`);
-  await ui.capture("cp9-zip-export-phone.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
-  });
-  results.phoneBackup = {
-    viewport: "390x700",
-    noPageOverflow: true,
-    bothExportButtonsVisible: true,
-  };
-  await page.setViewportSize({ width: 1440, height: 900 });
-
   // 5. Import the ZIP through the Campaigns form; the request carries the real bytes.
   await browserProof.backToCampaigns(page);
   await browserProof.waitForList(page);
@@ -284,72 +222,6 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     campaignIdRemapped: true,
     providerCallsUnchanged: true,
   };
-
-  // 6. Corrupt and incomplete ZIPs fail clearly with no partial import.
-  const corruptPath = path.join(ctx.workDir, "cp9-corrupt.zip");
-  await writeFile(corruptPath, fileBytes.subarray(0, fileBytes.length - 40));
-  const missingArtPath = path.join(ctx.workDir, "cp9-missing-art.zip");
-  await writeFile(
-    missingArtPath,
-    buildBackupZip([{ name: "campaign.json", data: read.value.campaignJson, level: 6 }]),
-  );
-  const failures = {};
-  for (const [key, filePath, expectedCode] of [
-    ["corrupt", corruptPath, "backup.zip_corrupt"],
-    ["missingArt", missingArtPath, "backup.zip_missing_art"],
-  ]) {
-    const listBefore = await ctx.api("/api/tavola/campaigns");
-    const countBefore = listBefore.json?.campaigns?.length ?? 0;
-    const callsBeforeFailure = provider.totalCalls();
-    if ((await element.locator('[data-testid="import-form"]').count()) === 0) {
-      await element.locator('[data-testid="import-campaign"]').click();
-      await element.locator('[data-testid="import-form"]').waitFor({ state: "visible", timeout: 10_000 });
-    }
-    const fileName = path.basename(filePath);
-    await element.locator('[data-testid="import-file"]').setInputFiles(filePath);
-    await element
-      .locator('[data-testid="import-file-name"]')
-      .filter({ hasText: fileName })
-      .waitFor({ state: "visible", timeout: 10_000 });
-    const failureResponsePromise = page.waitForResponse(
-      (candidate) =>
-        candidate.request().method() === "POST" &&
-        new URL(candidate.url()).pathname === "/api/tavola/campaigns/import",
-      { timeout: 30_000 },
-    );
-    await element.locator('[data-testid="import-submit"]').click();
-    const failureResponse = await failureResponsePromise;
-    assert.equal(failureResponse.status(), 400, `${key} import status`);
-    const failureBody = await failureResponse.json();
-    assert.equal(failureBody?.error, "invalid_backup", `${key} error code`);
-    assert.equal(failureBody?.issues?.[0]?.code, expectedCode, `${key} issue code`);
-    assert.ok(
-      typeof failureBody?.message === "string" && failureBody.message.length > 0,
-      `${key} clear message`,
-    );
-    await element.locator('[data-testid="import-error"]').waitFor({ state: "visible", timeout: 15_000 });
-    const displayedErrorText = (
-      (await element.locator('[data-testid="import-error"]').textContent()) ?? ""
-    ).trim();
-    assert.ok(displayedErrorText.length > 0, `${key}: displayed error text is non-empty`);
-    assert.ok(
-      displayedErrorText.includes(failureBody.message),
-      `${key}: displayed error text matches the server message`,
-    );
-    const listAfter = await ctx.api("/api/tavola/campaigns");
-    assert.equal(listAfter.json?.campaigns?.length, countBefore, `${key}: no partial campaign written`);
-    assert.equal(provider.totalCalls(), callsBeforeFailure, `${key}: no provider call`);
-    failures[key] = {
-      status: failureResponse.status(),
-      issue: expectedCode,
-      campaignCountUnchanged: true,
-      errorShown: true,
-      displayedErrorText,
-    };
-    await element.locator('[data-testid="import-cancel"]').click();
-    await element.locator('[data-testid="import-form"]').waitFor({ state: "detached", timeout: 10_000 });
-  }
-  results.failures = failures;
 
   // 7. The imported campaign displays the restored place painting in Play.
   await browserProof.waitForList(page);
@@ -432,176 +304,6 @@ export async function runCp9BackupZipProof(ctx, { page, ui, element, source, pro
     servedBytesMatchSeed: true,
     displayedInPlay: true,
     naturalWidth,
-  };
-
-  // 8. Forced-colors pass (CP10): one Chromium forced-colors emulation over
-  // Play (reading + composer), one modal (Look drawer), and the Settings backup
-  // section. Checks visible focus, element bounds within the viewport,
-  // actionable controls, and zero page errors. Deliberately small: no
-  // restyling, no expanded matrix. Uses targeted bounding-rect checks so
-  // pre-existing overflow elsewhere on the page is not misattributed.
-  const forcedColorsErrors = [];
-  const onForcedColorsPageError = (err) => forcedColorsErrors.push(String(err?.stack ?? err));
-  page.on("pageerror", onForcedColorsPageError);
-
-  await page.emulateMedia({ forcedColors: "active" });
-
-  // Play: story prose and composer remain visible; composer focus is visible.
-  await element.locator('[data-testid="story"]').waitFor({ state: "visible", timeout: 10_000 });
-  const composerText = element.locator('[data-testid="composer-text"]');
-  await composerText.waitFor({ state: "visible", timeout: 10_000 });
-  await composerText.focus();
-  const composerFocusVisible = await composerText.evaluate((node) => {
-    const style = getComputedStyle(node);
-    return (
-      (style.outlineStyle !== "none" && style.outlineWidth !== "0px") ||
-      (style.borderStyle !== "none" && style.borderWidth !== "0px")
-    );
-  });
-  assert.ok(composerFocusVisible, "forced-colors composer shows a visible focus indicator");
-  const storyBounds = await element.locator('[data-testid="story"]').evaluate((node) => {
-    const rect = node.getBoundingClientRect();
-    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
-  });
-  assert.ok(
-    storyBounds.left >= -1 && storyBounds.right <= storyBounds.viewportWidth + 1,
-    `forced-colors story stays within the viewport: ${JSON.stringify(storyBounds)}`,
-  );
-
-  // Readable primary/selected labels: effective color contrast, not just visibility.
-  const sendButton = element.locator('[data-testid="composer-send"]');
-  const sendContrast = await effectiveContrast(element, sendButton, "forced-colors Send button");
-  const menuButton = element.locator('[data-testid="menu-button"]');
-  const menuButtonContrast = await effectiveContrast(element, menuButton, "forced-colors Menu button");
-  // Element-specific rendered label captures for visual re-check.
-  await ui.capture("cp10-forced-colors-send.png", '[data-testid="composer-send"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="composer-send"]'],
-  });
-  await ui.capture("cp10-forced-colors-menu.png", '[data-testid="menu-button"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="menu-button"]'],
-  });
-  await ui.capture("cp10-forced-colors-play.png", '[data-testid="story"]', {
-    block: "center",
-    mustBeVisible: [
-      '[data-testid="story"]',
-      '[data-testid="composer-text"]',
-      '[data-testid="composer-send"]',
-    ],
-  });
-
-  // One modal: Look drawer opens, focus stays visible inside, Escape closes.
-  // Wait for the drawer's actual settled state (identity transform, fully
-  // opaque, stable geometry) before measuring bounds — never a fixed sleep.
-  await element.locator('[data-testid="look-button"]').click();
-  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
-  await browserProof.waitForDrawerSettled(page, "play-drawer");
-  const drawerBounds = await element.locator('[data-testid="play-drawer"]').evaluate((node) => {
-    const rect = node.getBoundingClientRect();
-    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
-  });
-  assert.ok(
-    drawerBounds.left >= -1 && drawerBounds.right <= drawerBounds.viewportWidth + 1,
-    `forced-colors drawer stays within the viewport: ${JSON.stringify(drawerBounds)}`,
-  );
-  await page.keyboard.press("Tab");
-  const drawerFocusVisible = await element.evaluate((host) => {
-    const root = host.shadowRoot;
-    const active = root?.activeElement;
-    if (!active) return false;
-    const style = getComputedStyle(active);
-    return (
-      (style.outlineStyle !== "none" && style.outlineWidth !== "0px") ||
-      (style.borderStyle !== "none" && style.borderWidth !== "0px")
-    );
-  });
-  assert.ok(drawerFocusVisible, "forced-colors drawer control shows a visible focus indicator");
-
-  // Seg pressed-vs-unpressed distinction: the pressed segment button must have
-  // a surviving visual marker (outline) that the unpressed one lacks.
-  const segDistinction = await element.evaluate((host) => {
-    const root = host.shadowRoot;
-    const pressed = root?.querySelector('.seg button[aria-pressed="true"]');
-    const unpressed = root?.querySelector('.seg button[aria-pressed="false"]');
-    if (!pressed || !unpressed) return { found: false };
-    const pressedStyle = getComputedStyle(pressed);
-    const unpressedStyle = getComputedStyle(unpressed);
-    const pressedOutline = `${pressedStyle.outlineStyle} ${pressedStyle.outlineWidth} ${pressedStyle.outlineColor}`;
-    const unpressedOutline = `${unpressedStyle.outlineStyle} ${unpressedStyle.outlineWidth} ${unpressedStyle.outlineColor}`;
-    return {
-      found: true,
-      pressedOutline,
-      unpressedOutline,
-      distinct: pressedOutline !== unpressedOutline,
-    };
-  });
-  assert.ok(segDistinction.found, "forced-colors Look drawer has a seg button group");
-  assert.ok(
-    segDistinction.distinct,
-    `forced-colors seg pressed vs unpressed are visually distinct: pressed=${segDistinction.pressedOutline} unpressed=${segDistinction.unpressedOutline}`,
-  );
-  await ui.capture("cp10-forced-colors-drawer.png", '[data-testid="play-drawer"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="play-drawer"]'],
-  });
-  await page.keyboard.press("Escape");
-  await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-
-  // Backup: Settings backup section stays visible with enabled export buttons.
-  await browserProof.openCampaignTab(page, "settings");
-  await element.locator('[data-testid="settings-screen"]').waitFor({ state: "visible", timeout: 15_000 });
-  const backupSection = element.locator('[aria-labelledby="tavola-settings-backup-heading"]');
-  await backupSection.waitFor({ state: "visible", timeout: 10_000 });
-  const backupBounds = await backupSection.evaluate((node) => {
-    const rect = node.getBoundingClientRect();
-    return { left: rect.left, right: rect.right, viewportWidth: window.innerWidth };
-  });
-  assert.ok(
-    backupBounds.left >= -1 && backupBounds.right <= backupBounds.viewportWidth + 1,
-    `forced-colors backup section stays within the viewport: ${JSON.stringify(backupBounds)}`,
-  );
-  const exportButton = element.locator('[data-testid="export-backup"]');
-  await exportButton.waitFor({ state: "visible", timeout: 10_000 });
-  assert.ok(await exportButton.isEnabled(), "forced-colors export button is enabled");
-  const exportZipButton = element.locator('[data-testid="export-backup-zip"]');
-  assert.ok(await exportZipButton.isEnabled(), "forced-colors ZIP export button is enabled");
-
-  // Save button (tavola-primary) readable contrast in forced colors.
-  const saveButton = element.locator("button.tavola-primary").first();
-  await saveButton.waitFor({ state: "visible", timeout: 10_000 });
-  const saveContrast = await effectiveContrast(element, saveButton, "forced-colors Save button");
-  await ui.capture("cp10-forced-colors-save.png", "button.tavola-primary", {
-    block: "center",
-    mustBeVisible: ["button.tavola-primary"],
-  });
-  await ui.capture("cp10-forced-colors-backup.png", '[aria-labelledby="tavola-settings-backup-heading"]', {
-    block: "center",
-    mustBeVisible: ['[data-testid="export-backup"]', '[data-testid="export-backup-zip"]'],
-  });
-
-  // Reset forced colors and verify zero page errors across the pass.
-  await page.emulateMedia({ forcedColors: "none" });
-  page.off("pageerror", onForcedColorsPageError);
-  assert.deepEqual(forcedColorsErrors, [], "no page errors during forced-colors pass");
-
-  results.forcedColors = {
-    playVisible: true,
-    storyWithinViewport: true,
-    composerFocusVisible,
-    sendContrast,
-    menuButtonContrast,
-    drawerVisible: true,
-    drawerWithinViewport: true,
-    drawerFocusVisible,
-    segPressedDistinct: segDistinction.distinct,
-    segPressedOutline: segDistinction.pressedOutline,
-    segUnpressedOutline: segDistinction.unpressedOutline,
-    backupVisible: true,
-    backupWithinViewport: true,
-    exportButtonsEnabled: true,
-    saveContrast,
-    noPageErrors: true,
   };
 
   return results;

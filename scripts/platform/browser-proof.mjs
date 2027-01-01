@@ -109,43 +109,6 @@ export async function waitForScrollSettled(page, timeoutMs = 10_000) {
   throw new Error(`scroll did not settle within ${timeoutMs}ms`);
 }
 
-// Waits for a computed style property on a shadow-root element to reach an
-// expected value. Replaces fixed delays after theme/motion/drawer changes.
-export async function waitForComputedStyle(page, selector, property, expected, timeoutMs = 10_000) {
-  const deadline = Date.now() + timeoutMs;
-  let last = null;
-  while (Date.now() < deadline) {
-    last = await page.evaluate(
-      ({ sel, prop }) => {
-        const host = document.querySelector("marinara-capability-tavola");
-        const el = host?.shadowRoot?.querySelector(sel);
-        return el ? getComputedStyle(el)[prop] : null;
-      },
-      { sel: selector, prop: property },
-    );
-    if (last === expected) return;
-    await delay(50);
-  }
-  throw new Error(
-    `computed ${property} on ${selector} did not become ${expected} (last: ${last}) within ${timeoutMs}ms`,
-  );
-}
-
-// Runs fn with an operation-specific wait label on ctx.progress, restoring the
-// previous label in finally. Use this to wrap shared helper bodies so heartbeat
-// and failure evidence name the actual operation, not only the step title.
-export async function withWaitLabel(ctx, label, fn) {
-  const progress = ctx?.progress;
-  if (!progress || typeof progress.setWait !== "function") return fn();
-  const previous = typeof progress.currentWait === "function" ? progress.currentWait() : null;
-  progress.setWait(label);
-  try {
-    return await fn();
-  } finally {
-    progress.setWait(previous);
-  }
-}
-
 export async function launchBrowser(preferred) {
   const attempts = [];
   if (preferred) {
@@ -544,38 +507,11 @@ export async function fillSetupFields(page, fields) {
   }
 }
 
-export async function createCampaignViaUi(page, fields) {
-  const element = tavolaElement(page);
-  await newCampaignViaUi(page);
-  await fillSetupFields(page, fields);
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (candidate) =>
-        new URL(candidate.url()).pathname === "/api/tavola/campaigns" &&
-        candidate.request().method() === "POST",
-      { timeout: 30_000 },
-    ),
-    element.locator('[data-testid="setup-save"]').click(),
-  ]);
-  const body = await response.json();
-  if (response.status() !== 201) {
-    throw new Error(`UI campaign create returned HTTP ${response.status()}: ${JSON.stringify(body)}`);
-  }
-  await element
-    .locator('[data-testid="setup-save-notice"]')
-    .filter({ hasText: "Campaign saved." })
-    .waitFor({ timeout: 15_000 });
-  await waitForSetup(page);
-  return { status: response.status(), body };
-}
-
 // Opens a campaign by its durable campaign id, never by title: titles can
 // repeat across flows, and ordinary navigation must not depend on list order.
 // The row is located through its data-campaign-id attribute, and the loaded
 // detail response is asserted to name the same id, so a wrong-campaign open
-// fails here instead of misaligning later Turn-id assertions. Title-based
-// lookup stays available only through openCampaignByTitleViaUi for the one
-// proof whose subject is title display itself.
+// fails here instead of misaligning later Turn-id assertions.
 export async function openCampaignViaUi(page, campaignId) {
   const __restoreWait530 = setWaitLabel(`opening campaign ${campaignId}`);
   try {
@@ -608,31 +544,6 @@ export async function openCampaignViaUi(page, campaignId) {
   } finally {
     __restoreWait530();
   }
-}
-
-// Title-based opening exists only for proofs whose subject is title display
-// or duplicate-title behavior. Every ordinary navigation uses
-// openCampaignViaUi with a campaign id.
-export async function openCampaignByTitleViaUi(page, title) {
-  const element = tavolaElement(page);
-  await waitForList(page);
-  const rows = element.locator('[data-testid="campaign-row"]');
-  const count = await rows.count();
-  for (let index = 0; index < count; index += 1) {
-    const row = rows.nth(index);
-    const rowTitle = (await row.locator("strong").textContent())?.trim() ?? "";
-    if (rowTitle !== title) continue;
-    const action = row.locator('[data-testid="campaign-action"]');
-    const label = (await action.getAttribute("aria-label")) ?? "";
-    await action.click();
-    if (label.startsWith("Resume setup")) {
-      await waitForSetup(page);
-      return { screen: "setup", label };
-    }
-    await waitForPlay(page);
-    return { screen: "play", label };
-  }
-  throw new Error(`Campaign row not found: ${title}`);
 }
 
 export async function listTitlesViaUi(page) {

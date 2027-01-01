@@ -5,7 +5,6 @@ import { createServer as createHttpsServer } from "node:https";
 import { createServer as createHttpServer } from "node:http";
 import { connect as netConnect, createServer as createNetServer } from "node:net";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 
 export const PACKAGE_ID = "tavola";
@@ -344,31 +343,6 @@ export function precheckIsolatedEngine(
   const commit = readGitCommit(engineDir);
   if (commit !== PINNED_ENGINE_COMMIT) throw new Error(headMismatchMessage(commit));
   return { commit, statusBefore: readGitStatus(engineDir) };
-}
-
-export function findLanIPv4() {
-  const interfaces = os.networkInterfaces();
-  const candidates = [];
-  for (const addresses of Object.values(interfaces)) {
-    for (const address of addresses ?? []) {
-      if (address.internal || address.family !== "IPv4") continue;
-      const value = address.address;
-      const [first, second] = value.split(".").map(Number);
-      const privateRange =
-        first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
-      if (privateRange) candidates.push(value);
-    }
-  }
-  return candidates[0] ?? null;
-}
-
-export function modelHostFromUrl(rawUrl) {
-  if (!rawUrl) return null;
-  try {
-    return new URL(rawUrl).hostname;
-  } catch {
-    return null;
-  }
 }
 
 export function buildNoProxy({ lanIp, modelHost }) {

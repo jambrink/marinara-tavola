@@ -295,7 +295,7 @@ After publication, verify the real GitHub URLs with an isolated Engine:
 
 ```powershell
 $env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
-node scripts/platform/post-publish-check.mjs
+node scripts/ops/post-publish-check.mjs
 ```
 
 The script uses no certificate or proxy interception. It checks the public catalog and release asset URLs, installs Tavola from the published catalog, restarts the Engine, and checks activation. It accepts `--tag`, `--owner`, `--repo`, `--branch`, and `--out`. Environment values `TAVOLA_RELEASE_OWNER`, `TAVOLA_RELEASE_REPO`, `TAVOLA_RELEASE_BRANCH`, and `TAVOLA_RELEASE_TAG` also override the defaults.
@@ -479,7 +479,7 @@ Set `TAVOLA_CP8_PREVIEW_ONLY=1` to run only the two free previews. This mode res
 $env:TAVOLA_ENGINE_DIR = "C:\path\to\engine"
 $env:STABLE_HORDE_KEY_FILE = "C:\path\to\private\stable-horde.key"
 $env:TAVOLA_HORDE_EVIDENCE_DIR = "C:\path\to\evidence\art\horde"
-node scripts/platform/cp8-horde-soak.mjs
+node scripts/ops/cp8-horde-soak.mjs
 ```
 
 The script reads the key file and passes the key directly to the isolated Engine connection API. It never prints or logs the key. The evidence scan checks every output file for the key. A provider failure is a recorded outcome and sets a failing exit code. The script makes no automatic retry.

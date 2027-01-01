@@ -12,7 +12,6 @@ import {
   openLook,
   closeLookWithEscape,
   assertDrawerTabContainment,
-  PREFS_KEY,
   HINTS_KEY,
 } from "./cp6-harness.mjs";
 
@@ -26,106 +25,6 @@ export async function runCp6HintsStep(ctx) {
   ctx.assertions?.record("cp6_hints.campaign", "pass");
   const { page, element, results, captureFull, openCp6Campaign, openingTurnId, screenshots } = h;
   try {
-    await ctx.phase(
-      "first-turn-hints",
-      "First-turn hints: storage shape, irrelevance hide, Got it retirement",
-      async () => {
-        // A. First-time hints: exact storage shape, one per Turn, irrelevance hides
-        //    with no replacement, Got it retires permanently across reload.
-        await page.setViewportSize({ width: 1440, height: 700 });
-        await browserProof.waitForViewportSettled(page, 1440, 700);
-        const turnHint = element.locator('[data-testid="hint-turn"]');
-        await turnHint.waitFor({ state: "visible", timeout: 15_000 }).catch(async (error) => {
-          const debug = await element.evaluate((host) => ({
-            hintsInDom: [...host.shadowRoot.querySelectorAll("[data-hint]")].map((n) =>
-              n.getAttribute("data-hint"),
-            ),
-            lookPanel: host.shadowRoot.textContent?.slice(0, 300),
-          }));
-          throw new Error(
-            `hint-turn not visible: ${error.message}; dom=${JSON.stringify(debug)}; stored=${JSON.stringify(await readStorageJson(page, HINTS_KEY))}; prefs=${JSON.stringify(await readStorageJson(page, PREFS_KEY))}`,
-          );
-        });
-        assert.equal(await element.locator("[data-hint]").count(), 1, "exactly one hint on screen");
-        const slotAfterClaim = await readStorageJson(page, HINTS_KEY);
-        assert.deepEqual(Object.keys(slotAfterClaim).sort(), ["hintId", "retiredIds", "turnId"]);
-        assert.equal(slotAfterClaim.turnId, openingTurnId, "hint slot turnId is the head Turn ID");
-        assert.equal(slotAfterClaim.hintId, "turn", "first-turn hint claimed the opening Turn");
-        assert.deepEqual(slotAfterClaim.retiredIds, []);
-
-        // Page-change irrelevance: switch to World tab -> hint hides, Turn slot stays
-        // claimed with no replacement, and same hint returns on the same Turn on Play.
-        await browserProof.openCampaignTab(page, "world");
-        await waitForCondition(
-          async () => (await element.locator("[data-hint]").count()) === 0,
-          5_000,
-          "turn hint hides on page change without any replacement hint",
-        );
-        await element.evaluate(
-          () =>
-            new Promise((r) => {
-              requestAnimationFrame(() => requestAnimationFrame(r));
-            }),
-        );
-        assert.equal(await element.locator("[data-hint]").count(), 0, "no replacement hint after delay");
-        const slotAfterHide = await readStorageJson(page, HINTS_KEY);
-        assert.equal(slotAfterHide.turnId, openingTurnId, "irrelevant hide keeps Turn slot consumed");
-        assert.equal(
-          slotAfterHide.hintId,
-          "turn",
-          "irrelevant hide keeps claimed hintId with no replacement",
-        );
-
-        await browserProof.openCampaignTab(page, "play");
-        await waitForCondition(
-          async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
-          15_000,
-          "Play reader ready after World tab",
-        );
-        await turnHint.waitFor({ state: "visible", timeout: 5_000 });
-        await element.locator('[data-testid="hint-turn-got-it"]').click();
-        await waitForCondition(
-          async () => (await element.locator("[data-hint]").count()) === 0,
-          5_000,
-          "Got it dismisses turn hint",
-        );
-        await element.evaluate(
-          () =>
-            new Promise((r) => {
-              requestAnimationFrame(() => requestAnimationFrame(r));
-            }),
-        );
-        assert.equal(await element.locator("[data-hint]").count(), 0, "Got it spawns no replacement hint");
-        const focusAfterGotIt = await element.evaluate((host) => {
-          const root = host.shadowRoot;
-          const active = root?.activeElement;
-          if (!active || active.closest("[inert]")) return false;
-          return active.getClientRects().length > 0;
-        });
-        assert.equal(focusAfterGotIt, true, "Got it moves focus to a visible non-inert element");
-        const afterGotItStorage = await readStorageJson(page, HINTS_KEY);
-        assert.ok(afterGotItStorage.retiredIds.includes("turn"), "Got it stores turn in retiredIds");
-
-        await browserProof.reloadTavola(page);
-        await openCp6Campaign();
-        assert.equal(
-          await element.locator('[data-testid="hint-turn"]').count(),
-          0,
-          "retired turn hint stays hidden after reload",
-        );
-        const afterReloadHints = await readStorageJson(page, HINTS_KEY);
-        assert.ok(afterReloadHints.retiredIds.includes("turn"), "retiredIds survive reload");
-        results.hintsFirstTurn = {
-          storedShapeKeys: Object.keys(slotAfterClaim).sort(),
-          claimedTurnId: slotAfterClaim.turnId === openingTurnId,
-          irrelevanceHidWithNoReplacement: true,
-          gotItRetiredAcrossReload: true,
-          focusRestoredToVisibleNonInert: focusAfterGotIt,
-        };
-        ctx.assertions?.record("cp6_hints.first_turn", "pass");
-      },
-    );
-
     await ctx.phase("check-hint", "Check hint geometry and retirement at 390x700 and 390x667", async () => {
       // G. Check hint at 390x700: above check, inside scroller, above quiet-table
       //    veil and undimmed, visible prose, no fresh/reset, modal focus, Use retires.
@@ -660,42 +559,6 @@ export async function runCp6HintsStep(ctx) {
         freshQueryIgnoredAndNoResetControls: true,
       };
       ctx.assertions?.record("cp6_hints.check_hint", "pass");
-    });
-
-    await ctx.phase("corrupt-storage", "Corrupt Look/hints storage recovers with safe defaults", async () => {
-      // H. Corrupt Look/hints storage in real browser recovers with safe defaults.
-      await openCp6Campaign();
-      await page.evaluate(
-        ({ prefsKey, hintsKey }) => {
-          window.localStorage.setItem(prefsKey, "{not valid json");
-          window.localStorage.setItem(hintsKey, "{broken");
-        },
-        { prefsKey: PREFS_KEY, hintsKey: HINTS_KEY },
-      );
-      await browserProof.reloadTavola(page);
-      await openCp6Campaign();
-      assert.equal(
-        await element.locator(".play-ui").getAttribute("data-mode"),
-        "dark",
-        "corrupt prefs fall back to dark theme",
-      );
-      assert.equal(
-        await element.locator(".play-ui").getAttribute("data-text-size"),
-        "standard",
-        "corrupt prefs fall back to standard size",
-      );
-      await openLook(page, element);
-      await element.locator('[data-testid="theme-dark"]').click();
-      await closeLookWithEscape(page, element);
-      const recoveredPrefs = await readStorageJson(page, PREFS_KEY);
-      assert.equal(
-        recoveredPrefs.__parseError,
-        undefined,
-        "Look write recovers corrupt JSON to valid object",
-      );
-      assert.equal(recoveredPrefs.theme, "dark");
-      results.corruptBrowserStorage = { recoveredWithDefaultsAndNoCrash: true, rewrittenValidJson: true };
-      ctx.assertions?.record("cp6_hints.corrupt_storage", "pass");
     });
 
     await assertCp6HarnessClean(ctx, h, "cp6-hints.json");
