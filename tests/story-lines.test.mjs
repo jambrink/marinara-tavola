@@ -792,6 +792,10 @@ test("CP4 reader markup and styles pin sticky margin, inline Ideas row, fixed bo
   );
   assert.ok(pageBtnBlock.includes('"Turn the page \u2192"'), "chapter-end button keeps Turn the page arrow");
   assert.equal(pageBtnBlock.includes("Next chapter"), false, "Next chapter wording removed");
+  assert.ok(
+    source.includes("storyEndChapterCard: currentPage?.chapterCard?.storyEnd === true,"),
+    "Play hides Ideas on a live story-end chapter card",
+  );
 
   const idx = (needle, from = 0) => {
     const found = source.indexOf(needle, from);

@@ -2520,7 +2520,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     !isHeadInstantStaged &&
     !lookPrefs.ideasHidden &&
     headTurnView !== null &&
-    ideasControlVisible({ turnKind: headTurnView.kind, pendingCheckPresent: pendingCheck !== null });
+    ideasControlVisible({
+      turnKind: headTurnView.kind,
+      pendingCheckPresent: pendingCheck !== null,
+      storyEndChapterCard: currentPage?.chapterCard?.storyEnd === true,
+    });
   const headIdeas = headTurnView ? ideaChips(headTurnView.suggestions) : [];
 
   const patchLookPrefs = useCallback((patch: Partial<LookPreferences>) => {

@@ -2620,9 +2620,15 @@ export function ideaChips(suggestions: readonly { kind: string; text: string }[]
 }
 
 // Ideas stay behind a collapsed button. An act that offers a check has no Ideas
-// because the player must Roll or Back off first.
-export function ideasControlVisible(input: { turnKind: string; pendingCheckPresent: boolean }): boolean {
+// because the player must Roll or Back off first. A story-end chapter card
+// keeps no Ideas from the finished story.
+export function ideasControlVisible(input: {
+  turnKind: string;
+  pendingCheckPresent: boolean;
+  storyEndChapterCard?: boolean;
+}): boolean {
   if (input.pendingCheckPresent) return false;
+  if (input.storyEndChapterCard === true) return false;
   return input.turnKind !== "correction";
 }
 

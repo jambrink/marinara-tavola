@@ -1959,6 +1959,14 @@ test("Ideas stay collapsed at three chips and off while a check is pending", () 
   assert.equal(ideasControlVisible({ turnKind: "roll", pendingCheckPresent: false }), true);
   assert.equal(ideasControlVisible({ turnKind: "back_off", pendingCheckPresent: false }), true);
   assert.equal(ideasControlVisible({ turnKind: "correction", pendingCheckPresent: false }), false);
+  assert.equal(
+    ideasControlVisible({ turnKind: "act", pendingCheckPresent: false, storyEndChapterCard: true }),
+    false,
+  );
+  assert.equal(
+    ideasControlVisible({ turnKind: "act", pendingCheckPresent: false, storyEndChapterCard: false }),
+    true,
+  );
 
   const chips = ideaChips([
     { kind: "say", text: "Ask the ferryman." },
