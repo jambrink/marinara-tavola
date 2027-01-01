@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Reading, Setup, and corrections
+
+- Look follows the actual scene or time boundary at 55% of the visible viewport. Painting and hour colours cross-fade for 1.4 seconds after the settle. Load, jumps, and reduced motion apply changes instantly. The masthead and Here & Now keep their reading-line context.
+- Setup keeps manual choices when settings cannot load. Retry fills only untouched rows. A Save with no campaign changes still retries a pending Tavola-default write. A defaults failure leaves the campaign saved.
+- Only a confirmed unavailable connection blocks starting. A lookup error offers Revalidate for the same connection. Menu subviews restore the reading position and the originating Turn control when possible. Records and point-of-use corrections share drafts and save behavior.
+
+### Speaker names and figures
+
+- Speaker attribution uses book-style name lines. Quote words are silent correction links that open the Who said this? dialog in Play. The choices include You, known people, `Someone you don't know yet`, and `Nobody, it's narration`. History keeps static name lines and plain quote text. Unknown and narration attributions show no Not sure or Not spoken label.
+- Known speaker names open Here & Now or the Person drawer. Prose faces open the figure lightbox in Play.
+- Person art supports three-quarter and full-body figures. Portraits defaults to one image. Two-image mode paints a head and then a full body that references the saved head. Face crops use the real image size and top 38% head band. A full-body failure keeps the saved head.
+
+### Automatic painting
+
+- Automatic painting uses a per-campaign switch and durable claims. New campaigns copy the Tavola default once. Imports start Off with no claims. Backups omit automatic-painting state. Targets follow place, player, then present known people. Linked owners and unread or concealed Turns are excluded.
+- One campaign-root runner shares the manual paint path. Resume clears a stop. Manual painting remains available after a stop or capacity limit. Cost copy states one requested image, or two per person in two-image mode, with one fallback attempt per requested image. Place paintings remain one image.
+
 ## 0.4.1
 
 This release fixes how the play screen follows your reading and writing. It includes everything from 0.4.0.
