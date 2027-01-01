@@ -576,6 +576,11 @@ export function autoScrollCompDecision(
 ): { status: "drop" | "wait" | "apply"; deltaPx: number } {
   if (!input.anchorConnected) return { status: "drop", deltaPx: 0 };
   if (input.currentTurnId !== comp.turnId) return { status: "drop", deltaPx: 0 };
+  // An unavailable art view is not an installed change: the revision-keyed art
+  // cache resets to an empty view while the post-completion refetch is in
+  // flight, and that transient empty view must not consume the capture before
+  // the changed view (and its inserted banner) actually arrives.
+  if (input.currentArtKey === null) return { status: "wait", deltaPx: 0 };
   if (input.currentArtKey === comp.beforeArtKey) return { status: "wait", deltaPx: 0 };
   return {
     status: "apply",

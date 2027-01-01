@@ -755,6 +755,18 @@ test("autoScrollCompDecision stays armed through an old art entry and applies on
     }),
     { status: "wait", deltaPx: 0 },
   );
+  // A transient unavailable art view (the revision-keyed cache resets to empty
+  // while the post-completion refetch is in flight) is not an installed change:
+  // the capture stays armed instead of being consumed with zero inserted ids.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 100,
+      currentTurnId: TURN_ID,
+      currentArtKey: null,
+    }),
+    { status: "wait", deltaPx: 0 },
+  );
   // The post-completion refresh installs a CHANGED art view and the laid-out
   // anchor has shifted: apply the delta exactly once.
   assert.deepEqual(
