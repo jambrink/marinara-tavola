@@ -252,6 +252,60 @@ test("Pitch setup returns rendered pitch, validates inputs, and exposes typed er
   assert.equal(unknown.status, 404);
 });
 
+test("a pitch job finished while the view is unmounted leaves a remounted client at the job campaign revision", async (t) => {
+  let resolvePitch;
+  const pendingPitch = new Promise((resolve) => {
+    resolvePitch = resolve;
+  });
+  let pitchPending = false;
+  const chat = (messages) => {
+    if (chatKinds()(messages).startsWith("You write one player-safe Story pitch")) {
+      if (!pitchPending) {
+        pitchPending = true;
+        return pendingPitch;
+      }
+      return responseOk({
+        start: "A flooded quay.",
+        hook: "The locks stay shut.",
+        play: "Find who holds the key.",
+        directions: ["Follow the ledger.", "Watch the tide."],
+      });
+    }
+    return { content: "{}", finishReason: "stop" };
+  };
+  const host = await createHost(t, { "conn-1": { chat } });
+  const draft = await createCampaign(host);
+  const campaignId = draft.campaign.id;
+  const started = await host.invoke(
+    "POST",
+    "/setup-jobs/pitch",
+    pitchBody({ campaignId, expectedRevision: draft.revision }),
+  );
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  await waitForCondition(() => pitchPending, "pitch call pending");
+  const running = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(running.body.revision, draft.revision, "campaign revision before the job completes");
+  resolvePitch(
+    responseOk({
+      start: "A flooded quay.",
+      hook: "The locks stay shut.",
+      play: "Find who holds the key.",
+      directions: ["Follow the ledger.", "Watch the tide."],
+    }),
+  );
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.history, "recorded");
+  assert.equal(settled.body.baseRevision, draft.revision);
+  assert.equal(settled.body.campaignRevision, draft.revision + 1);
+  const remount = await host.invoke("GET", `/campaigns/${campaignId}`);
+  assert.equal(
+    remount.body.revision,
+    settled.body.campaignRevision,
+    "a remounted view already reads the job's campaign revision",
+  );
+});
+
 test("Pitch setup uses the Planning connection and falls back to the Narrator", async (t) => {
   const chat = scriptedChat({
     pitch: () =>

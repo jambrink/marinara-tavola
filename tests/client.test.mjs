@@ -4879,6 +4879,12 @@ test("pitch completion revision helper adopts on a match, conflicts on a mismatc
     action: "conflict",
     currentRevision: 6,
   });
+  // A pitch job that finished while the view was unmounted bumped the campaign
+  // revision itself, so a remounted view already holds the job's campaign revision.
+  assert.deepEqual(pitchCompletionRevision(5, { baseRevision: 4, campaignRevision: 5 }), {
+    action: "adopt",
+    revision: 5,
+  });
   assert.deepEqual(pitchCompletionRevision(4, { history: "off" }), { action: "none" });
   assert.deepEqual(pitchCompletionRevision(4, { history: "full" }), { action: "none" });
   assert.deepEqual(pitchCompletionRevision(null, { baseRevision: 4, campaignRevision: 5 }), {

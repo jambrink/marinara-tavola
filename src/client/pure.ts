@@ -5817,7 +5817,11 @@ export function pitchCompletionRevision(
       ? view.campaignRevision
       : null;
   if (baseRevision === null || campaignRevision === null) return { action: "none" };
-  if (clientRevision !== null && baseRevision === clientRevision) {
+  // The client revision can already include the job's own pitch-history append
+  // when the job finished while this view was unmounted and the first load read
+  // the bumped revision. The job's base and campaign revisions still come from
+  // that one write, so an equal campaign revision is not a conflict.
+  if (clientRevision !== null && (baseRevision === clientRevision || campaignRevision === clientRevision)) {
     return { action: "adopt", revision: campaignRevision };
   }
   return { action: "conflict", currentRevision: campaignRevision };
