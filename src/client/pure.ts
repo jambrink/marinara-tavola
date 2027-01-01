@@ -7532,15 +7532,53 @@ export function waitingBlockAboveDockFade(input: {
   return input.blockBottomViewportPx <= input.dockTopViewportPx - DOCK_TOP_FADE_PX + 1;
 }
 
-// Bounded re-scroll budget for the send-reveal verification. The dock can
-// grow or shrink immediately after a followed send (a dock hint card mounts
-// when the writing sign shows), moving the top fade under a scroll target
-// that was already computed from the old layout and stranding the waiting
-// block behind the fade. The reveal verifies the settled geometry and
-// re-scrolls while the follow still holds and no real scroll input arrived
-// since the reveal started; the bounds keep it from ever fighting the player.
+// Bounded re-scroll budget for the send-reveal verification session. The
+// waiting block's geometry is not final when the reveal first scrolls: the
+// job details replace the short starting placeholder on the first status
+// poll, hints appear later, and the dock can grow when a hint card mounts,
+// each moving the block or the top fade after a scroll target was already
+// computed. The session therefore stays alive while the follow holds and
+// re-verifies on every late layout change instead of exiting on its first
+// good measurement. Each violation episode (a violated measurement after a
+// settled one) gets its own bounded re-scroll budget, and a whole-session
+// cap bounds the total, so the session can never fight the player; deliberate
+// input, follow loss, or a missing block ends it at once.
 export const SEND_REVEAL_MAX_RESCROLLS = 3;
-export const SEND_REVEAL_VERIFY_DEADLINE_MS = 2000;
+export const SEND_REVEAL_MAX_TOTAL_RESCROLLS = 12;
+
+// One settled-geometry check in a followed send's reveal verification
+// session. "settled" parks the frame watcher and opens a fresh episode budget
+// (the layout observers stay, so a late change is re-verified); "rescroll"
+// re-scrolls and counts the attempt; "stop" ends the session. Deliberate
+// player input since the reveal or a lost follow stops the session even when
+// the geometry currently passes, so a player who took over is never pulled
+// back by a late layout change.
+export type SendRevealCheckAction = "settled" | "rescroll" | "stop";
+
+export function sendRevealCheck(input: {
+  aboveFade: boolean;
+  following: boolean;
+  realInputSinceReveal: boolean;
+  attempts: number;
+  totalAttempts: number;
+  maxAttempts: number;
+  maxTotalAttempts: number;
+}): { action: SendRevealCheckAction; attempts: number; totalAttempts: number } {
+  if (!input.following || input.realInputSinceReveal) {
+    return { action: "stop", attempts: input.attempts, totalAttempts: input.totalAttempts };
+  }
+  if (input.aboveFade) {
+    return { action: "settled", attempts: 0, totalAttempts: input.totalAttempts };
+  }
+  if (input.attempts >= input.maxAttempts || input.totalAttempts >= input.maxTotalAttempts) {
+    return { action: "stop", attempts: input.attempts, totalAttempts: input.totalAttempts };
+  }
+  return {
+    action: "rescroll",
+    attempts: input.attempts + 1,
+    totalAttempts: input.totalAttempts + 1,
+  };
+}
 
 // Send-follow state for ordinary Say/Do sends. A composer send, an ordinary
 // Retry, or an ordinary Check again captures whether the reader was at the

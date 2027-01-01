@@ -60,6 +60,7 @@ import {
   searchFindPool,
   selectLookTurn,
   selectSceneContextTurn,
+  sendRevealCheck,
   cancelSendFollowForNavigation,
   captureOrdinarySendFollow,
   initialSendFollowState,
@@ -85,6 +86,8 @@ import {
   PHONE_BAR_RELEASE_SCROLL_PX,
   PHONE_BAR_STRIP_INERT_ABOVE,
   REAL_SCROLL_INPUT_WINDOW_MS,
+  SEND_REVEAL_MAX_RESCROLLS,
+  SEND_REVEAL_MAX_TOTAL_RESCROLLS,
 } from "../src/client/pure.ts";
 import { escapeEventTargetsHost, handleModalEscapeKey } from "../src/client/ui/modal.ts";
 import {
@@ -1456,6 +1459,69 @@ test("send reveal verification: waiting block fully above the dock top fade", ()
     false,
     "the same block bottom is behind the fade once the dock grew",
   );
+});
+
+test("send reveal session: late layout changes re-verify, player input and follow loss stop it, budgets bound it", () => {
+  // The waiting block's geometry is not final when the reveal first scrolls:
+  // the job details replace the short starting placeholder on the first
+  // status poll and the dock can grow when a hint card mounts. The session
+  // must stay alive after a good measurement so those late changes are
+  // re-verified instead of stranding the block behind the fade.
+  const base = {
+    following: true,
+    realInputSinceReveal: false,
+    attempts: 0,
+    totalAttempts: 0,
+    maxAttempts: SEND_REVEAL_MAX_RESCROLLS,
+    maxTotalAttempts: SEND_REVEAL_MAX_TOTAL_RESCROLLS,
+  };
+  // A violated measurement with budget remaining re-scrolls and counts it.
+  const first = sendRevealCheck({ ...base, aboveFade: false });
+  assert.equal(first.action, "rescroll");
+  assert.equal(first.attempts, 1);
+  assert.equal(first.totalAttempts, 1);
+  // A settled measurement parks the watcher and opens a fresh episode budget.
+  const settled = sendRevealCheck({ ...base, aboveFade: true, attempts: 2, totalAttempts: 2 });
+  assert.equal(settled.action, "settled");
+  assert.equal(settled.attempts, 0);
+  assert.equal(settled.totalAttempts, 2, "the whole-session count keeps accumulating");
+  // So a late change after settling (block growth, dock growth) re-scrolls.
+  const late = sendRevealCheck({
+    ...base,
+    aboveFade: false,
+    attempts: settled.attempts,
+    totalAttempts: settled.totalAttempts,
+  });
+  assert.equal(late.action, "rescroll");
+  assert.equal(late.attempts, 1);
+  assert.equal(late.totalAttempts, 3);
+  // Follow loss stops the session even while the geometry is violated.
+  assert.equal(sendRevealCheck({ ...base, aboveFade: false, following: false }).action, "stop");
+  // Deliberate player input since the reveal stops the session, whether the
+  // geometry currently passes or not: a player who took over is never pulled
+  // back by a late layout change.
+  assert.equal(sendRevealCheck({ ...base, aboveFade: false, realInputSinceReveal: true }).action, "stop");
+  assert.equal(sendRevealCheck({ ...base, aboveFade: true, realInputSinceReveal: true }).action, "stop");
+  // The per-episode budget bounds consecutive re-scrolls without a settled
+  // measurement in between.
+  const episodeExhausted = sendRevealCheck({
+    ...base,
+    aboveFade: false,
+    attempts: SEND_REVEAL_MAX_RESCROLLS,
+    totalAttempts: SEND_REVEAL_MAX_RESCROLLS,
+  });
+  assert.equal(episodeExhausted.action, "stop");
+  // The whole-session cap bounds the total across episodes.
+  const totalExhausted = sendRevealCheck({
+    ...base,
+    aboveFade: false,
+    attempts: 0,
+    totalAttempts: SEND_REVEAL_MAX_TOTAL_RESCROLLS,
+  });
+  assert.equal(totalExhausted.action, "stop");
+  // Settled geometry with the follow held and no input keeps the session
+  // alive (parked), so the next late change still gets verified.
+  assert.equal(sendRevealCheck({ ...base, aboveFade: true }).action, "settled");
 });
 
 test("send following cancellation: intentional upward scroll cancels, jitter and downward scrolls do not", () => {

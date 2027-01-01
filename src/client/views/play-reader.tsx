@@ -90,8 +90,9 @@ import {
   storyFocusResolution,
   unreadArrivalSignEligible,
   waitingBlockAboveDockFade,
+  sendRevealCheck,
   SEND_REVEAL_MAX_RESCROLLS,
-  SEND_REVEAL_VERIFY_DEADLINE_MS,
+  SEND_REVEAL_MAX_TOTAL_RESCROLLS,
   PLAY_SUBVIEW_PLAY,
   RECORDS_SECTIONS,
   subviewForMenuDestination,
@@ -2152,6 +2153,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     let raf = 0;
     let verifyRaf = 0;
     let cancelled = false;
+    let resizeObserver: ResizeObserver | null = null;
     raf = requestAnimationFrame(() => {
       const scroller = scrollRef.current;
       const block = waitingBlockRef.current;
@@ -2171,23 +2173,42 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       const focusLost = active === null || active === document.body;
       if (focusInDock || focusLost) scroller.focus({ preventScroll: true });
 
-      // The dock can grow or shrink immediately after the send (a dock hint
-      // card mounts when the writing sign shows), moving the top fade under a
-      // scroll target that was already computed from the old layout and
-      // stranding the waiting block behind the fade. Verify the settled
-      // geometry and re-scroll while the follow still holds and the player
-      // has not taken over with real scroll input. Bounded in attempts and
-      // time so it can never fight the player.
+      // Settled verification stays alive while the follow holds. The waiting
+      // block's geometry is not final when the reveal first scrolls: the job
+      // details replace the short starting placeholder on the first status
+      // poll, hints appear later, and the dock can grow when a hint card
+      // mounts, each moving the block or the top fade after the scroll target
+      // was already computed. A one-shot verifier exits on its first good
+      // measurement and strands the block behind the fade when any of those
+      // land afterwards, so late layout changes re-trigger a bounded
+      // re-scroll instead. The session ends on deliberate player input,
+      // follow loss, a missing block, or an exhausted budget, so it never
+      // fights the player.
       const revealStartedAtMs = performance.now();
       let attempts = 0;
+      let totalAttempts = 0;
       let lastScrollTop = scroller.scrollTop;
       let stableFrames = 0;
+      let sessionActive = true;
+      const stopWatching = () => {
+        if (verifyRaf !== 0) cancelAnimationFrame(verifyRaf);
+        verifyRaf = 0;
+      };
+      const endSession = () => {
+        sessionActive = false;
+        stopWatching();
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+      };
       const verify = () => {
-        if (cancelled || attempts >= SEND_REVEAL_MAX_RESCROLLS) return;
-        if (performance.now() - revealStartedAtMs > SEND_REVEAL_VERIFY_DEADLINE_MS) return;
+        verifyRaf = 0;
+        if (cancelled || !sessionActive) return;
         const currentScroller = scrollRef.current;
         const currentBlock = waitingBlockRef.current;
-        if (!currentScroller || !currentBlock || !sendFollowRef.current.following) return;
+        if (!currentScroller || !currentBlock) {
+          endSession();
+          return;
+        }
         if (currentScroller.scrollTop !== lastScrollTop) {
           lastScrollTop = currentScroller.scrollTop;
           stableFrames = 0;
@@ -2202,16 +2223,30 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         const dockTopViewportPx = dock
           ? dock.getBoundingClientRect().top
           : currentScroller.getBoundingClientRect().bottom;
-        if (
-          waitingBlockAboveDockFade({
+        const decision = sendRevealCheck({
+          aboveFade: waitingBlockAboveDockFade({
             blockBottomViewportPx: currentBlock.getBoundingClientRect().bottom,
             dockTopViewportPx,
-          })
-        ) {
+          }),
+          following: sendFollowRef.current.following,
+          realInputSinceReveal: scrollIntentRef.current.lastRealInputAtMs > revealStartedAtMs,
+          attempts,
+          totalAttempts,
+          maxAttempts: SEND_REVEAL_MAX_RESCROLLS,
+          maxTotalAttempts: SEND_REVEAL_MAX_TOTAL_RESCROLLS,
+        });
+        attempts = decision.attempts;
+        totalAttempts = decision.totalAttempts;
+        if (decision.action === "stop") {
+          endSession();
           return;
         }
-        if (scrollIntentRef.current.lastRealInputAtMs > revealStartedAtMs) return;
-        attempts += 1;
+        if (decision.action === "settled") {
+          // Geometry is good: park the frame watcher and keep only the layout
+          // observers, so a late change opens a fresh bounded episode.
+          stopWatching();
+          return;
+        }
         scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now(), {
           smooth: !reducedMotion,
         });
@@ -2224,12 +2259,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         lastScrollTop = currentScroller.scrollTop;
         verifyRaf = requestAnimationFrame(verify);
       };
-      verifyRaf = requestAnimationFrame(verify);
+      const scheduleCheck = () => {
+        if (cancelled || !sessionActive || verifyRaf !== 0) return;
+        stableFrames = 0;
+        const currentScroller = scrollRef.current;
+        if (currentScroller) lastScrollTop = currentScroller.scrollTop;
+        verifyRaf = requestAnimationFrame(verify);
+      };
+      // Late layout changes re-trigger a settled check: the block growing
+      // (job details, hints), the dock growing or shrinking (hint cards, the
+      // phone bar), and the scroller resizing (clamps).
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(scheduleCheck);
+        resizeObserver.observe(block);
+        resizeObserver.observe(scroller);
+        if (dockRef.current) resizeObserver.observe(dockRef.current);
+      }
+      scheduleCheck();
     });
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
       cancelAnimationFrame(verifyRaf);
+      resizeObserver?.disconnect();
     };
   }, [actJobActive, pendingCheck, reducedMotion]);
 
