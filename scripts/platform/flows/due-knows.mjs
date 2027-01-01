@@ -197,8 +197,7 @@ export async function runBeta9Step(ctx) {
     await element.locator('[data-testid="history-loading"]').waitFor({ state: "detached", timeout: 15_000 });
   };
 
-  // Play: the action line always shows the exact Say text as a verbatim
-  // record. The dialogue line stays absent because the prose covers the words.
+  // Play: the action line always shows verbatim; the dialogue line stays absent (prose covers).
   const assertPlayShowsSayAction = async (label) => {
     await element
       .locator('[data-testid="story"]')

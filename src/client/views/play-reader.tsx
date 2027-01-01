@@ -4853,7 +4853,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                       </span>
                       <RollStamp turn={turn} allTurns={allTurns} />
                     </p>
-                    {!stagedInstant && speakerEnabled && playerSayDialogueLine(turn) !== null ? (
+                    {!stagedInstant && playerSayDialogueLine(turn) !== null ? (
                       <div
                         className="voice"
                         data-sp="you"
@@ -4864,10 +4864,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                           faceFraming={
                             artEnabled ? (artByTurn[turn.id]?.portraits?.player?.faceFraming ?? null) : null
                           }
-                          interactive={isLiveView && isHeadTurn && artEnabled}
+                          interactive={isLiveView && artEnabled}
                           personName="You"
                           onOpen={
-                            isLiveView && isHeadTurn && artEnabled
+                            isLiveView && artEnabled
                               ? (trigger, shown) => {
                                   const portrait = artByTurn[turn.id]?.portraits?.player;
                                   openArtLightbox(

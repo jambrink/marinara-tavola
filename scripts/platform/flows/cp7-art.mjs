@@ -2083,12 +2083,13 @@ export async function runCp7ArtProof(ctx) {
         const story = root?.querySelector(args.sel);
         return {
           storyHtml: story?.innerHTML ?? null,
-          facesInPlayUi: root?.querySelectorAll(".play-ui .voice-face").length ?? -1,
+          // Label faces only: the player Say dialogue face lives outside .prose.
+          facesInStory: story?.querySelectorAll(".voice-face").length ?? -1,
         };
       },
       { sel: lineBStorySelector },
     );
-    assert.equal(unlabelledAfterOff.facesInPlayUi, 0, "no speaker faces remain when speaker labels Off");
+    assert.equal(unlabelledAfterOff.facesInStory, 0, "no label faces in prose when labels Off");
     const unlabelledProseDomByte = unlabelledAfterOff.storyHtml;
     assert.equal(unlabelledProseDomByte, plainBaseline.html, "unlabelled prose DOM byte-for-byte unchanged");
     ctx.assertions?.record("cp7_art.cross_line", "pass");
