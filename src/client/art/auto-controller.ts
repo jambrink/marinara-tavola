@@ -1976,21 +1976,15 @@ export class AutomaticPaintController {
   // Surfaces a player-facing notice the way the head_changed outcome does: the
   // message goes on the target's own status line (rendered at its Paint
   // control) and through the live region once, while state.notice keeps the
-  // hidden record. actionLabel preserves a parked record's recovery action so
-  // surfacing the notice never removes the player's way out.
-  private surfaceNotice(
-    record: RunRecord,
-    kind: string,
-    message: string,
-    actionLabel: string | null = null,
-  ): void {
+  // hidden record.
+  private surfaceNotice(record: RunRecord, kind: string, message: string): void {
     this.notice = { kind, message };
     this.targetStatuses[autoTargetKey(record.target)] = {
       kind: "halted",
       target: record.target,
       personName: this.personNameFor(record.target),
       message,
-      actionLabel,
+      actionLabel: null,
       detail: null,
       startedAt: null,
     };
