@@ -1140,10 +1140,11 @@ export class TavolaService {
       // A current-save campaign that predates the automatic-painting document
       // is initialized once here, on its first detail load, under the campaign
       // queue. Unreadable Tavola settings leave it uninitialized (a later load
-      // retries) without making the detail unusable; an existing malformed
-      // document still fails honestly.
-      const ensured = await this.ensureArtAutoDocument(id);
-      if (!ensured.ok && ensured.reason === "invalid") return storedArtAutoInvalid();
+      // retries) without making the detail unusable. An existing malformed
+      // document is never overwritten and never blocks the story detail
+      // either: the art-auto routes and the automatic reserve fail closed on
+      // their own, so only automatic painting is unavailable.
+      await this.ensureArtAutoDocument(id);
       const recovered = await this.recoverFirstTouchWithCampaign(campaign);
       if (!recovered.ok) return recovered.result;
       const progressRead = await this.store.readProgress(id);

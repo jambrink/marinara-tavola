@@ -274,6 +274,27 @@ test("the tava-settings route round-trips through storage", () => {
   assert.equal(parseStoredRoute(JSON.stringify({ screen: "unknown" })), null);
 });
 
+test("a genuinely new draft starts every role but Image checked; existing reads keep all checked", () => {
+  const initial = { narrator: true, planning: true, records: true, speaker: true, image: false };
+  assert.deepEqual(emptyCampaignDraft().saveAsDefault, initial);
+  assert.deepEqual(
+    campaignDraftFromDefaults(emptyCampaignFields(), DEFAULT_TAVOLA_SETTINGS).saveAsDefault,
+    initial,
+  );
+  // Existing campaigns and stored drafts that predate the checkboxes keep the
+  // historical all-checked read and never re-derive from the new-draft default.
+  const allChecked = { narrator: true, planning: true, records: true, speaker: true, image: true };
+  assert.deepEqual(
+    campaignToDraft({ ...emptyCampaignFields(), narratorConnectionId: null }).saveAsDefault,
+    allChecked,
+  );
+  const legacy = JSON.parse(serializeCampaignDraft(emptyCampaignDraft()));
+  delete legacy.saveAsDefault;
+  const legacyRestored = parseStoredCampaignDraft(JSON.stringify(legacy));
+  assert.ok(legacyRestored);
+  assert.deepEqual(legacyRestored.saveAsDefault, allChecked);
+});
+
 test("save-as-default offers every role with a missing default and a concrete value", () => {
   const missing = settings({
     narratorConnectionId: null,
@@ -305,13 +326,19 @@ test("one CAS body carries all five checked roles, preserves hidden fields, and 
     speakerConnectionId: null,
     imageConnectionId: null,
   });
-  const draft = {
-    ...emptyCampaignDraft(),
-    narratorConnectionId: "conn-n",
-    planConnectionId: "conn-p",
-    recordsConnectionId: "conn-r",
-    speakerConnectionId: "conn-s",
-  };
+  // The Image row starts unchecked on a genuinely new draft, so the player
+  // opts in explicitly before its default joins the one CAS body.
+  const draft = setDraftSaveAsDefault(
+    {
+      ...emptyCampaignDraft(),
+      narratorConnectionId: "conn-n",
+      planConnectionId: "conn-p",
+      recordsConnectionId: "conn-r",
+      speakerConnectionId: "conn-s",
+    },
+    "image",
+    true,
+  );
   const choices = saveAsDefaultChoices(draft, "conn-i", missing);
   assert.deepEqual(choices, [
     { role: "narrator", value: "conn-n" },
@@ -398,7 +425,9 @@ test("save-as-default choices survive draft writes, legacy drafts, and rebuilds"
     recordsConnectionId: "conn-r",
   };
   draft = setDraftSaveAsDefault(draft, "records", false);
-  draft = setDraftSaveAsDefault(draft, "image", false);
+  // The Image row starts unchecked on a new draft; an explicit check is the
+  // opt-in and must survive the draft write and reload.
+  draft = setDraftSaveAsDefault(draft, "image", true);
   const restored = parseStoredCampaignDraft(serializeCampaignDraft(draft));
   assert.ok(restored);
   assert.deepEqual(restored.saveAsDefault, {
@@ -406,7 +435,7 @@ test("save-as-default choices survive draft writes, legacy drafts, and rebuilds"
     planning: true,
     records: false,
     speaker: true,
-    image: false,
+    image: true,
   });
 
   // A stored draft from before the checkboxes existed parses as all checked.
@@ -469,7 +498,18 @@ test("save-as-default write stays needed after a failed write and clears after s
   const noValue = { ...emptyCampaignDraft() };
   assert.equal(saveAsDefaultWriteNeeded(noValue, null, missing), false);
 
-  // The image role reads from the art draft, not the campaign draft.
+  // The image role reads from the art draft, not the campaign draft. A new
+  // draft starts with Image unchecked, so an image connection alone needs no
+  // write; the explicit opt-in makes the write pending and keeps it retryable
+  // until the default exists.
+  const freshImage = { ...emptyCampaignDraft() };
+  assert.equal(saveAsDefaultWriteNeeded(freshImage, "conn-img", missing), false);
+  const optedIn = setDraftSaveAsDefault(freshImage, "image", true);
+  assert.equal(saveAsDefaultWriteNeeded(optedIn, "conn-img", missing), true);
+  assert.equal(
+    saveAsDefaultWriteNeeded(optedIn, "conn-img", settings({ imageConnectionId: "conn-img" })),
+    false,
+  );
   const imageOnly = {
     ...emptyCampaignDraft(),
     saveAsDefault: { narrator: false, planning: false, records: false, speaker: false, image: true },

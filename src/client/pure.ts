@@ -102,8 +102,9 @@ export interface CampaignDraftState {
   // "From Tavola settings"; any manual pick clears its flag. Existing stored
   // drafts and saved campaigns always read all false.
   defaultSources: DraftDefaultSources;
-  // Save as Tavola default checkbox state per role. Checked unless the player
-  // unchecked it; preserved through draft writes and failed saves.
+  // Save as Tavola default checkbox state per role. Every role but Image
+  // starts checked on a genuinely new draft; Image starts unchecked and is an
+  // explicit opt-in. Preserved through draft writes and failed saves.
   saveAsDefault: DraftSaveAsDefaultChoices;
   // Set by parseStoredCampaignDraft when the stored JSON had no speaker key
   // (a legacy draft from before Speaker labels existed). Only such a legacy
@@ -131,10 +132,13 @@ export function emptyDraftDefaultSources(): DraftDefaultSources {
   return { narrator: false, planning: false, records: false, speaker: false, debug: false };
 }
 
-// Which Setup rows the player left checked for Save as Tavola default. Every
-// role starts checked, so a concrete manual choice offers the default unless
-// the player explicitly unchecked it. The choices ride along in the campaign
-// draft, so draft writes and failed saves keep them.
+// Which Setup rows the player left checked for Save as Tavola default. On a
+// genuinely new draft every role but Image starts checked, so a concrete
+// manual choice offers the default unless the player explicitly unchecked
+// it. The Image row starts unchecked: saving an Image default is an explicit
+// opt-in, because the automatic-painting default would otherwise commit every
+// later campaign to paid painting from one pre-checked box. The choices ride
+// along in the campaign draft, so draft writes and failed saves keep them.
 export interface DraftSaveAsDefaultChoices {
   narrator: boolean;
   planning: boolean;
@@ -143,7 +147,16 @@ export interface DraftSaveAsDefaultChoices {
   image: boolean;
 }
 
+// The initial Save-as-default choices for a genuinely new draft.
 export function emptyDraftSaveAsDefaultChoices(): DraftSaveAsDefaultChoices {
+  return { narrator: true, planning: true, records: true, speaker: true, image: false };
+}
+
+// The read fallback for a stored draft that predates the checkboxes and for a
+// draft rebuilt from an existing campaign: every role reads checked, so
+// existing drafts and campaigns keep their current behavior and never
+// re-derive from the new-draft default.
+export function storedDraftSaveAsDefaultChoices(): DraftSaveAsDefaultChoices {
   return { narrator: true, planning: true, records: true, speaker: true, image: true };
 }
 
@@ -301,7 +314,7 @@ export function normalizeCampaignConnectionId(value: unknown): string | null {
 
 export function campaignToDraft(
   source: CampaignDraftSource,
-  saveAsDefault: DraftSaveAsDefaultChoices = emptyDraftSaveAsDefaultChoices(),
+  saveAsDefault: DraftSaveAsDefaultChoices = storedDraftSaveAsDefaultChoices(),
 ): CampaignDraftState {
   const fields = emptyCampaignFields();
   for (const field of CAMPAIGN_TEXT_FIELDS) {
@@ -331,7 +344,7 @@ export function serializeCampaignDraft(draft: CampaignDraftState): string {
   const planConnection = normalizeCampaignConnectionId(draft.planConnectionId);
   const speakerConnection = normalizeCampaignConnectionId(draft.speakerConnectionId);
   const sources = draft.defaultSources ?? emptyDraftDefaultSources();
-  const saveAsDefault = draft.saveAsDefault ?? emptyDraftSaveAsDefaultChoices();
+  const saveAsDefault = draft.saveAsDefault ?? storedDraftSaveAsDefaultChoices();
   return JSON.stringify({
     fields,
     narratorConnectionId: connection,
@@ -374,7 +387,7 @@ export function parseStoredCampaignDraft(raw: string | null): CampaignDraftState
   }
   const rawSources = isRecord(parsed.defaultSources) ? parsed.defaultSources : {};
   const rawSaveAsDefault = isRecord(parsed.saveAsDefault) ? parsed.saveAsDefault : {};
-  const defaultSaveAsDefault = emptyDraftSaveAsDefaultChoices();
+  const defaultSaveAsDefault = storedDraftSaveAsDefaultChoices();
   // A stored draft from before Speaker labels existed has no speaker key at
   // all. Only that legacy shape inherits the campaign's Speaker value on
   // load; a current draft always carries the key, so an explicit null

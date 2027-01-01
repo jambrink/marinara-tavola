@@ -1070,8 +1070,7 @@ export async function runSetupStepBody(ctx) {
   assert.equal(restoreWrite.status, 200, "defaults restored to null for later flows");
 
   // --- Every role offers Save as Tavola default on a fresh campaign ---
-  // The restore above cleared every default, so a new draft starts with no
-  // defaults and no concrete rows: no checkbox anywhere yet.
+  // The restore cleared every default; with no concrete rows yet, no checkbox shows.
   const multiBaseline = await ctx.api("/api/tavola/settings");
   assert.equal(multiBaseline.status, 200, "settings baseline read for the multi-role save");
   for (const field of [
@@ -1098,7 +1097,7 @@ export async function runSetupStepBody(ctx) {
       `no ${testId} before a concrete choice`,
     );
   }
-  // A concrete manual choice on every role offers the checkbox, checked.
+  // Every role but Image starts checked; Image starts unchecked and is opted in below.
   await browserProof.selectConnectionViaUi(page, connection.displayName);
   await browserProof.selectSetupRoleConnectionViaUi(page, "planning", connection.displayName);
   await browserProof.selectSetupRecordsConnectionViaUi(page, connection.displayName);
@@ -1111,8 +1110,9 @@ export async function runSetupStepBody(ctx) {
   for (const testId of multiCheckboxIds) {
     const box = element.locator(`[data-testid="${testId}"]`);
     assert.equal(await box.count(), 1, `${testId} appears with a concrete choice`);
-    assert.equal(await box.isChecked(), true, `${testId} is checked by default`);
+    assert.equal(await box.isChecked(), testId !== "setup-art-save-default", `${testId} initial checked`);
   }
+  await element.locator('[data-testid="setup-art-save-default"]').check();
   // Same as Narrator carries no concrete value: clearing Planning hides its checkbox.
   await element.locator('[data-testid="setup-planning-clear"]').click();
   assert.equal(

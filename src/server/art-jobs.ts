@@ -850,12 +850,22 @@ export async function reserveArtJob(host: ArtHost, campaignId: unknown, body: un
     // A NEW automatic claim is appended only after the process-local reservation
     // is acquired and before the job is returned, so a busy campaign makes no
     // claim write and a returned automatic request always carries its claim. If
-    // the append fails or reports an existing claim, only this new, unreturned
-    // reservation is discarded and the existing outcome returns; a continuation
+    // the append fails, reports an existing claim, or throws a host or
+    // validation error, only this new, unreturned reservation is discarded and
+    // the existing outcome or the honest error mapping returns; a continuation
     // reuses its valid claim and appends nothing. Manual mode is unchanged.
     if (mode === "automatic" && !continuation && artAutoRecord !== null && artAuto !== null) {
       const claim: ArtAutoClaim = { target, atTurnId: tid };
-      const appended = await appendAutomaticClaim(host, cid, artAutoRecord, artAuto, claim, chainTurnIds);
+      let appended: { ok: true } | { ok: false; result: RouteResult };
+      try {
+        appended = await appendAutomaticClaim(host, cid, artAutoRecord, artAuto, claim, chainTurnIds);
+      } catch (error) {
+        // A thrown host or validation error wrote no claim. Discard only this
+        // new, unreturned reservation so it cannot block later painting, then
+        // let the route map the failure honestly.
+        host.reservations!.discardUnreturned(reserved.row);
+        throw error;
+      }
       if (!appended.ok) {
         host.reservations!.discardUnreturned(reserved.row);
         return appended.result;

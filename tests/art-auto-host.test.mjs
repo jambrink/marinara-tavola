@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SAVE_VERSION } from "../src/core/save-version.ts";
-import { createCampaign, createHost } from "./host-kit.mjs";
+import { createCampaign, createHost, openCampaign } from "./host-kit.mjs";
 
 const TURN_ID = "tavola:turn:00000000-0000-4000-8000-000000000002";
 const SETTINGS_ID = "tavola:settings";
@@ -214,15 +214,20 @@ test("unreadable Tavola settings skip initialization; a later detail retries exa
   }
 });
 
-test("an existing malformed document fails honestly instead of being defaulted over", async (t) => {
+test("an existing malformed document never blocks the story detail and is never overwritten", async (t) => {
   const host = await createHost(t, { "conn-1": {} });
   const created = await createCampaign(host);
   const campaignId = created.campaign.id;
+  const { turnId } = await openCampaign(host, campaignId);
   await stripArtAuto(host, campaignId);
   await seedRawDoc(host, artAutoIdFor(campaignId), "tavola-art-auto", { bogus: true });
+  // The story detail opens normally with its head Turn readable.
   const detail = await host.invoke("GET", `/campaigns/${campaignId}`);
-  assert.equal(detail.status, 500);
-  assert.equal(detail.body.error, "stored_invalid");
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.campaign.id, campaignId);
+  assert.equal(detail.body.progress.headTurnId, turnId);
+  assert.ok(detail.body.headTurn, "the head Turn stays readable");
+  // The art-auto routes keep failing closed with the honest error.
   const route = `/campaigns/${campaignId}/art-auto`;
   const attempts = [
     ["GET", undefined],
@@ -233,6 +238,7 @@ test("an existing malformed document fails honestly instead of being defaulted o
     assert.equal(response.status, 500, method);
     assert.equal(response.body.error, "stored_invalid", method);
   }
+  // The malformed document is never overwritten or reset.
   assert.deepEqual(host.documents.peek(artAutoIdFor(campaignId)).data, { bogus: true });
 });
 

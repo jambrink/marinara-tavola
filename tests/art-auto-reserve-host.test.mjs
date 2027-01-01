@@ -191,6 +191,12 @@ test("disabled, stopped, missing, and malformed states fail closed for automatic
   const badData = { paintAutomatically: "yes", claims: [], stopped: null };
   await host.documents.store.create({ id: artAutoId(cid), packageId: "tavola", data: badData });
   ok(await autoReserve(host, cid, body), 500, { error: C.storedInvalid });
+  // The malformed auxiliary document never blocks the story detail, and only
+  // automatic painting is unavailable: a manual reserve still succeeds.
+  const detail = await host.invoke("GET", camp(cid));
+  ok(detail, 200);
+  assert.ok(detail.body.headTurn, "the head Turn stays readable");
+  ok(await reserve(host, cid, body), 201);
   ok(await reserve(host, cid, { ...body, mode: "auto" }), 400);
   const unknownBody = { target: person("npc:99"), atTurnId: turnId };
   ok(await autoReserve(host, cid, unknownBody), 400, { error: C.invalidInput });
@@ -357,4 +363,18 @@ test("a busy automatic reserve writes no claim; a failed claim append discards i
   ok(await autoReserve(host, cid, other), 409, { error: C.conflict });
   assert.deepEqual(await claims(host, cid), [won.body.claim]);
   ok(await reserve(host, cid, other), 201);
+});
+
+test("a thrown claim append writes no claim, fails honestly, and discards its new reservation", async (t) => {
+  const { host, cid, turnId, location } = await seed(t);
+  const body = { target: place(location), atTurnId: turnId };
+  // A thrown updateArtAuto (host error) during the claim append is distinct
+  // from the CAS-null miss above: no claim is written, the route maps the
+  // failure honestly, and the new unreturned reservation is discarded so an
+  // immediate manual reserve is not busy.
+  host.documents.faults.add({ op: "update", mode: "error", times: 1, when: (i) => i.id === artAutoId(cid) });
+  ok(await autoReserve(host, cid, body), 500, { error: C.internal });
+  assert.deepEqual(await claims(host, cid), [], "the thrown append wrote no claim");
+  // The discarded reservation blocks nothing: an immediate manual reserve wins.
+  ok(await reserve(host, cid, body), 201);
 });
