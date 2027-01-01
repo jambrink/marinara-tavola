@@ -163,11 +163,9 @@ export const AUTO_COPY = Object.freeze({
   haltedConnectionChanged:
     "The Image connection changed during automatic painting. No further image was requested.",
   haltedRefresh:
-    "The painting was saved, but the campaign view could not refresh. Reload the campaign to see the new art.",
-  adoptRefreshFailed:
-    "Automatic painting stopped, but its state could not be refreshed. Reload the campaign.",
-  stopUnrecorded:
-    "Automatic painting stopped, but the stop could not be saved. Reload the campaign to refresh its state.",
+    "The painting was saved, but the page did not update to show it. Reload the campaign to see the new art.",
+  adoptRefreshFailed: "Automatic painting stopped, but the reason could not be loaded. Reload the campaign.",
+  stopUnrecorded: "Automatic painting stopped, but the stop did not save. It may start again on its own.",
   gatePaused:
     "Automatic painting is paused while you paint or are away from the story. It continues when you return.",
   headChanged: "Automatic painting moved on to the current turn.",
@@ -176,7 +174,7 @@ export const AUTO_COPY = Object.freeze({
   fullBodySkippedAfterHead:
     "Your portrait was saved. The story moved on before the full-body painting, so it was skipped.",
   reservationExpired:
-    "The painting reservation expired while waiting. A new reservation was made; no extra image was requested.",
+    "The painting attempt expired while you waited. A new attempt was made; no extra image was requested.",
   busySkipped: "Another tab is painting for this campaign. Automatic painting skipped this target for now.",
   pausedReview: "Automatic painting paused after a declined prompt review. Resume to continue.",
   paused: "Automatic painting paused.",

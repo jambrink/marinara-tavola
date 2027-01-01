@@ -499,7 +499,7 @@ export class AutomaticPaintController {
       // review-declined outcome starts a fresh MANUAL run instead of parking
       // as a player decline.
       record.expiredConfirmRecovery = true;
-      this.notice = { kind: "reservation_expired", message: AUTO_COPY.reservationExpired };
+      this.surfaceNotice(record, "reservation_expired", AUTO_COPY.reservationExpired);
       review.resolve(false);
       this.emit();
       return;
@@ -609,7 +609,7 @@ export class AutomaticPaintController {
         record.job = freshJob;
         record.heartbeatFailed = false;
         this.startHeartbeat(record, freshJob);
-        this.notice = { kind: "reservation_expired", message: AUTO_COPY.reservationExpired };
+        this.surfaceNotice(record, "reservation_expired", AUTO_COPY.reservationExpired);
       } catch {
         if (!this.isRecordCurrent(record)) return;
         // The fresh reserve also failed. Park back as held with honest copy.
@@ -1146,7 +1146,7 @@ export class AutomaticPaintController {
       await this.doRefresh();
     } catch {
       if (!this.isRecordCurrent(record)) return;
-      this.notice = { kind: "refresh_failed", message: AUTO_COPY.haltedRefresh };
+      this.surfaceNotice(record, "refresh_failed", AUTO_COPY.haltedRefresh);
     }
     if (!this.isRecordCurrent(record)) return;
     this.current = null;
@@ -1407,8 +1407,10 @@ export class AutomaticPaintController {
       await this.doRefresh();
     } catch {
       if (!this.isRecordCurrent(record)) return;
-      this.notice = { kind: "adopt_failed", message: AUTO_COPY.adoptRefreshFailed };
+      // Clear first: clearCurrent drops the target's status line, so the
+      // surfaced notice is written after it and survives.
       this.clearCurrent(record);
+      this.surfaceNotice(record, "adopt_failed", AUTO_COPY.adoptRefreshFailed);
       this.emit();
       return;
     }
@@ -1535,7 +1537,10 @@ export class AutomaticPaintController {
     const recorded = await this.recordStop(record, reason);
     record.stopRecorded = recorded;
     if (!this.isRecordCurrent(record)) return;
-    if (!recorded) this.notice = { kind: "stop_unrecorded", message: AUTO_COPY.stopUnrecorded };
+    if (!recorded) {
+      // The parked failure keeps its recovery action on the status line.
+      this.surfaceNotice(record, "stop_unrecorded", AUTO_COPY.stopUnrecorded, display.actionLabel);
+    }
     this.emit();
   }
 
@@ -1946,6 +1951,30 @@ export class AutomaticPaintController {
   // an unread place or person is never leaked through the live region.
   private announce(): void {
     this.announceWith(AUTO_COPY.doneAnnouncement);
+  }
+
+  // Surfaces a player-facing notice the way the head_changed outcome does: the
+  // message goes on the target's own status line (rendered at its Paint
+  // control) and through the live region once, while state.notice keeps the
+  // hidden record. actionLabel preserves a parked record's recovery action so
+  // surfacing the notice never removes the player's way out.
+  private surfaceNotice(
+    record: RunRecord,
+    kind: string,
+    message: string,
+    actionLabel: string | null = null,
+  ): void {
+    this.notice = { kind, message };
+    this.targetStatuses[autoTargetKey(record.target)] = {
+      kind: "halted",
+      target: record.target,
+      personName: this.personNameFor(record.target),
+      message,
+      actionLabel,
+      detail: null,
+      startedAt: null,
+    };
+    this.announceWith(message);
   }
 
   // Announces a message through the existing live-region seam, once per call.

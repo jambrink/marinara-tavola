@@ -430,6 +430,13 @@ test("classifyAutoReserveFailure maps every structural signal", () => {
   assert.deepEqual(classifyAutoReserveFailure(null), { kind: "transient" });
 });
 
+test("gatePaused copy stays pinned to the exact player wording", () => {
+  assert.equal(
+    AUTO_COPY.gatePaused,
+    "Automatic painting is paused while you paint or are away from the story. It continues when you return.",
+  );
+});
+
 test("controller is campaign-scoped: the constructor binds the campaign id", async () => {
   const rig = makeRig();
   rig.push();
@@ -684,6 +691,46 @@ test("capacity automatic_stopped is adopted from the server with no duplicate re
   assert.equal(rig.calls.generate.length, 0);
   assert.equal(rig.calls.reserveAuto.length, 1, "no duplicate reserve");
   assert.equal(rig.calls.putArtAuto.length, 0, "adoption records nothing new");
+});
+
+test("an unadoptable server stop surfaces the notice on the status line and in the live region", async () => {
+  const rig = makeRig({ refreshError: new Error("refresh failed") });
+  rig.server.artView = onlyPlaceArt();
+  // The server answers automatic_stopped, but the adoption refresh fails.
+  rig.deps.reserveAutomatic = async (target, atTurnId, options) => {
+    rig.calls.reserveAuto.push({ target, atTurnId, options });
+    throw {
+      mapped: { code: "automatic_stopped", kind: "request", message: "stopped" },
+    };
+  };
+  rig.push();
+  await waitFor(() => rig.controller.getState().notice?.kind === "adopt_failed");
+  await waitForQuiescence(rig);
+  const key = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  const state = rig.controller.getState();
+  assert.equal(rig.calls.generate.length, 0, "no paid call against a stopped server");
+  assert.equal(rig.calls.reserveAuto.length, 1, "no reserve spin after the failed adoption");
+  assert.equal(state.phase, "idle", "the record cleared and nothing restarted");
+  assert.equal(state.targetStatuses[key]?.message, AUTO_COPY.adoptRefreshFailed);
+  assert.equal(state.targetStatuses[key]?.actionLabel, null);
+  assert.equal(state.lastAnnouncement?.message, AUTO_COPY.adoptRefreshFailed);
+});
+
+test("a completion refresh failure surfaces the saved painting on the status line and in the live region", async () => {
+  const rig = makeRig({ refreshError: new Error("refresh failed") });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().notice?.kind === "refresh_failed");
+  await waitForQuiescence(rig);
+  const key = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  const state = rig.controller.getState();
+  // The painting committed before the refresh failed: the copy must stay honest.
+  assert.equal(rig.calls.generate.length, 1);
+  assert.equal(rig.calls.commit.length, 1, "the painting was saved before the refresh failed");
+  assert.equal(state.phase, "idle");
+  assert.equal(state.targetStatuses[key]?.message, AUTO_COPY.haltedRefresh);
+  assert.equal(state.targetStatuses[key]?.actionLabel, null);
+  assert.equal(state.lastAnnouncement?.message, AUTO_COPY.haltedRefresh);
 });
 
 test("commit CAS conflict retries the same job and bytes after a refresh, never a second generation", async () => {
@@ -1248,6 +1295,13 @@ test("stop CAS conflict retries once against the latest revision; a failed stop 
   await waitForQuiescence(failed);
   assert.equal(failed.controller.getState().notice.message, AUTO_COPY.stopUnrecorded);
   assert.equal(failed.controller.getState().stopped, null, "no stop was recorded");
+  // The unrecorded stop is player-visible: the target's status line and the
+  // live region carry it, and the parked retry action survives on the line.
+  const failedState = failed.controller.getState();
+  const failedKey = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  assert.equal(failedState.targetStatuses[failedKey]?.message, AUTO_COPY.stopUnrecorded);
+  assert.equal(failedState.targetStatuses[failedKey]?.actionLabel, AUTO_COPY.generationFailedAction);
+  assert.equal(failedState.lastAnnouncement?.message, AUTO_COPY.stopUnrecorded);
 });
 
 test("unsuccessful Resume keeps the stop recorded and starts nothing", async () => {
@@ -1760,6 +1814,9 @@ test("Confirm with an expired reservation starts a fresh MANUAL run: one paid ca
   await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveManual.length, 1, "a fresh MANUAL reservation was made");
   assert.equal(rig.calls.generate.length, 0, "no paid call before the second confirm");
+  // The expired-attempt outcome reached the player through the live region
+  // (the fresh run has already taken over the target's status line).
+  assert.equal(rig.controller.getState().lastAnnouncement?.message, AUTO_COPY.reservationExpired);
   // The second confirm proceeds with the fresh reservation: exactly one paid call.
   await rig.controller.confirmReview();
   await waitFor(() => rig.controller.getState().phase === "idle");
@@ -1777,9 +1834,28 @@ test("Save with an expired reservation takes a fresh MANUAL reserve and commits 
   const heldImage = rig.controller.getState().held.image;
   // Let the reservation expire while held.
   rig.advance(EXPIRES_MS + 1);
+  // Hold the fresh-reserve commit in flight so the surfaced notice is observable.
+  const commitGate = deferred();
+  const baseCommit = rig.deps.commitAtRevision;
+  let commits = 0;
+  rig.deps.commitAtRevision = async (job, image, revision) => {
+    commits += 1;
+    if (commits === 1) await commitGate.promise;
+    return baseCommit(job, image, revision);
+  };
   // Save revalidates: the heartbeat fails (expired), so a fresh MANUAL reserve
   // is made and the SAME retained bytes are committed against it.
-  await rig.controller.saveHeldPainting();
+  const saving = rig.controller.saveHeldPainting();
+  await waitFor(() => commits === 1);
+  // While the fresh-reserve commit is in flight, the expired-attempt notice is
+  // player-visible on the target's status line and in the live region.
+  const key = autoTargetKey({ kind: "place", placeKey: "river dock" });
+  const midState = rig.controller.getState();
+  assert.equal(midState.notice?.kind, "reservation_expired");
+  assert.equal(midState.targetStatuses[key]?.message, AUTO_COPY.reservationExpired);
+  assert.equal(midState.lastAnnouncement?.message, AUTO_COPY.reservationExpired);
+  commitGate.resolve();
+  await saving;
   await waitFor(() => rig.controller.getState().phase === "idle");
   await waitForQuiescence(rig);
   assert.equal(rig.calls.reserveManual.length, 1, "a fresh MANUAL reservation was made");
