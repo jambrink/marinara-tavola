@@ -5204,7 +5204,7 @@ test("NPC rename to another live NPC name omits the name with an internal notice
     npcs: [
       { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
       { id: "npc:2", name: "Boatman", knownToPlayer: false, status: "active" },
-      { id: "npc:3", name: "Maren Reed", knownToPlayer: true, status: "active" },
+      { id: "npc:3", name: "Maren Reed", knownToPlayer: true, status: "dead" },
     ],
   });
   parent.counters.npc = 3;
@@ -5220,4 +5220,10 @@ test("NPC rename to another live NPC name omits the name with an internal notice
   assert.equal(rename("Maren").reduced.operations.npcs.length, 0);
   const label = rename("Courier carrying Tobin’s letter");
   assert.equal(label.reduced.snapshot.npcs[1].name, "Courier carrying Tobin’s letter");
+  parent.npcs[0].status = "busy at the desk";
+  assert.equal(rename("TOBIN").reduced.snapshot.npcs[1].name, "Boatman");
+  for (const status of ["inactive", "gone", "closed"]) {
+    parent.npcs[0].status = status;
+    assert.equal(rename("TOBIN").reduced.snapshot.npcs[1].name, "TOBIN", status);
+  }
 });

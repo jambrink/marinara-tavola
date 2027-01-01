@@ -56,6 +56,7 @@ import {
   WORLD_SCHEMA_VERSION,
   advanceWorldTime,
   clonePendingMove,
+  isInactiveNpcStatus,
   isSceneScopedFact,
   pressureMoveFor,
   sameWorldTime,
@@ -990,7 +991,7 @@ export function reduceSnapshotResponse(
           npcs.some(
             (entry) =>
               entry.id !== record.id &&
-              entry.status === "active" &&
+              !isInactiveNpcStatus(entry.status) &&
               castNameStrictlyMatches(updated.changes.name as string, entry.name),
           )
         ) {
