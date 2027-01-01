@@ -5311,34 +5311,33 @@ test("player present label uses the character name or You", () => {
 
 test("short place label cuts at the first comma outside quotes", () => {
   assert.equal(
-    shortPlaceLabel(
-      "Inside The Tipping Mermaid, a low-beamed tavern on a small square past the cooper’s yard in Saltmere",
-    ),
-    "Inside The Tipping Mermaid",
+    shortPlaceLabel("Inside The Brass Lantern, a lamplit inn on a cobbled square in Millbrook"),
+    "Inside The Brass Lantern",
   );
   assert.equal(
-    shortPlaceLabel(
-      "Quiet dirt lane outside the shuttered 'REPAIRS, MOST THINGS' shop, two streets from the quay, Saltmere",
-    ),
-    "Quiet dirt lane outside the shuttered 'REPAIRS, MOST THINGS' shop",
+    shortPlaceLabel("Narrow lane outside the shuttered 'FRESH, DAILY' bakery, two streets from the bridge"),
+    "Narrow lane outside the shuttered 'FRESH, DAILY' bakery",
   );
   assert.equal(
-    shortPlaceLabel("Fish market porters' line by the weighing tables, Saltmere"),
-    "Fish market porters' line by the weighing tables",
+    shortPlaceLabel("Weavers' hall near the dye vats, Millbrook"),
+    "Weavers' hall near the dye vats",
   );
   // A double-quoted comma stays inside the head.
-  assert.equal(shortPlaceLabel('The "Red, Round" barn, near the mill'), 'The "Red, Round" barn');
+  assert.equal(shortPlaceLabel('The "Old, Oak" inn, past the weir'), 'The "Old, Oak" inn');
   // Curly-quoted comma stays inside the head.
-  assert.equal(shortPlaceLabel("The ‘Red, Round’ barn, near the mill"), "The ‘Red, Round’ barn");
+  assert.equal(shortPlaceLabel("The ‘Old, Oak’ inn, past the weir"), "The ‘Old, Oak’ inn");
   // No comma keeps the full text.
-  assert.equal(shortPlaceLabel("River dock"), "River dock");
+  assert.equal(shortPlaceLabel("The sunken lane"), "The sunken lane");
   // Empty input stays empty.
   assert.equal(shortPlaceLabel(""), "");
   // A leading comma leaves nothing useful, so the full text stays.
-  assert.equal(shortPlaceLabel(", Saltmere"), ", Saltmere");
+  assert.equal(shortPlaceLabel(", Millbrook"), ", Millbrook");
   // Apostrophes in ordinary words never open a quote span.
-  assert.equal(shortPlaceLabel("The cooper's yard, Saltmere"), "The cooper's yard");
-  assert.equal(shortPlaceLabel("The coopers’ yard, Saltmere"), "The coopers’ yard");
+  assert.equal(
+    shortPlaceLabel("Carter's row by the old scales, Millbrook"),
+    "Carter's row by the old scales",
+  );
+  assert.equal(shortPlaceLabel("The carters’ yard, Millbrook"), "The carters’ yard");
 });
 
 test("presence chip action opens known people and leaves unknown names plain", () => {

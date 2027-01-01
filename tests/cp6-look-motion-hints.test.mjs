@@ -1626,6 +1626,7 @@ test("send-follow behavior: capture, reveal, cancellation, and arrival classific
   assert.equal(cancelled.state.revealPending, false);
   assert.equal(
     shouldFrameArrival({
+      overlayOpen: false,
       ordinarySendArrival: cancelled.state.ordinaryPending,
       stillFollowing: cancelled.state.following,
       distFromBottom: 0,
@@ -1648,6 +1649,7 @@ test("send-follow behavior: capture, reveal, cancellation, and arrival classific
   assert.equal(rereading.revealPending, false, "an unfollowed send shows no waiting-block reveal");
   assert.equal(
     shouldFrameArrival({
+      overlayOpen: false,
       ordinarySendArrival: rereading.ordinaryPending,
       stillFollowing: rereading.following,
       distFromBottom: 400,

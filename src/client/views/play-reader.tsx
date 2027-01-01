@@ -2057,6 +2057,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // line switch records no marker even when the previous latest Turn is
   // still on the new chain (a shared chain).
   const arrivalBaselineRef = useRef<ArrivalBaseline>({ campaignId, lineKey, latestTurnId: null });
+  // Complete story-covering overlay state for arrival framing (the same set
+  // the sign model hides under), mirrored into a ref so a scheduled frame
+  // re-checks it at fire time: an overlay that opens between the effect run
+  // and the frame still prevents the programmatic scroll.
+  const arrivalOverlayOpenRef = useRef(false);
+  arrivalOverlayOpenRef.current = drawerOpen || lightboxOpen || paintOpen || autoReviewOpen || returnCardOpen;
   useEffect(() => {
     if (campaignTab !== "play" || !currentPage || currentPage.turns.length === 0) return;
     const lastTurn = currentPage.turns[currentPage.turns.length - 1];
@@ -2124,6 +2130,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       ordinarySendArrival: ordinarySend,
       stillFollowing: sendFollowRef.current.following,
       distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      overlayOpen: drawerOpen || lightboxOpen || paintOpen || autoReviewOpen || returnCardOpen,
     });
     clearSendFollowState();
     if (ordinarySend) {
@@ -2132,8 +2139,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       // the derived eligibility in measureSign.
       ownSendArrivalIdsRef.current.add(lastTurn.id);
     }
-    if (frame && !drawerOpen && !returnCardOpen) {
+    if (frame) {
       const raf = requestAnimationFrame(() => {
+        // Re-check at fire time: an overlay that opened since this run still
+        // prevents the scroll. The effect deps cancel the frame on overlay
+        // changes; this covers the same-frame gap.
+        if (arrivalOverlayOpenRef.current) return;
         const article = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(lastTurn.id)}"]`);
         if (article) {
           scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
@@ -2146,8 +2157,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     }
     // The reader was away: record the arrived Turn so the sign can offer
     // "New turn ↓" until its first line comes into view. Record based on
-    // whether framing ACTUALLY happened — when frame=true but a drawer or
-    // Welcome back prevented it, a non-own arrival is still recorded so the
+    // whether framing ACTUALLY happened — when frame=true but a story-covering
+    // overlay prevented it, a non-own arrival is still recorded so the
     // correct sign appears when the overlay closes. The sign model hides
     // under overlays and the state-driven re-measure shows the correct sign
     // when the overlay closes, so the arrival is never forgotten. The
@@ -2167,6 +2178,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     readerLoading,
     reducedMotion,
     drawerOpen,
+    lightboxOpen,
+    paintOpen,
+    autoReviewOpen,
     returnCardOpen,
     chainTurnIdSet,
     campaignId,

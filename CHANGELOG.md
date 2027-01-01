@@ -13,9 +13,9 @@ This release fixes Say dialogue, New pitch without feedback, place labels, autom
 ### Places, painting, and people
 
 - Place headings and labels use the short place name. The full location stays available in details.
-- Automatic painting starts when an exposed new Turn reaches a new place or person without leaving or reopening Tavola.
+- Automatic painting starts when a new Turn brings a new place or person while you read, without leaving or reopening Tavola.
 - The current-place status shows work, paused, or failure.
-- Your just-sent Turn never shows the New turn sign. A cleared New turn sign does not return during that visit.
+- Your just-sent Turn never shows the New turn sign while you stay in Tavola. A cleared New turn sign does not return while you stay in Tavola.
 - Known Introduced and Arrives chips open the person drawer or Records People. This works even when the person is absent from Here & Now.
 
 **Save compatibility:** This release uses package version 0.4.4. It keeps save version 16 and backup format 16, the same as 0.4.3. Campaigns and backups from 0.4.3 keep working.

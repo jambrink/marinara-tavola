@@ -7885,13 +7885,20 @@ export const ARRIVAL_NEAR_BOTTOM_PX = 560;
 // send arrival frames only while that send is still followed — an unfollowed
 // send never falls back to the proximity rule, so a rereading player is never
 // moved by their own send. Any other arrival (regeneration, Roll, Back off,
-// head move) keeps the near-bottom rule.
+// head move) keeps the near-bottom rule. Any story-covering overlay (the
+// component supplies the combined drawer, lightbox, paint dialog, auto review,
+// and Welcome back state) prevents framing outright: the reading position
+// stays on the older Turn, so the arrived Turn stays concealed and no paid
+// work starts for it. The gate never retracts genuine exposure — exposure is
+// reading-position identity, not overlay absence (see autoHeadTurnForContext).
 export function shouldFrameArrival(input: {
   ordinarySendArrival: boolean;
   stillFollowing: boolean;
   distFromBottom: number;
   nearBottomPx?: number;
+  overlayOpen: boolean;
 }): boolean {
+  if (input.overlayOpen) return false;
   if (input.ordinarySendArrival) return input.stillFollowing;
   return input.distFromBottom < (input.nearBottomPx ?? ARRIVAL_NEAR_BOTTOM_PX);
 }
