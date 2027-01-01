@@ -2212,19 +2212,26 @@ test("an instant act Records failure keeps roll and response.check with fallback
   assert.ok(turn.notices.some((notice) => notice.code === "records_failed"));
 });
 
-test("Records failure fallback Ideas omit unknown, absent, and inactive NPCs", async (t) => {
+test("Records failure fallback Ideas omit unknown, absent, inactive, dead, and gone NPCs", async (t) => {
   const { chat } = queueChat({
     decision: [decisionReply(null)],
     narrator: [proseReply("Rain falls."), proseReply("You wait.")],
     records: [
       openingRecordsReply({
-        scene: { location: "River dock", present: ["new:npc:0", "new:npc:1", "new:npc:2"] },
+        scene: {
+          location: "River dock",
+          present: ["new:npc:0", "new:npc:1", "new:npc:2", "new:npc:3", "new:npc:4"],
+        },
         npcs: [
-          { op: "create", ref: "new:npc:0", name: "Ferryman", knownToPlayer: true, role: "Guide" },
-          { op: "create", ref: "new:npc:1", name: "Stranger", knownToPlayer: false, role: "Watcher" },
+          // The dead and gone NPCs come first so the exclusions are load-bearing:
+          // without them the fallback would address the dead or gone person.
+          { op: "create", ref: "new:npc:0", name: "Fallen guard", knownToPlayer: true, status: "dead" },
+          { op: "create", ref: "new:npc:1", name: "Departed guide", knownToPlayer: true, status: "gone" },
+          { op: "create", ref: "new:npc:2", name: "Ferryman", knownToPlayer: true, role: "Guide" },
+          { op: "create", ref: "new:npc:3", name: "Stranger", knownToPlayer: false, role: "Watcher" },
           {
             op: "create",
-            ref: "new:npc:2",
+            ref: "new:npc:4",
             name: "Guard",
             knownToPlayer: true,
             role: "Guard",
@@ -2246,20 +2253,21 @@ test("Records failure fallback Ideas omit unknown, absent, and inactive NPCs", a
   });
   const turn = host.documents.peek(act.turnId).data;
   assert.equal(turn.records.status, "failed");
-  // Only the Do fallback: the known Ferryman is present, but the unknown
-  // Stranger and the inactive Guard must not leak into an Idea. The first
-  // eligible NPC in snapshot order is the Ferryman.
+  // The known active Ferryman is the first eligible NPC in snapshot order; the
+  // unknown Stranger and the inactive, dead, and gone NPCs must not leak into an Idea.
   assert.deepEqual(
     turn.response.suggestions,
     [
       { kind: "say", text: "I ask Ferryman what they make of this." },
       { kind: "do", text: "I take a moment to look around and take stock." },
     ],
-    "unknown and inactive NPCs never leak into fallback Ideas",
+    "unknown, inactive, dead, and gone NPCs never leak into fallback Ideas; the active NPC stays",
   );
   const suggestionText = turn.response.suggestions.map((s) => s.text).join(" ");
   assert.ok(!suggestionText.includes("Stranger"), "unknown NPC name absent from Ideas");
   assert.ok(!suggestionText.includes("Guard"), "inactive NPC name absent from Ideas");
+  assert.ok(!suggestionText.includes("Fallen guard"), "dead NPC name absent from Ideas");
+  assert.ok(!suggestionText.includes("Departed guide"), "gone NPC name absent from Ideas");
 });
 
 test("Records failure fallback Ideas with no eligible present NPC give only the Do Idea", async (t) => {

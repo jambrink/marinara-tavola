@@ -501,16 +501,17 @@ test("readerHereNow keeps unknown present people visible with safe labels", () =
   });
   assert.equal(inactive.people.length, 0);
 
-  // A free-text status note does not hide a present person.
+  // A free-text status note does not hide a present person, dead included;
+  // only the Records-failure Ideas fallback refuses to address a dead person.
   const noted = readerHereNow({
     ...base,
-    npcs: [npc({ id: "npc:7", status: "busy at the desk" })],
-    presentIds: ["npc:7"],
+    npcs: [npc({ id: "npc:7", status: "busy at the desk" }), npc({ id: "npc:8", status: "dead" })],
+    presentIds: ["npc:7", "npc:8"],
     facts: [],
   });
   assert.deepEqual(
     noted.people.map((person) => person.id),
-    ["npc:7"],
+    ["npc:7", "npc:8"],
   );
 });
 

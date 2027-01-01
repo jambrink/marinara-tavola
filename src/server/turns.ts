@@ -4305,11 +4305,13 @@ export class TurnPipeline {
   // not pretend Records succeeded and never reference unrecorded state.
   private fallbackSuggestions(snapshot: WorldSnapshot): { kind: "say" | "do"; text: string }[] {
     const suggestions: { kind: "say" | "do"; text: string }[] = [];
+    // Dead stays free text in world semantics; only this fallback refuses to address a dead person.
     const presentNpc = snapshot.npcs.find(
       (npc) =>
         npc.id !== PLAYER_REF &&
         snapshot.scene.presentIds.includes(npc.id) &&
         npc.knownToPlayer &&
+        npc.status !== "dead" &&
         !isInactiveNpcStatus(npc.status),
     );
     if (presentNpc !== undefined) {
