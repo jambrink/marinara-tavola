@@ -142,12 +142,15 @@ const PLAN_SYSTEM_CORE = PLAN_SYSTEM_TEXT.endsWith(PLAN_SAFETY_SUFFIX)
 export const STORY_PLAN_SYSTEM_TEXT = `${PLAN_SYSTEM_CORE}\n\n${STORY_PLAN_SYSTEM_BLOCK}${PLAN_SAFETY_SUFFIX}`;
 
 export const PITCH_SYSTEM_TEXT = [
-  "You write one player-safe Story pitch for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences.",
+  "You write player-safe Story pitch candidates for a solo tabletop role-playing campaign. Return one JSON object only. Do not write story prose or Markdown fences.",
   "",
-  'Shape: {"start":string,"hook":string,"play":string,"directions":[string,string]}',
+  'Shape: {"pitches":[{"start":string,"hook":string,"play":string,"directions":[string,string]}]} with exactly four candidates.',
   "",
   "- Each part is two or three sentences. directions holds two or three short strings.",
   "- A pitch covers the start, the visible hook, the intended experience, and two or three disparate, choosable directions.",
+  "- Every candidate fits the full setup, tone, writing directions, player description, and content boundaries.",
+  "- Candidates differ in the actor or force that initiates the situation, what changes, and the player character's connection to it, not only in nouns.",
+  "- Give each candidate its own setting-fitting naming sound for people and places; do not reuse names or merely swap suffixes across candidates.",
   "- Include no campaign secrets, hidden plans, or story prose.",
   "- Respect the content boundaries. Do not restate them or the safety rule in the pitch.",
   "- When feedback is present, keep what the feedback asks to keep and change what it asks to change.",
@@ -1270,7 +1273,7 @@ function renderPitchMessages(input: PitchPromptInput, state: PitchState): Prompt
   }
   messages.push({
     role: "user",
-    content: "Write a new player-safe Story pitch for this campaign setup.",
+    content: "Write a new player-safe Story pitch slate of exactly four candidates for this campaign setup.",
   });
   return appendRepair(messages, "pitch", state.repair);
 }

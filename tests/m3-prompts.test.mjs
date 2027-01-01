@@ -1972,6 +1972,29 @@ test("pitch system text asks for disparate, choosable directions and forbids res
   assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
 });
 
+test("pitch system text asks for four candidates with distinct causes and naming sounds", () => {
+  assert.ok(PITCH_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.pitch);
+  assert.ok(PITCH_SYSTEM_TEXT.includes('"pitches"'));
+  assert.ok(PITCH_SYSTEM_TEXT.includes("exactly four candidates"));
+  assert.ok(
+    PITCH_SYSTEM_TEXT.includes(
+      "- Every candidate fits the full setup, tone, writing directions, player description, and content boundaries.",
+    ),
+  );
+  assert.ok(
+    PITCH_SYSTEM_TEXT.includes(
+      "- Candidates differ in the actor or force that initiates the situation, what changes, and the player character's connection to it, not only in nouns.",
+    ),
+  );
+  assert.ok(
+    PITCH_SYSTEM_TEXT.includes(
+      "- Give each candidate its own setting-fitting naming sound for people and places; do not reuse names or merely swap suffixes across candidates.",
+    ),
+  );
+  assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
+  assert.equal(PITCH_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+});
+
 test("pitch builder separates feedback revision from rejected and fresh pitches", () => {
   const userText = (messages) =>
     messages
@@ -1995,7 +2018,10 @@ test("pitch builder separates feedback revision from rejected and fresh pitches"
     const fresh = userText(buildPitchMessages({ campaign: campaign(), previousPitch, feedback: "" }));
     assert.equal(fresh.includes("Previous pitch"), false);
     assert.equal(fresh.includes("Player feedback:"), false);
-    assert.match(fresh, /Write a new player-safe Story pitch for this campaign setup\./u);
+    assert.match(
+      fresh,
+      /Write a new player-safe Story pitch slate of exactly four candidates for this campaign setup\./u,
+    );
   }
 
   assert.ok(

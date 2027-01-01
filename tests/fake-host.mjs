@@ -313,12 +313,13 @@ function defaultReplanReply(messages) {
 }
 
 function defaultPitchReply() {
-  return {
+  const candidate = {
     start: "A flooded river dock.",
     hook: "The locks stay shut while the tide rises.",
     play: "Find who holds the key before the lower district floods.",
     directions: ["Follow the lock keeper's ledger.", "Confront the guild chair."],
   };
+  return { pitches: [candidate, candidate, candidate, candidate] };
 }
 
 function defaultGuidedReply() {
@@ -378,7 +379,7 @@ export function callKindOf(messages) {
   if (system.startsWith("You create a hidden story plan")) return "plan";
   if (system.startsWith("You revise the hidden live thread set")) return "replan";
   if (system.startsWith("You begin the next chapter")) return "replan";
-  if (system.startsWith("You write one player-safe Story pitch")) return "pitch";
+  if (system.startsWith("You write player-safe Story pitch candidates")) return "pitch";
   if (system.startsWith("You help the player prepare")) return "guided";
   if (system.startsWith("You are the narrator and game master")) return "narrator";
   if (system.startsWith("You read one finished turn")) return "records";

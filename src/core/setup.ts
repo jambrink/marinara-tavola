@@ -277,6 +277,68 @@ export function parsePitchResponse(input: unknown): PitchParseResult {
   return { ok: true, pitch, rendered: renderPitch(pitch), warnings: boundWarnings(warnings) };
 }
 
+// One Planning Pitch call returns a slate of exactly this many candidates.
+export const PITCH_SLATE_COUNT = 4;
+
+export interface PitchSlateEntry {
+  pitch: PitchParts;
+  rendered: string;
+  warnings: string[];
+}
+
+export type PitchSlateParseResult =
+  { ok: true; entries: PitchSlateEntry[] } | { ok: false; errors: ValidationIssue[]; warnings: string[] };
+
+// Parse the four-candidate slate. Every entry goes through the existing
+// per-pitch validation, limits, and warning behavior. A malformed entry fails
+// the whole slate: there is no partial slate and no single-pitch fallback, so
+// the existing single repair gets one chance to return a corrected slate.
+export function parsePitchSlateResponse(input: unknown): PitchSlateParseResult {
+  const warnings: string[] = [];
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      errors: [issue("", "slate.type", "The pitch slate must be a JSON object.")],
+      warnings,
+    };
+  }
+  const errors: ValidationIssue[] = [];
+  const keys = Object.keys(input);
+  if (keys.length !== 1 || keys[0] !== "pitches") {
+    errors.push(issue("", "slate.shape", 'The slate must be an object with only a "pitches" array.'));
+  }
+  const raw = input.pitches;
+  if (!Array.isArray(raw) || raw.length !== PITCH_SLATE_COUNT) {
+    errors.push(
+      issue(
+        "pitches",
+        "slate.count",
+        `The slate must contain exactly ${PITCH_SLATE_COUNT} candidate pitches.`,
+      ),
+    );
+    return { ok: false, errors, warnings: boundWarnings(warnings) };
+  }
+  const entries: PitchSlateEntry[] = [];
+  for (const [index, rawEntry] of raw.entries()) {
+    const parsed = parsePitchResponse(rawEntry);
+    warnings.push(...parsed.warnings);
+    if (!parsed.ok) {
+      for (const error of parsed.errors) {
+        errors.push({
+          ...error,
+          path: error.path ? `pitches[${index}].${error.path}` : `pitches[${index}]`,
+        });
+      }
+      continue;
+    }
+    entries.push({ pitch: parsed.pitch, rendered: parsed.rendered, warnings: parsed.warnings });
+  }
+  if (errors.length > 0) {
+    return { ok: false, errors, warnings: boundWarnings(warnings) };
+  }
+  return { ok: true, entries };
+}
+
 export interface GuidedFieldChanges {
   title?: string;
   premise?: string;

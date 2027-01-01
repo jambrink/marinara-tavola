@@ -817,7 +817,7 @@ function classifyCall(messages) {
   if (system.includes("You create a hidden story plan")) return "plan";
   if (system.includes("You revise the hidden live thread set")) return "replan";
   if (system.includes("You begin the next chapter")) return "replan";
-  if (system.includes("You write one player-safe Story pitch")) return "pitch";
+  if (system.includes("You write player-safe Story pitch candidates")) return "pitch";
   if (system.includes("You help the player prepare")) return "guided";
   return "unknown";
 }
@@ -975,12 +975,10 @@ function openingContent(callKind) {
 
 function pitchOutputFor(scenario) {
   const source = scenario === "pitchAlt" ? SCRIPTED_PITCH.alt : SCRIPTED_PITCH.primary;
-  return {
-    start: source.start,
-    hook: source.hook,
-    play: source.play,
-    directions: [...source.directions],
-  };
+  // Identical-render candidates keep the local slate selection deterministic for flow assertions.
+  const { start, hook, play, directions } = source;
+  const candidate = { start, hook, play, directions: [...directions] };
+  return { pitches: [candidate, candidate, candidate, candidate] };
 }
 
 function promptSection(prompt, header) {

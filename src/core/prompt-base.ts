@@ -42,6 +42,10 @@ export const MAX_OUTPUT_TOKENS = 8192;
 export const PLAN_MAX_OUTPUT_TOKENS = 16384;
 export const PLAN_LARGE_MAX_OUTPUT_TOKENS = 32768;
 
+// Slate Pitch calls return four candidates plus reasoning, so they pass an
+// explicit 16,384-token output cap, matching ordinary Plan-family calls.
+export const PITCH_SLATE_OUTPUT_TOKEN_CAP = PLAN_MAX_OUTPUT_TOKENS;
+
 export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
   const cap =
     typeof outputTokenCap === "number" && Number.isFinite(outputTokenCap) && outputTokenCap >= 1

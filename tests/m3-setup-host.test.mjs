@@ -4,9 +4,11 @@ import { canonicalJson } from "../src/core/canonical.ts";
 import { PITCH_HISTORY_LIMITS } from "../src/core/limits.ts";
 import { CHILD_SAFETY_RULE } from "../src/core/prompt.ts";
 import { promptTokenBudget } from "../src/core/prompt-base.ts";
+import { renderPitch } from "../src/core/setup.ts";
 import {
   createCampaign,
   createHost,
+  fixedUuidSequence,
   openCampaign,
   proseReply,
   recordsReply,
@@ -37,7 +39,7 @@ function pitchBody(overrides = {}) {
   };
 }
 
-function pitchReply(overrides = {}) {
+function pitchCandidate(overrides = {}) {
   return {
     start: "A flooded quay.",
     hook: "The locks stay shut.",
@@ -45,6 +47,17 @@ function pitchReply(overrides = {}) {
     directions: ["Follow the ledger.", "Watch the tide."],
     ...overrides,
   };
+}
+
+// The default slate answers four identical candidates, so the local selection
+// returns the same rendered pitch for every draw.
+function pitchReply(overrides = {}) {
+  const candidate = pitchCandidate(overrides);
+  return { pitches: [candidate, candidate, candidate, candidate] };
+}
+
+function slateReply(candidates) {
+  return responseOk({ pitches: candidates });
 }
 
 function startPitch(host, campaignId, expectedRevision, overrides = {}) {
@@ -187,12 +200,11 @@ test("setup jobs run Guided Propose and Refine with bounded inputs, salvage, rep
 test("Pitch setup returns rendered pitch, validates inputs, and exposes typed errors", async (t) => {
   const chat = scriptedChat({
     pitch: () =>
-      responseOk({
-        start: "A flooded quay.",
-        hook: "The locks stay shut.",
-        play: "Find who holds the key.",
-        directions: ["Follow the ledger.", "Watch the tide.", "Extra direction", "One too many."],
-      }),
+      responseOk(
+        pitchReply({
+          directions: ["Follow the ledger.", "Watch the tide.", "Extra direction", "One too many."],
+        }),
+      ),
   });
   const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
   const draft = await createCampaign(host);
@@ -259,17 +271,12 @@ test("a pitch job finished while the view is unmounted leaves a remounted client
   });
   let pitchPending = false;
   const chat = (messages) => {
-    if (chatKinds()(messages).startsWith("You write one player-safe Story pitch")) {
+    if (chatKinds()(messages).startsWith("You write player-safe Story pitch candidates")) {
       if (!pitchPending) {
         pitchPending = true;
         return pendingPitch;
       }
-      return responseOk({
-        start: "A flooded quay.",
-        hook: "The locks stay shut.",
-        play: "Find who holds the key.",
-        directions: ["Follow the ledger.", "Watch the tide."],
-      });
+      return responseOk(pitchReply());
     }
     return { content: "{}", finishReason: "stop" };
   };
@@ -285,14 +292,7 @@ test("a pitch job finished while the view is unmounted leaves a remounted client
   await waitForCondition(() => pitchPending, "pitch call pending");
   const running = await host.invoke("GET", `/campaigns/${campaignId}`);
   assert.equal(running.body.revision, draft.revision, "campaign revision before the job completes");
-  resolvePitch(
-    responseOk({
-      start: "A flooded quay.",
-      hook: "The locks stay shut.",
-      play: "Find who holds the key.",
-      directions: ["Follow the ledger.", "Watch the tide."],
-    }),
-  );
+  resolvePitch(responseOk(pitchReply()));
   const settled = await waitSetup(host, started.body.jobId);
   assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
   assert.equal(settled.body.history, "recorded");
@@ -308,13 +308,7 @@ test("a pitch job finished while the view is unmounted leaves a remounted client
 
 test("Pitch setup uses the Planning connection and falls back to the Narrator", async (t) => {
   const chat = scriptedChat({
-    pitch: () =>
-      responseOk({
-        start: "A flooded quay.",
-        hook: "The locks stay shut.",
-        play: "Find who holds the key.",
-        directions: ["Follow the ledger.", "Watch the tide."],
-      }),
+    pitch: () => responseOk(pitchReply()),
   });
   const host = await createHost(t, {
     "conn-1": { chat, model: "narrator-model" },
@@ -387,17 +381,12 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
   let pendingSystem = null;
   const chat = (messages) => {
     const system = chatKinds()(messages);
-    if (system.startsWith("You write one player-safe Story pitch")) {
+    if (system.startsWith("You write player-safe Story pitch candidates")) {
       if (pendingSystem === null) {
         pendingSystem = system;
         return pitchPending;
       }
-      return responseOk({
-        start: "A flooded quay.",
-        hook: "The locks stay shut.",
-        play: "Find who holds the key.",
-        directions: ["Follow the ledger.", "Watch the tide."],
-      });
+      return responseOk(pitchReply());
     }
     if (system.startsWith("You create a hidden story plan")) {
       return responseOk({
@@ -462,14 +451,7 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
   assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
   assert.equal(cancelled.body.status, "cancelled");
   assert.equal(cancelled.body.error.code, "cancelled");
-  resolvePitch(
-    responseOk({
-      start: "A flooded quay.",
-      hook: "The locks stay shut.",
-      play: "Find who holds the key.",
-      directions: ["Follow the ledger.", "Watch the tide."],
-    }),
-  );
+  resolvePitch(responseOk(pitchReply()));
   await new Promise((resolve) => setTimeout(resolve, 10));
   const afterCancel = await host.invoke("GET", `/setup-jobs/${setupJobId}`);
   assert.equal(afterCancel.body.status, "cancelled");
@@ -487,7 +469,7 @@ test("setup jobs cancel, expire, rejoin by job id, and never lock Turn admission
   let rejectAbort;
   const abortChat = (messages, options) => {
     const system = chatKinds()(messages);
-    if (system.startsWith("You write one player-safe Story pitch")) {
+    if (system.startsWith("You write player-safe Story pitch candidates")) {
       return new Promise((resolve, reject) => {
         rejectAbort = reject;
         abortingPending = options.signal;
@@ -1065,4 +1047,231 @@ test("cancelling a pitch job while its history append waits in the campaign queu
   assert.equal(after.revision, patched.body.revision);
   assert.equal(after.data.title, "Saved while pitch finished");
   assert.deepEqual(after.data.pitchHistory, [], "a cancelled pitch job appends no history");
+});
+
+function distinctCandidates() {
+  return [
+    pitchCandidate({
+      start: "Alphaquay at dawn.",
+      hook: "The alpha hook.",
+      play: "The alpha play.",
+      directions: ["Alpha one.", "Alpha two."],
+    }),
+    pitchCandidate({
+      start: "Brackenmoor at dusk.",
+      hook: "The bracken hook.",
+      play: "The bracken play.",
+      directions: ["Bracken one.", "Bracken two."],
+    }),
+    pitchCandidate({
+      start: "Cinderfell at noon.",
+      hook: "The cinder hook.",
+      play: "The cinder play.",
+      directions: ["Cinder one.", "Cinder two."],
+    }),
+    pitchCandidate({
+      start: "Dunmarrow at midnight.",
+      hook: "The dun hook.",
+      play: "The dun play.",
+      directions: ["Dun one.", "Dun two."],
+    }),
+  ];
+}
+
+test("pitch slate selection returns exactly one candidate and replays the identical result", async (t) => {
+  const candidates = distinctCandidates();
+  const host = await createHost(
+    t,
+    {
+      "conn-1": {
+        chat: scriptedChat({ pitch: () => slateReply(candidates) }),
+        maxContext: 20000,
+        maxOutputTokens: 8192,
+      },
+    },
+    { randomUUID: fixedUuidSequence() },
+  );
+  const draft = await createCampaign(host);
+  const started = await startPitch(host, draft.campaign.id, draft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.result.kind, "pitch");
+  const rendered = settled.body.result.rendered;
+  const selected = candidates.filter((candidate) => renderPitch(candidate) === rendered);
+  assert.equal(selected.length, 1, "exactly one slate candidate was selected");
+  assert.deepEqual(settled.body.result.pitch, selected[0]);
+  const resultJson = JSON.stringify(settled.body.result);
+  for (const candidate of candidates) {
+    if (renderPitch(candidate) === rendered) continue;
+    assert.equal(
+      resultJson.includes(candidate.start),
+      false,
+      "unselected candidate text stays out of the result",
+    );
+    assert.equal(
+      resultJson.includes(candidate.hook),
+      false,
+      "unselected candidate hook stays out of the result",
+    );
+  }
+  const replay = await host.invoke("GET", `/setup-jobs/${started.body.jobId}`);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(
+    replay.body.result,
+    settled.body.result,
+    "completed-job polling replays the identical selection",
+  );
+});
+
+test("pitch slate Debug raw output retains the full slate while the result returns one pitch", async (t) => {
+  const candidates = distinctCandidates();
+  const host = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({ pitch: () => slateReply(candidates) }),
+      maxContext: 20000,
+      maxOutputTokens: 8192,
+    },
+  });
+  const draft = await createCampaign(host);
+  const started = await startPitch(host, draft.campaign.id, draft.revision);
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.history, "recorded");
+  assert.equal("rawOutputs" in settled.body.metrics, false, "client metrics never carry raw output");
+  const record = host.documents.peek(draft.campaign.id);
+  assert.equal(record.data.pitchHistory.length, 1);
+  const entry = record.data.pitchHistory[0];
+  assert.equal(entry.pitch, settled.body.result.rendered, "history stores the selected pitch only");
+  assert.equal(entry.model.rawOutputs.length, 1);
+  const raw = entry.model.rawOutputs[0];
+  assert.equal(raw.truncated, false);
+  for (const candidate of candidates) {
+    assert.ok(raw.text.includes(candidate.start), "bounded Debug raw output retains every slate candidate");
+  }
+});
+
+test("pitch slate with Debug off returns one pitch, leaks no unselected candidate, and stores no raw slate", async (t) => {
+  const candidates = distinctCandidates();
+  const host = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({ pitch: () => slateReply(candidates) }),
+      maxContext: 20000,
+      maxOutputTokens: 8192,
+    },
+  });
+  const draft = await createCampaign(host, { storeRawModelOutput: false });
+  const started = await startPitch(host, draft.campaign.id, draft.revision);
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.history, "off");
+  const rendered = settled.body.result.rendered;
+  const bodyJson = JSON.stringify(settled.body);
+  for (const candidate of candidates) {
+    if (renderPitch(candidate) === rendered) continue;
+    assert.equal(
+      bodyJson.includes(candidate.start),
+      false,
+      "public result never leaks unselected candidates",
+    );
+  }
+  assert.deepEqual(host.documents.peek(draft.campaign.id).data.pitchHistory, []);
+});
+
+test("pitch slate calls pass the explicit 16,384-token output cap", async (t) => {
+  const host = await createHost(t, {
+    "conn-1": {
+      chat: scriptedChat({ pitch: () => responseOk(pitchReply()) }),
+      maxContext: 200000,
+      maxOutputTokens: 32768,
+    },
+  });
+  const draft = await createCampaign(host);
+  const started = await startPitch(host, draft.campaign.id, draft.revision);
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  const pitchCalls = host.models.calls.chatInputs.filter((call) =>
+    chatKinds()(call.messages).startsWith("You write player-safe Story pitch candidates"),
+  );
+  assert.equal(pitchCalls.length, 1);
+  assert.equal(pitchCalls[0].maxTokens, 16384, "slate call uses the explicit 16,384-token output cap");
+});
+
+test("a malformed slate gets the single repair and a single-pitch reply never falls back", async (t) => {
+  let calls = 0;
+  const chat = scriptedChat({
+    pitch: () => {
+      calls += 1;
+      if (calls === 1) {
+        return responseOk({ pitches: [pitchCandidate(), pitchCandidate(), pitchCandidate()] });
+      }
+      return responseOk(pitchReply());
+    },
+  });
+  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
+  const draft = await createCampaign(host);
+  const started = await startPitch(host, draft.campaign.id, draft.revision);
+  const settled = await waitSetup(host, started.body.jobId);
+  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+  assert.equal(settled.body.metrics.repairAttempted, true);
+  assert.equal(settled.body.metrics.repairSucceeded, true);
+  assert.equal(calls, 2, "exactly one repair attempt");
+
+  let singleCalls = 0;
+  const singleChat = scriptedChat({
+    pitch: () => {
+      singleCalls += 1;
+      return responseOk(pitchCandidate());
+    },
+  });
+  const host2 = await createHost(t, {
+    "conn-1": { chat: singleChat, maxContext: 20000, maxOutputTokens: 8192 },
+  });
+  const draft2 = await createCampaign(host2);
+  const started2 = await startPitch(host2, draft2.campaign.id, draft2.revision);
+  const settled2 = await waitSetup(host2, started2.body.jobId);
+  assert.equal(settled2.body.status, "failed", JSON.stringify(settled2.body));
+  assert.equal(settled2.body.error.code, "format_invalid");
+  assert.equal(singleCalls, 2, "one repair, then failure instead of a single-pitch fallback");
+});
+
+test("pitch slate selection avoids repeats of other campaigns' saved pitches and includes the previous pitch", async (t) => {
+  const candidates = distinctCandidates();
+  const repeated = candidates[0];
+  const host = await createHost(
+    t,
+    {
+      "conn-1": {
+        chat: scriptedChat({ pitch: () => slateReply(candidates) }),
+        maxContext: 20000,
+        maxOutputTokens: 8192,
+      },
+    },
+    { randomUUID: fixedUuidSequence() },
+  );
+  const other = await createCampaign(host, { openingPlan: renderPitch(repeated) });
+  assert.equal(other.campaign.openingPlan, renderPitch(repeated));
+  const draft = await createCampaign(host);
+
+  const first = await startPitch(host, draft.campaign.id, draft.revision);
+  const firstSettled = await waitSetup(host, first.body.jobId);
+  assert.equal(firstSettled.body.status, "completed", JSON.stringify(firstSettled.body));
+  assert.notEqual(
+    firstSettled.body.result.rendered,
+    renderPitch(repeated),
+    "the candidate repeating another campaign's saved pitch is never selected",
+  );
+
+  const second = await startPitch(host, draft.campaign.id, firstSettled.body.campaignRevision, {
+    previousPitch: renderPitch(candidates[1]),
+    feedback: "More mystery.",
+  });
+  const secondSettled = await waitSetup(host, second.body.jobId);
+  assert.equal(secondSettled.body.status, "completed", JSON.stringify(secondSettled.body));
+  const allowed = [renderPitch(candidates[2]), renderPitch(candidates[3])];
+  assert.ok(
+    allowed.includes(secondSettled.body.result.rendered),
+    "the previous pitch is always included, so its candidate leaves the least-similar half",
+  );
 });

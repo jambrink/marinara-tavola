@@ -22,7 +22,7 @@ const EXISTING_OPENINGS = [
   "You create a hidden story plan",
   "You revise the hidden live thread set",
   "You begin the next chapter",
-  "You write one player-safe Story pitch",
+  "You write player-safe Story pitch candidates",
   "You help the player prepare",
   "You are the narrator and game master",
   "You read one finished turn",

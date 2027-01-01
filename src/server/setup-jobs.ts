@@ -24,7 +24,7 @@ import {
   PITCH_LIMITS,
   GUIDED_LIMITS,
   parseGuidedProposal,
-  parsePitchResponse,
+  parsePitchSlateResponse,
   validateGuidedAnswers,
   validateGuidedFeedback,
   validateGuidedRequest,
@@ -32,12 +32,21 @@ import {
   type GuidedProposal,
   type GuidedSelection,
   type PitchParts,
+  type PitchSlateEntry,
 } from "../core/setup.ts";
+import {
+  collectPitchHistory,
+  pitchSelectionSeedMaterial,
+  selectPitchIndex,
+  setupNameExclusions,
+  type PitchHistorySourceEntry,
+} from "../core/pitch-select.ts";
 import { fitGuidedProposeMessages, fitGuidedRefineMessages, fitPitchMessages } from "../core/prompt-m3.ts";
-import { promptTokenBudget } from "../core/prompt-base.ts";
+import { PITCH_SLATE_OUTPUT_TOKEN_CAP, promptTokenBudget } from "../core/prompt-base.ts";
 import { resolveNarratorConnection, resolveRoleModel } from "./model-resolve.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
+  FORMAT_ERROR_MESSAGE,
   GenerationError,
   generateWithRepair,
   modelInfoFromMetrics,
@@ -604,6 +613,29 @@ export class SetupJobService {
     }
   }
 
+  // Read the selection history from saved Campaign.openingPlan strings via
+  // the document store list, parsed locally. Records that do not parse and a
+  // failed list leave the previous pitch (when present) as the only history;
+  // a history read failure never fails the pitch job.
+  private async loadPitchHistory(campaignId: string, previousPitch: string | null): Promise<string[]> {
+    const sources: PitchHistorySourceEntry[] = [];
+    try {
+      const records = await this.store.listCampaignRecords();
+      for (const record of records) {
+        const parsed = this.store.parseCampaignRecord(record);
+        if (!parsed.ok) continue;
+        sources.push({
+          id: parsed.campaign.id,
+          openingPlan: parsed.campaign.openingPlan,
+          updatedAt: record.updatedAt,
+        });
+      }
+    } catch {
+      // Fall through with whatever sources were collected.
+    }
+    return collectPitchHistory({ records: sources, currentCampaignId: campaignId, previousPitch });
+  }
+
   private async resolveConnection(
     connectionId: unknown,
   ): Promise<
@@ -916,44 +948,66 @@ export class SetupJobService {
       kind: "pitch",
       mode: "pitch",
       execute: async (signal) => {
-        const maxTokens = promptTokenBudget(planned.model);
+        const maxTokens = promptTokenBudget(planned.model, PITCH_SLATE_OUTPUT_TOKEN_CAP);
         const fitted = fitPitchMessages(input, { maxTokens });
         if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
-        const outcome = await generateWithRepair<{ pitch: PitchParts; rendered: string; warnings: string[] }>(
-          {
-            model: planned.model,
-            signal,
-            promptTokenBudget: maxTokens,
-            promptCuts: fitted.cuts,
-            captureRawOutput: debugAtStart,
-            buildFirstMessages: () => hostMessages(fitted.messages),
-            buildRepairMessages: ({ previousOutput, formatErrors }) => {
-              const repair = fitPitchMessages(input, {
-                maxTokens,
-                repair: { previousOutput, formatErrors },
-              });
-              if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
-              return hostMessages(repair.messages);
-            },
-            evaluate: (raw) => {
-              const parsed = parsePitchResponse(raw);
-              if (!parsed.ok) {
-                return {
-                  ok: false,
-                  failure: "format",
-                  formatErrors: parsed.errors,
-                  semanticErrors: [],
-                  repairIssues: parsed.errors,
-                };
-              }
+        const outcome = await generateWithRepair<{ entries: PitchSlateEntry[] }>({
+          model: planned.model,
+          signal,
+          outputTokenCap: PITCH_SLATE_OUTPUT_TOKEN_CAP,
+          promptTokenBudget: maxTokens,
+          promptCuts: fitted.cuts,
+          captureRawOutput: debugAtStart,
+          buildFirstMessages: () => hostMessages(fitted.messages),
+          buildRepairMessages: ({ previousOutput, formatErrors }) => {
+            const repair = fitPitchMessages(input, {
+              maxTokens,
+              repair: { previousOutput, formatErrors },
+            });
+            if (!repair.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
+            return hostMessages(repair.messages);
+          },
+          evaluate: (raw) => {
+            const parsed = parsePitchSlateResponse(raw);
+            if (!parsed.ok) {
               return {
-                ok: true,
-                value: { pitch: parsed.pitch, rendered: parsed.rendered, warnings: parsed.warnings },
+                ok: false,
+                failure: "format",
+                formatErrors: parsed.errors,
                 semanticErrors: [],
+                repairIssues: parsed.errors,
               };
-            },
+            }
+            return { ok: true, value: { entries: parsed.entries }, semanticErrors: [] };
+          },
+        });
+        // Selection runs locally after slate validation. The comparison
+        // history is read from saved Campaign.openingPlan strings only; no
+        // history text reaches the provider, and only the selected candidate
+        // leaves this job. Unselected candidates stay in bounded Debug raw
+        // model output.
+        const historyTexts = await this.loadPitchHistory(campaignId, previousPitch);
+        const selection = selectPitchIndex(
+          outcome.result.entries.map((entry) => entry.rendered),
+          historyTexts,
+          {
+            seedMaterial: pitchSelectionSeedMaterial(jobId, campaignRead.campaign),
+            exclude: setupNameExclusions({
+              playerName: campaign.playerName,
+              chosenCharacterName: input.chosenCharacter?.name ?? null,
+              title: campaign.title,
+              premise: campaign.premise,
+              tone: campaign.tone,
+              writingDirections: campaign.writingDirections,
+              playerDescription: campaign.playerDescription,
+              contentBoundaries: campaign.contentBoundaries,
+            }),
           },
         );
+        const selected = outcome.result.entries[selection.index] ?? outcome.result.entries[0];
+        if (selected === undefined) {
+          throw new GenerationError(FAILURE_CODES.formatInvalid, FORMAT_ERROR_MESSAGE);
+        }
         let history: {
           history: SetupJobHistory;
           baseRevision?: number;
@@ -967,7 +1021,7 @@ export class SetupJobService {
               signal,
               debugAtStart,
               notes: previousPitch === null ? "" : checkedFeedback.feedback,
-              rendered: outcome.result.rendered,
+              rendered: selected.rendered,
               model,
             });
           } catch {
@@ -977,9 +1031,9 @@ export class SetupJobService {
         return {
           result: {
             kind: "pitch",
-            pitch: outcome.result.pitch,
-            rendered: outcome.result.rendered,
-            warnings: outcome.result.warnings,
+            pitch: selected.pitch,
+            rendered: selected.rendered,
+            warnings: selected.warnings,
           },
           metrics: metricsView(outcome.metrics),
           ...history,

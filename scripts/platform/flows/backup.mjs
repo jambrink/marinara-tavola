@@ -200,7 +200,7 @@ export async function runBackupStepBody(ctx) {
     "You are the narrator and game master of a solo tabletop role-playing game.",
     "You decide one thing only:",
     "You create a hidden story plan",
-    "You write one player-safe Story pitch",
+    "You write player-safe Story pitch candidates",
     "You help the player prepare",
     "You read one finished turn of a tabletop role-playing story",
     "You attribute quoted dialogue to speakers.",
