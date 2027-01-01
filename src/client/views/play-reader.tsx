@@ -1691,6 +1691,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   // derived from current read state plus target visibility in measureSign,
   // so the sign survives leaving/reopening Tavola and an Engine remount.
   const unreadArrivedTurnIdRef = useRef<string | null>(null);
+  // Turn ids this mount recorded as the player's own Send arrivals (composer
+  // Say/Do, Retry, Check again). New turn never shows for them; Latest turn
+  // may while the reader is below. Keyed by durable Turn id, so campaign and
+  // line changes need no clearing (unlike the chain-scoped marker above).
+  const ownSendArrivalIdsRef = useRef<Set<string>>(new Set());
+  // Turn ids whose arrival marker was already cleared this mount (their first
+  // line came into view). Monotonic: the derived source never re-raises New
+  // turn for a cleared Turn on a later scroll back.
+  const clearedNewTurnIdsRef = useRef<Set<string>>(new Set());
   const [signView, setSignView] = useState<SignModel | null>(null);
   // The arrived Turn's first line counts as visible only above the bottom
   // fade, matching the sign tap destination (first line at the scroller top).
@@ -1743,8 +1752,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
     // Clear unread-arrived when its Turn's FIRST LINE is in view — the same
     // destination the sign tap scrolls to (block: "start"). Any-part
-    // intersection of a long article must not clear the marker.
+    // intersection of a long article must not clear the marker. Clearing is
+    // monotonic: the Turn is remembered so the derived source below never
+    // re-raises New turn for it on a later scroll back.
     if (unreadArrivedTurnIdRef.current && firstLineVisible(unreadArrivedTurnIdRef.current)) {
+      clearedNewTurnIdsRef.current.add(unreadArrivedTurnIdRef.current);
       unreadArrivedTurnIdRef.current = null;
     }
 
@@ -1753,7 +1765,14 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     // sign still offers "New turn ↓" after leaving and reopening Tavola and
     // after an Engine restart/remount where the marker is gone. A visible
     // target needs no sign; an unread latest Turn while rereading must offer
-    // New turn.
+    // New turn. Within one mount the derived source excludes Turns the player
+    // just sent themselves and Turns whose arrival marker was already cleared,
+    // because read state lags first-line visibility by design (a Turn counts
+    // read only when its bottom passes the reading line), so scrolling
+    // through an own just-sent Turn would otherwise flip Latest to New turn.
+    // The derived source keeps its plain read-state-plus-visibility rule
+    // otherwise: after a remount (no marker, nothing cleared) an unread
+    // latest Turn whose first line is out of view still offers New turn.
     let latestFirstLineVisible = true;
     if (latestReaderTurn) {
       latestFirstLineVisible = firstLineVisible(latestReaderTurn.id);
@@ -1763,6 +1782,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       hasLatestTurn: latestReaderTurn !== null,
       latestTurnRead,
       latestFirstLineVisible,
+      latestOwnSend: latestReaderTurn ? ownSendArrivalIdsRef.current.has(latestReaderTurn.id) : false,
+      latestCleared: latestReaderTurn ? clearedNewTurnIdsRef.current.has(latestReaderTurn.id) : false,
     });
 
     // Failure block: act-error renders inside the dock composer. It exists
@@ -2094,12 +2115,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     // followed — an unfollowed send never uses the proximity rule, so a
     // rereading player is never moved. Any other arrival keeps the
     // near-bottom rule.
+    const ordinarySend = sendFollowRef.current.ordinaryPending;
     const frame = shouldFrameArrival({
-      ordinarySendArrival: sendFollowRef.current.ordinaryPending,
+      ordinarySendArrival: ordinarySend,
       stillFollowing: sendFollowRef.current.following,
       distFromBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
     });
     clearSendFollowState();
+    if (ordinarySend) {
+      // The player requested this Turn themselves: New turn never shows for
+      // it (Latest turn may while the reader is below), so remember it for
+      // the derived eligibility in measureSign.
+      ownSendArrivalIdsRef.current.add(lastTurn.id);
+    }
     if (frame && !drawerOpen && !returnCardOpen) {
       const raf = requestAnimationFrame(() => {
         const article = scroller.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(lastTurn.id)}"]`);
@@ -2123,8 +2151,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     // line (the previous latest Turn still on the current chain, no scope
     // change): a chain replacement such as a line switch records no marker,
     // even on a shared chain, so eligibility falls back to the actual
-    // current latest Turn.
-    unreadArrivedTurnIdRef.current = decision.recordMarker ? lastTurn.id : null;
+    // current latest Turn. An own Send (the player requested the Turn)
+    // records the marker only when an overlay was open — the player was away
+    // behind it; otherwise New turn never shows for their own Turn.
+    unreadArrivedTurnIdRef.current =
+      decision.recordMarker && (!ordinarySend || drawerOpen || returnCardOpen) ? lastTurn.id : null;
     measureSignRef.current();
   }, [
     campaignTab,

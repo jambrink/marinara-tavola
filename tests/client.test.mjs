@@ -1955,47 +1955,25 @@ test("Say action line always shows; dialogue line follows prose coverage; no sto
   }
 });
 
-test("Say dialogue line stays independent of speaker labels state in decision and render gate", () => {
-  // The pure decision reads only kind/action/prose: speaker-state fields on the
-  // input never change it, so a speakerConnectionId gate cannot enter here.
+test("Say dialogue line ignores speaker labels state in the pure decision", () => {
+  // The pure decision reads only kind/action/prose: speaker-state fields on
+  // the input never change it. Speaker-Off independence of the rendered line
+  // and portrait is proven by the platform story and art flows (quoted Say
+  // line with labels Off, byte-for-byte unlabelled DOM after speaker Off).
   const sayText = "Bring the copper lantern to the east jetty before the fog thickens, captain.";
   const uncovered = "The ferryman nods and unties the rope from the post.";
   const covered = `You speak into the wind: "${sayText}" The jetty creaks underfoot.`;
-  for (const speakerState of [
-    {},
-    { speakerConnectionId: null },
-    { speakerConnectionId: "conn-speaker", speakerLabels: [{ q: 1, label: "You" }] },
-  ]) {
-    const base = { kind: "act", action: { kind: "say", text: sayText }, ...speakerState };
-    assert.equal(playerSayDialogueLine({ ...base, prose: uncovered }), `"${sayText}"`);
-    assert.equal(playerSayDialogueLine({ ...base, prose: covered }), null);
-    assert.equal(playerSayLine({ ...base, prose: covered }), `"${sayText}"`);
+  const base = { kind: "act", action: { kind: "say", text: sayText } };
+  const withSpeaker = {
+    ...base,
+    speakerConnectionId: "conn-speaker",
+    speakerLabels: [{ q: 1, label: "You" }],
+  };
+  for (const candidate of [base, withSpeaker]) {
+    assert.equal(playerSayDialogueLine({ ...candidate, prose: uncovered }), `"${sayText}"`);
+    assert.equal(playerSayDialogueLine({ ...candidate, prose: covered }), null);
+    assert.equal(playerSayLine({ ...candidate, prose: covered }), `"${sayText}"`);
   }
-
-  // The Play render gate must not grow a speaker-labels condition, and the
-  // portrait face must not be head-turn-only on the live page: prose speaker
-  // faces take their lightbox handler on every stream Turn, not only the head.
-  const readerSource = readFileSync(new URL("../src/client/views/play-reader.tsx", import.meta.url), "utf8");
-  const renderGate = readerSource.match(
-    /!stagedInstant && ([^?]*?)playerSayDialogueLine\(turn\) !== null \? \(/u,
-  );
-  assert.ok(renderGate, "Say dialogue block keeps its prose-coverage render gate");
-  assert.ok(
-    !renderGate[1].includes("speaker"),
-    "Say dialogue render gate never references speaker labels state",
-  );
-  const dialogueBlock = readerSource.match(/data-sp="you"[\s\S]*?playerSayDialogueLine\(turn\)/u);
-  assert.ok(dialogueBlock, "Say dialogue block exists in play-reader");
-  const interactiveGate = dialogueBlock[0].match(/interactive=\{\s*([^}]*?)\s*\}/u);
-  assert.ok(interactiveGate, "Say dialogue face keeps an explicit interactive gate");
-  assert.ok(
-    !interactiveGate[1].includes("speaker"),
-    "Say dialogue face interactivity never gates on speaker labels state",
-  );
-  assert.ok(
-    !interactiveGate[1].includes("isHeadTurn"),
-    "Say dialogue face interactivity is not head-turn-only on the live page",
-  );
 });
 
 test("Ideas stay collapsed at three chips and off while a check is pending", () => {

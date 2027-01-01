@@ -4129,3 +4129,117 @@ test("unread arrival sign eligibility: marker, or unread latest with first line 
     false,
   );
 });
+
+test("story sign: the player's own just-sent Turn never shows New turn while scrolling through it", () => {
+  // Reported sequence: the player sends an action, the new Turn arrives framed
+  // (its first line scrolled into view), the sign offers Latest turn while the
+  // reader is below, then the player scrolls down through their own Turn.
+  // Read state lags first-line visibility by design (computeReadTurnIds marks
+  // a Turn read only when its article bottom passes the mid-screen reading
+  // line or the page bottom is reached), so while scrolling there is a window
+  // where the first line has left the view above and the Turn is still
+  // unread. New turn must not appear in that window for a Turn the player
+  // just sent themselves; Latest turn may while the reader is below.
+  const signBase = {
+    isLiveView: true,
+    overlayOpen: false,
+    pendingCheckVisible: false,
+    welcomeBackOpen: false,
+    writing: false,
+    waitingBlockVisible: false,
+    elapsedText: "",
+    failed: false,
+    failureBlockVisible: false,
+    hasArrivedUnread: false,
+    readingEarlierTurns: false,
+    distFromBottom: 400,
+  };
+  const eligibilityBase = {
+    hasArrivalMarker: false,
+    hasLatestTurn: true,
+    latestTurnRead: false,
+  };
+  // 1. Arrival framed: first line visible -> no New turn; Latest turn while below.
+  const framed = unreadArrivalSignEligible({
+    ...eligibilityBase,
+    latestFirstLineVisible: true,
+    latestOwnSend: true,
+  });
+  assert.equal(framed, false);
+  assert.equal(
+    signModel({ ...signBase, hasArrivedUnread: framed, readingEarlierTurns: true })?.kind,
+    "latest",
+  );
+  // 2. Scrolled to center the new Turn: it is the active reading Turn -> no sign.
+  assert.equal(signModel({ ...signBase, hasArrivedUnread: framed }), null);
+  // 3. Scroll slightly further: first line out of view above, Turn still
+  //    unread. Own send -> still no New turn (regression: this derived true
+  //    before the own-send exclusion, flipping Latest to New turn).
+  const scrolledPast = unreadArrivalSignEligible({
+    ...eligibilityBase,
+    latestFirstLineVisible: false,
+    latestOwnSend: true,
+  });
+  assert.equal(scrolledPast, false, "own just-sent Turn never derives New turn");
+  assert.equal(signModel({ ...signBase, hasArrivedUnread: scrolledPast }), null);
+  // 4. Keep scrolling: the article bottom passes the reading line -> read.
+  assert.equal(
+    unreadArrivalSignEligible({
+      ...eligibilityBase,
+      latestTurnRead: true,
+      latestFirstLineVisible: false,
+      latestOwnSend: true,
+    }),
+    false,
+  );
+});
+
+test("story sign: New turn clears monotonically and still serves genuine away arrivals", () => {
+  const eligibilityBase = {
+    hasLatestTurn: true,
+    latestTurnRead: false,
+  };
+  // Genuine away arrival: the in-memory marker alone is enough.
+  assert.equal(
+    unreadArrivalSignEligible({
+      ...eligibilityBase,
+      hasArrivalMarker: true,
+      latestFirstLineVisible: false,
+    }),
+    true,
+  );
+  // The arrived Turn's first line comes into view: the component clears the
+  // marker and remembers the Turn as cleared.
+  assert.equal(
+    unreadArrivalSignEligible({
+      ...eligibilityBase,
+      hasArrivalMarker: false,
+      latestFirstLineVisible: true,
+      latestCleared: true,
+    }),
+    false,
+  );
+  // Scroll back up: first line out of view, Turn still unread -> New turn must
+  // NOT return (regression: the derived read-state path re-raised it before
+  // the monotonic cleared memory).
+  assert.equal(
+    unreadArrivalSignEligible({
+      ...eligibilityBase,
+      hasArrivalMarker: false,
+      latestFirstLineVisible: false,
+      latestCleared: true,
+    }),
+    false,
+    "once cleared for a Turn, New turn never returns",
+  );
+  // Remount fallback (marker gone, nothing cleared, unread, out of view) still
+  // offers New turn, so leaving and reopening Tavola keeps working.
+  assert.equal(
+    unreadArrivalSignEligible({
+      ...eligibilityBase,
+      hasArrivalMarker: false,
+      latestFirstLineVisible: false,
+    }),
+    true,
+  );
+});

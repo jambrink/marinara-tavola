@@ -8187,14 +8187,27 @@ export function signTimerHome(input: {
 // restart/remount. A visible target needs no sign; an unread latest Turn
 // while rereading must offer New turn. Read state alone never raises the
 // sign while its target first line is on screen.
+// Both mount-local exclusions keep the derived source honest within one
+// mount, where read state lags first-line visibility by design (a Turn counts
+// read only when its bottom passes the reading line): latestOwnSend excludes
+// a Turn the player just sent themselves (an own Say/Do send, Retry, or
+// Check again never shows New turn; Latest turn may while the reader is
+// below), and latestCleared makes marker clearing monotonic — once the
+// arrival marker was cleared for a Turn (its first line came into view), the
+// derived source never re-raises New turn for that Turn on a later scroll
+// back. After a remount both memories are gone, so the derived source falls
+// back to read state plus visibility as designed.
 export function unreadArrivalSignEligible(input: {
   hasArrivalMarker: boolean;
   hasLatestTurn: boolean;
   latestTurnRead: boolean;
   latestFirstLineVisible: boolean;
+  latestOwnSend?: boolean;
+  latestCleared?: boolean;
 }): boolean {
   if (input.hasArrivalMarker) return true;
   if (!input.hasLatestTurn || input.latestTurnRead) return false;
+  if (input.latestOwnSend === true || input.latestCleared === true) return false;
   return !input.latestFirstLineVisible;
 }
 
