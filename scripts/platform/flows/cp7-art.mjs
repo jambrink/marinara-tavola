@@ -55,16 +55,11 @@ async function createCardWithAvatar(ctx, { name, library = "character", rgb }) {
     method: "POST",
     body: { avatar: makeTestPngDataUrl(96, 120, rgb) },
   });
-  assert.equal(
-    uploaded.status,
-    200,
-    `upload avatar ${name}: HTTP ${uploaded.status} ${uploaded.text.slice(0, 200)}`,
-  );
+  const upload = uploaded.status;
+  assert.equal(upload, 200, `upload avatar ${name}: HTTP ${uploaded.status} ${uploaded.text.slice(0, 200)}`);
   const cardAvatar = uploaded.json?.avatarPath;
-  assert.ok(
-    typeof cardAvatar === "string" && cardAvatar.startsWith("/api/avatars/file/"),
-    `avatarPath saved for ${name}: ${cardAvatar}`,
-  );
+  const avatarPathOk = typeof cardAvatar === "string" && cardAvatar.startsWith("/api/avatars/file/");
+  assert.ok(avatarPathOk, `avatarPath saved for ${name}: ${cardAvatar}`);
   return { id, name, avatarPath: cardAvatar };
 }
 async function writeCharacterSprite(ctx, ownerId, fileName = "neutral.png") {
@@ -238,11 +233,8 @@ async function openHereDrawer(page, element, expectedTurnId = null) {
   const panel = element.locator('[data-testid="here-now-panel"]').first();
   await panel.waitFor({ state: "visible", timeout: 10_000 });
   if (expectedTurnId) {
-    await waitForCondition(
-      async () => (await panel.getAttribute("data-turn-id")) === expectedTurnId,
-      10_000,
-      `Here & Now panel turn matches ${expectedTurnId}`,
-    );
+    const hereNowPanelTurn = async () => (await panel.getAttribute("data-turn-id")) === expectedTurnId;
+    await waitForCondition(hereNowPanelTurn, 10_000, `Here & Now panel turn matches ${expectedTurnId}`);
   }
   await waitModalSettled(element, "play-drawer");
 }
@@ -354,15 +346,11 @@ export async function runCp7ArtProof(ctx) {
       treatAsLocalEndpoint: true,
     },
   });
-  assert.ok(
-    accountRes.status === 200 || accountRes.status === 201,
-    `image account HTTP ${accountRes.status}: ${accountRes.text.slice(0, 300)}`,
-  );
+  const imageAccountHttp = accountRes.status === 200 || accountRes.status === 201;
+  assert.ok(imageAccountHttp, `image account HTTP ${accountRes.status}: ${accountRes.text.slice(0, 300)}`);
   const imageConnectionId = accountRes.json?.connectionId;
-  assert.ok(
-    typeof imageConnectionId === "string" && imageConnectionId.length > 0,
-    "image connection id created",
-  );
+  const imageConnectionIdCreated = typeof imageConnectionId === "string" && imageConnectionId.length > 0;
+  assert.ok(imageConnectionIdCreated, "image connection id created");
   const imageAccountId = accountRes.json?.account?.id;
   assert.ok(typeof imageAccountId === "string" && imageAccountId.length > 0, "image account id created");
   const imageRowRes = await ctx.api("/api/connections", {
@@ -376,10 +364,8 @@ export async function runCp7ArtProof(ctx) {
       accountId: imageAccountId,
     },
   });
-  assert.ok(
-    imageRowRes.status === 200 || imageRowRes.status === 201,
-    `image row HTTP ${imageRowRes.status}: ${imageRowRes.text.slice(0, 200)}`,
-  );
+  const imageRowHttp = imageRowRes.status === 200 || imageRowRes.status === 201;
+  assert.ok(imageRowHttp, `image row HTTP ${imageRowRes.status}: ${imageRowRes.text.slice(0, 200)}`);
   const imageRowId = imageRowRes.json?.id;
   assert.ok(typeof imageRowId === "string" && imageRowId.length > 0, "image model row id");
   // Library cards/persona with deterministic local avatars and one saved sprite.
@@ -431,24 +417,15 @@ export async function runCp7ArtProof(ctx) {
   let engineInAdminMode = false;
   let adminSecret = null;
   let proofError = null;
-  // Manual-proof isolation (item 2 C4): the campaign copies the Tavola automatic-painting
-  // default Off at creation so no automatic reserve or banner interferes; prior settings
-  // restore in the finally block.
+  // Manual-proof isolation (item 2 C4): stage the Tavola automatic-painting default Off so the
+  // campaign copies it at creation; prior settings restore in the finally block.
   const settingsSnapshot = await snapshotTavolaSettings(ctx);
-  const settingsReadForOff = await ctx.api("/api/tavola/settings");
+  const offSettings = { ...settingsSnapshot.settings, paintAutomatically: false };
   const automaticOffWrite = await ctx.api("/api/tavola/settings", {
     method: "PUT",
-    body: {
-      ...settingsReadForOff.json?.settings,
-      paintAutomatically: false,
-      expectedRevision: settingsReadForOff.json?.revision ?? null,
-    },
+    body: { ...offSettings, expectedRevision: settingsSnapshot.revision },
   });
-  assert.equal(
-    automaticOffWrite.status,
-    200,
-    `automatic-painting default Off write: ${automaticOffWrite.status}`,
-  );
+  assert.equal(automaticOffWrite.status, 200, "automatic-painting default Off write");
   try {
     // Part 1: Creation screen Art generation foundation, picker kind image, cost copy, save at create.
     await openFreshEngineTavola(page, ctx.engineBase);
@@ -457,14 +434,12 @@ export async function runCp7ArtProof(ctx) {
     const costCopy = (
       (await element.locator('[data-testid="setup-art-cost-copy"]').textContent()) ?? ""
     ).trim();
-    assert.ok(
-      costCopy.includes(ART_REQUEST_COST_COPY),
-      `creation cost copy states fallback rule: ${costCopy}`,
-    );
-    assert.equal(
-      (await element.locator('[data-testid="setup-art-connection-value"]').textContent())?.trim(),
-      "No image connection selected",
-    );
+    const creationCostCopyStates = costCopy.includes(ART_REQUEST_COST_COPY);
+    assert.ok(creationCostCopyStates, `creation cost copy states fallback rule: ${costCopy}`);
+    const setupArtConnectionValue = (
+      await element.locator('[data-testid="setup-art-connection-value"]').textContent()
+    )?.trim();
+    assert.equal(setupArtConnectionValue, "No image connection selected");
     assert.equal(await element.locator('[data-testid="setup-art-player-owner"]').count(), 1);
     assert.equal(await element.locator('[data-testid="setup-art-npc-creation-note"]').count(), 1);
     assert.equal(await element.locator('[data-testid="setup-art-npc-links"]').count(), 0);
@@ -480,10 +455,8 @@ export async function runCp7ArtProof(ctx) {
       "persona choice loaded into Setup player owner select",
     );
     await element.locator('[data-testid="setup-art-player-owner"]').selectOption({ label: persona.name });
-    assert.equal(
-      await element.locator('[data-testid="setup-art-player-owner"]').inputValue(),
-      ownerOptionValue({ kind: "persona", id: persona.id }),
-    );
+    const setupArtPlayerOwner = await element.locator('[data-testid="setup-art-player-owner"]').inputValue();
+    assert.equal(setupArtPlayerOwner, ownerOptionValue({ kind: "persona", id: persona.id }));
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-setup-art-card-1440.png");
@@ -493,10 +466,10 @@ export async function runCp7ArtProof(ctx) {
       "CP7 Dedicated Image Model",
       "setup-art-connection-picker",
     );
-    assert.equal(
-      (await element.locator('[data-testid="setup-art-connection-value"]').textContent())?.trim(),
-      "Image connection selected",
-    );
+    const setupArtConnectionValue2 = (
+      await element.locator('[data-testid="setup-art-connection-value"]').textContent()
+    )?.trim();
+    assert.equal(setupArtConnectionValue2, "Image connection selected");
     await element
       .locator('[data-testid="setup-art-direction"]')
       .fill("Soft lantern light and weathered wood.");
@@ -511,35 +484,27 @@ export async function runCp7ArtProof(ctx) {
       storyPitch: "A lantern hall keeps an unlit flame that everyone claims to own.",
     });
     await selectNarratorViaSetupPicker(page, element);
-    await waitForCondition(
-      async () => !(await element.locator('[data-testid="setup-start"]').isDisabled()),
-      20_000,
-      "Setup Start enabled before Art direction over-limit check",
-    );
+    const setupStart = async () => !(await element.locator('[data-testid="setup-start"]').isDisabled());
+    await waitForCondition(setupStart, 20_000, "Setup Start enabled before Art direction over-limit check");
     await element.locator('[data-testid="setup-art-direction"]').fill("x".repeat(1001));
     await element
       .locator('[data-testid="setup-art-direction-over"]')
       .waitFor({ state: "visible", timeout: 5_000 });
-    assert.equal(
-      await element.locator('[data-testid="setup-art-direction"]').getAttribute("aria-invalid"),
-      "true",
-    );
-    await waitForCondition(
-      async () => await element.locator('[data-testid="setup-start"]').isDisabled(),
-      5_000,
-      "Setup Start disabled when Art direction is over limit",
-    );
+    const setupArtDirection = await element
+      .locator('[data-testid="setup-art-direction"]')
+      .getAttribute("aria-invalid");
+    assert.equal(setupArtDirection, "true");
+    const setupStart2 = async () => await element.locator('[data-testid="setup-start"]').isDisabled();
+    await waitForCondition(setupStart2, 5_000, "Setup Start disabled when Art direction is over limit");
     await element.locator('[data-testid="setup-art-foundation"]').first().scrollIntoViewIfNeeded();
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-setup-art-over-limit-1440.png");
     await element
       .locator('[data-testid="setup-art-direction"]')
       .fill("Soft lantern light and weathered wood.");
-    await waitForCondition(
-      async () => (await element.locator('[data-testid="setup-art-direction-over"]').count()) === 0,
-      5_000,
-      "Setup Art direction error clears when within limit",
-    );
+    const setupArtDirection2 = async () =>
+      (await element.locator('[data-testid="setup-art-direction-over"]').count()) === 0;
+    await waitForCondition(setupArtDirection2, 5_000, "Setup Art direction error clears when within limit");
     const started = await browserProof.startTypedCampaignViaUi(page);
     const campaignId = started.createBody.campaign.id;
     assert.equal(started.createBody.revision, 1, "campaign created in one write with art foundation");
@@ -549,13 +514,9 @@ export async function runCp7ArtProof(ctx) {
     assert.deepEqual(started.createRequest.playerOwner, { kind: "persona", id: persona.id });
     assert.deepEqual(started.createBody.campaign.playerOwner, { kind: "persona", id: persona.id });
     const openingTurnId = started.openingBody.turnId;
-    await waitForCampaignDetail(
-      ctx,
-      campaignId,
-      (detail) => detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null,
-      "CP7 opening committed",
-      40_000,
-    );
+    const cp7OpeningCommitted = (detail) =>
+      detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null;
+    await waitForCampaignDetail(ctx, campaignId, cp7OpeningCommitted, "CP7 opening committed", 40_000);
     await element
       .locator(".play-ui .dock[data-reader-ready='true']")
       .waitFor({ state: "attached", timeout: 20_000 });
@@ -569,18 +530,11 @@ export async function runCp7ArtProof(ctx) {
     const hiddenNpcId = hiddenNpc.id;
     ctx.assertions?.record("cp7_art.creation", "pass");
     // Manual-proof isolation: the campaign document copied the staged Off default at creation.
-    const artAutoAtCreation = await ctx.api(
-      `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`,
-    );
-    assert.deepEqual(
-      [
-        artAutoAtCreation.status,
-        artAutoAtCreation.json?.artAuto?.paintAutomatically,
-        artAutoAtCreation.json?.artAuto?.claims,
-      ],
-      [200, false, []],
-      "CP7 campaign automatic painting is Off from creation with no claims",
-    );
+    const creationAuto = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
+    const autoCreate = creationAuto.json?.artAuto;
+    assert.equal(creationAuto.status, 200, "art-auto read at creation");
+    assert.equal(autoCreate?.paintAutomatically, false, "automatic painting Off from creation");
+    assert.deepEqual(autoCreate?.claims, [], "no automatic claims at creation");
 
     // Part 2: Settings shared Art foundation + real player/NPC owner link controls.
     await browserProof.openCampaignTab(page, "settings");
@@ -589,30 +543,25 @@ export async function runCp7ArtProof(ctx) {
       state: "attached",
       timeout: 15_000,
     });
-    await waitForCondition(
-      async () =>
-        element.evaluate(
-          (host, names) => {
-            const select = host.shadowRoot?.querySelector('[data-testid="settings-art-player-owner"]');
-            const options = [...(select?.querySelectorAll("option") ?? [])].map((opt) => opt.textContent);
-            return names.every((name) => options.includes(name));
-          },
-          [charA.name, persona.name],
-        ),
-      10_000,
-      "character and persona choices loaded into Settings select",
-    );
+    const characterAnd = async () =>
+      element.evaluate(
+        (host, names) => {
+          const select = host.shadowRoot?.querySelector('[data-testid="settings-art-player-owner"]');
+          const options = [...(select?.querySelectorAll("option") ?? [])].map((opt) => opt.textContent);
+          return names.every((name) => options.includes(name));
+        },
+        [charA.name, persona.name],
+      );
+    await waitForCondition(characterAnd, 10_000, "character and persona choices loaded into Settings select");
     // Hidden NPC never offered in Settings link controls.
-    assert.equal(
-      await element.locator(`[data-testid="settings-art-npc-row"][data-npc-id="${hiddenNpcId}"]`).count(),
-      0,
-      "unintroduced NPC has no link row in Settings",
-    );
-    assert.equal(
-      (await element.locator('[data-testid="settings-art-card"]').textContent())?.includes("Hooded stranger"),
-      false,
-      "hidden NPC name absent from Settings link controls",
-    );
+    const settingsArtNpcRow = await element
+      .locator(`[data-testid="settings-art-npc-row"][data-npc-id="${hiddenNpcId}"]`)
+      .count();
+    assert.equal(settingsArtNpcRow, 0, "unintroduced NPC has no link row in Settings");
+    const settingsArtCard = (
+      await element.locator('[data-testid="settings-art-card"]').textContent()
+    )?.includes("Hooded stranger");
+    assert.equal(settingsArtCard, false, "hidden NPC name absent from Settings link controls");
     assert.ok(
       (await element.locator('[data-testid="settings-art-cost-copy"]').textContent())?.includes(
         ART_REQUEST_COST_COPY,
@@ -649,16 +598,13 @@ export async function runCp7ArtProof(ctx) {
     const settingsIntro = (
       (await element.locator('[data-testid="settings-art-intro-copy"]').textContent()) ?? ""
     ).trim();
-    assert.equal(
-      settingsIntro.includes("art you choose"),
-      false,
-      "Settings copy makes no art-choice promise",
-    );
+    const settingsCopyMakesNo = settingsIntro.includes("art you choose");
+    assert.equal(settingsCopyMakesNo, false, "Settings copy makes no art-choice promise");
     assert.ok(settingsIntro.includes("Portraits come from linked characters and personas."));
-    assert.equal(
-      await element.locator('[data-testid="settings-art-player-owner"]').inputValue(),
-      ownerOptionValue({ kind: "persona", id: persona.id }),
-    );
+    const settingsArtPlayerOwner = await element
+      .locator('[data-testid="settings-art-player-owner"]')
+      .inputValue();
+    assert.equal(settingsArtPlayerOwner, ownerOptionValue({ kind: "persona", id: persona.id }));
     assert.equal(
       await element
         .locator(`[data-testid="settings-art-npc-row"][data-npc-id="${nerissaId}"]`)
@@ -675,12 +621,14 @@ export async function runCp7ArtProof(ctx) {
     await element
       .locator('[data-testid="settings-art-direction-over"]')
       .waitFor({ state: "visible", timeout: 5_000 });
-    assert.equal(
-      ((await element.locator('[data-testid="settings-art-direction-count"]').textContent()) ?? "").trim(),
-      "1001 / 1000",
-    );
+    const settingsArtDirectionCount = (
+      (await element.locator('[data-testid="settings-art-direction-count"]').textContent()) ?? ""
+    ).trim();
+    assert.equal(settingsArtDirectionCount, "1001 / 1000");
+    const settingsSaveDisabled = async () =>
+      await element.locator('[data-testid="settings-art-save"]').isDisabled();
     await waitForCondition(
-      async () => await element.locator('[data-testid="settings-art-save"]').isDisabled(),
+      settingsSaveDisabled,
       5_000,
       "Settings Save art settings disabled while Art direction over limit",
     );
@@ -740,27 +688,24 @@ export async function runCp7ArtProof(ctx) {
     const bramRow = () => element.locator(`[data-testid="settings-art-npc-row"][data-npc-id="${bram.id}"]`);
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charTemp.name });
     await element.locator('[data-testid="settings-art-save"]').click();
+    const bramTempLinkSaved = (d) =>
+      d.campaign.npcLinks?.[bram.id]?.id === charTemp.id && d.campaign.imageConnectionId === null;
     await waitForCampaignDetail(
       ctx,
       campaignId,
-      (d) => d.campaign.npcLinks?.[bram.id]?.id === charTemp.id && d.campaign.imageConnectionId === null,
+      bramTempLinkSaved,
       "server saved Bram link to temporary card",
       15_000,
     );
     const delCard = await ctx.api(`/api/characters/${encodeURIComponent(charTemp.id)}`, { method: "DELETE" });
-    assert.ok(
-      delCard.status === 200 || delCard.status === 204,
-      `delete temporary card HTTP ${delCard.status}`,
-    );
+    const deleteTemporaryCardHttp = delCard.status === 200 || delCard.status === 204;
+    assert.ok(deleteTemporaryCardHttp, `delete temporary card HTTP ${delCard.status}`);
     await openSettingsFresh();
     const expectedDeletedValue = ownerOptionValue({ kind: "character", id: charTemp.id });
-    await waitForCondition(
-      async () =>
-        (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) ===
-        expectedDeletedValue,
-      10_000,
-      "deleted owner value still selected in Bram link select",
-    );
+    const deletedOwner = async () =>
+      (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) ===
+      expectedDeletedValue;
+    await waitForCondition(deletedOwner, 10_000, "deleted owner value still selected in Bram link select");
     const deletedSelectedLabel = await bramRow()
       .locator('[data-testid="settings-art-npc-select"]')
       .evaluate((sel) => sel.selectedOptions[0]?.textContent ?? "");
@@ -786,13 +731,9 @@ export async function runCp7ArtProof(ctx) {
     // Link Bram first and save so Bram is linked and introduced on current head.
     await bramRow().locator('[data-testid="settings-art-npc-select"]').selectOption({ label: charB.name });
     const expectedBramValue = ownerOptionValue({ kind: "character", id: charB.id });
-    await waitForCondition(
-      async () =>
-        (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) ===
-        expectedBramValue,
-      5_000,
-      "Bram select holds staged link value before save",
-    );
+    const bramSelectHoldsStaged = async () =>
+      (await bramRow().locator('[data-testid="settings-art-npc-select"]').inputValue()) === expectedBramValue;
+    await waitForCondition(bramSelectHoldsStaged, 5_000, "Bram select holds staged link value before save");
     await element.locator('[data-testid="settings-art-save"]').click();
     await waitForCampaignDetail(
       ctx,
@@ -823,16 +764,10 @@ export async function runCp7ArtProof(ctx) {
     await element
       .locator('[data-testid="settings-art-direction"]')
       .fill("Staged direction during head change.");
-    assert.equal(
-      await element.locator('[data-testid="settings-art-direction"]').inputValue(),
-      "Staged direction during head change.",
-      "staged direction filled",
-    );
-    assert.equal(
-      await element.locator('[data-testid="settings-art-discard"]').isVisible(),
-      true,
-      "art draft dirty before head change",
-    );
+    const settingsArtDirection = await element.locator('[data-testid="settings-art-direction"]').inputValue();
+    assert.equal(settingsArtDirection, "Staged direction during head change.", "staged direction filled");
+    const settingsArtDiscard = await element.locator('[data-testid="settings-art-discard"]').isVisible();
+    assert.equal(settingsArtDiscard, true, "art draft dirty before head change");
     // External no-model correction makes Bram unintroduced at head while draft stays mounted and dirty.
     const beforeDirtyHead = await readCampaignDetail(ctx, campaignId);
     const dirtyCorr = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/corrections`, {
@@ -968,11 +903,9 @@ export async function runCp7ArtProof(ctx) {
       storyPitch: "A lone mooring story. [tavola-scripted:cp7-solo-quay]",
     });
     await selectNarratorViaSetupPicker(page, element);
-    await waitForCondition(
-      async () => !(await element.locator('[data-testid="setup-start"]').isDisabled()),
-      20_000,
-      "Solo campaign Setup Start enabled",
-    );
+    const soloCampaignSetupStart = async () =>
+      !(await element.locator('[data-testid="setup-start"]').isDisabled());
+    await waitForCondition(soloCampaignSetupStart, 20_000, "Solo campaign Setup Start enabled");
     const soloStarted = await browserProof.startTypedCampaignViaUi(page);
     const soloCampaignId = soloStarted.createBody.campaign.id;
     const soloOpeningTurnId = soloStarted.openingBody.turnId;
@@ -984,35 +917,32 @@ export async function runCp7ArtProof(ctx) {
       45_000,
     );
     provider.clearReplyOverride();
-    assert.ok(
-      (soloDetail.headTurn?.stateAfter?.npcs ?? []).every((npc) => npc.knownToPlayer === false),
-      "solo campaign head has no introduced people",
+    const soloCampaignHeadHas = (soloDetail.headTurn?.stateAfter?.npcs ?? []).every(
+      (npc) => npc.knownToPlayer === false,
     );
+    assert.ok(soloCampaignHeadHas, "solo campaign head has no introduced people");
     await browserProof.openCampaignTab(page, "settings");
     await element.locator('[data-testid="settings-art-card"]').scrollIntoViewIfNeeded();
     await element
       .locator('[data-testid="settings-art-npc-empty"]')
       .waitFor({ state: "visible", timeout: 15_000 });
-    assert.equal(
-      ((await element.locator('[data-testid="settings-art-npc-empty"]').textContent()) ?? "").trim(),
-      "No people have been introduced yet.",
-    );
+    const settingsArtNpcEmpty = (
+      (await element.locator('[data-testid="settings-art-npc-empty"]').textContent()) ?? ""
+    ).trim();
+    assert.equal(settingsArtNpcEmpty, "No people have been introduced yet.");
     assert.equal(await element.locator('[data-testid="settings-art-npc-row"]').count(), 0);
-    assert.equal(
-      (await element.locator('[data-testid="settings-art-card"]').textContent())?.includes("Solo Watcher"),
-      false,
-    );
+    const settingsArtCard2 = (
+      await element.locator('[data-testid="settings-art-card"]').textContent()
+    )?.includes("Solo Watcher");
+    assert.equal(settingsArtCard2, false);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await capture("cp7-settings-art-no-introduced-people-1440.png");
     // Back to main campaign Play: linked sprite/avatar art appears with imageConnectionId null and no model calls.
     watchConsole = true;
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () =>
-        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
-      15_000,
-      "Play reader ready after linking and Settings state checks",
-    );
+    const playReader = async () =>
+      (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(playReader, 15_000, "Play reader ready after linking and Settings state checks");
     const callsBeforeArtReads = provider.totalCalls();
     const artRouteResponse = await ctx.api(
       `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art?turnId=${encodeURIComponent(openingTurnId)}`,
@@ -1043,35 +973,25 @@ export async function runCp7ArtProof(ctx) {
       "linked NPC portrait loaded in Here & Now",
     );
     assert.equal(await bramBlock.locator("img").count(), 0, "original unlinked NPC has no image");
-    assert.equal(
-      await bramBlock.locator("button.figure-open").count(),
-      0,
-      "original unlinked NPC has no figure button",
-    );
-    assert.ok(
-      (await bramBlock.textContent())?.includes(bram.name),
-      "original unlinked NPC name shown as text",
-    );
+    const unlinkedFigureButtons = await bramBlock.locator("button.figure-open").count();
+    assert.equal(unlinkedFigureButtons, 0, "original unlinked NPC has no figure button");
+    const originalUnlinkedNpcName = (await bramBlock.textContent())?.includes(bram.name);
+    assert.ok(originalUnlinkedNpcName, "original unlinked NPC name shown as text");
     assert.ok((await nerissaBlock.textContent())?.includes(nerissa.name));
     // Player persona portrait shown in Here & Now header block.
-    await waitForCondition(
-      async () =>
-        element
-          .locator('[data-testid="here-player-portrait"] img')
-          .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth > 0)),
-      10_000,
-      "player persona portrait loaded",
-    );
+    const playerPersonaPortraitLoaded = async () =>
+      element
+        .locator('[data-testid="here-player-portrait"] img')
+        .evaluateAll((imgs) => imgs.some((img) => img.complete && img.naturalWidth > 0));
+    await waitForCondition(playerPersonaPortraitLoaded, 10_000, "player persona portrait loaded");
     await capture("cp7-linked-art-no-connection-1440.png");
     // Person portrait click opens figure lightbox over drawer with inert containment and focus restore.
     await nerissaBlock.locator("button.figure-open").click();
     const lightbox = element.locator('[data-testid="art-lightbox"]');
     await lightbox.waitFor({ state: "visible", timeout: 10_000 });
-    await waitForCondition(
-      async () => lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
-      10_000,
-      "lightbox portrait loaded",
-    );
+    const lightboxPortraitLoaded = async () =>
+      lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(lightboxPortraitLoaded, 10_000, "lightbox portrait loaded");
     assert.equal(
       await element.evaluate((host) => {
         const drawer = host.shadowRoot?.querySelector('[data-testid="play-drawer"]');
@@ -1171,12 +1091,9 @@ export async function runCp7ArtProof(ctx) {
     const freshPlay = async () => {
       await browserProof.reloadTavola(page);
       await openActiveCampaign(page, campaignId);
-      await waitForCondition(
-        async () =>
-          (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
-        20_000,
-        "Play reader ready after reload",
-      );
+      const playReaderReadyAfter = async () =>
+        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true";
+      await waitForCondition(playReaderReadyAfter, 20_000, "Play reader ready after reload");
     };
     blockSprite = true;
     await freshPlay();
@@ -1194,11 +1111,8 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "image error on sprite URL falls back to avatar URL",
     );
-    assert.equal(
-      await nerissaFresh.locator("button.figure-open").getAttribute("tabindex"),
-      "0",
-      "loaded portrait trigger is tabbable (tabIndex 0)",
-    );
+    const loadedPortraitTriggerIs = await nerissaFresh.locator("button.figure-open").getAttribute("tabindex");
+    assert.equal(loadedPortraitTriggerIs, "0", "loaded portrait trigger is tabbable (tabIndex 0)");
     await capture("cp7-image-error-fallback-avatar-1440.png");
     // Fallback-trigger lightbox: starts on currently shown avatar (never dead sprite), and still shows
     // honest no-image fallback when its remaining candidate also fails.
@@ -1209,14 +1123,11 @@ export async function runCp7ArtProof(ctx) {
       charA.avatarPath,
       "lightbox opens directly on trigger active avatar URL rather than failed sprite",
     );
-    await waitForCondition(
-      async () =>
-        lightbox
-          .locator('[data-testid="art-lightbox-img"]')
-          .evaluate((img) => img.complete && img.naturalWidth > 0),
-      10_000,
-      "fallback lightbox avatar image loaded",
-    );
+    const fallbackLightboxAvatarImage = async () =>
+      lightbox
+        .locator('[data-testid="art-lightbox-img"]')
+        .evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(fallbackLightboxAvatarImage, 10_000, "fallback lightbox avatar image loaded");
     await capture("cp7-fallback-trigger-lightbox-avatar-1440.png");
     blockAvatar = true;
     // Cache-busting query forces a real network request past Blink's in-memory image cache; route matches pathname.
@@ -1227,15 +1138,12 @@ export async function runCp7ArtProof(ctx) {
     await element
       .locator('[data-testid="art-lightbox-missing"]')
       .waitFor({ state: "visible", timeout: 10_000 });
-    assert.equal(
-      await lightbox.locator("img").count(),
-      0,
-      "lightbox renders no <img> once all candidates failed",
-    );
-    assert.equal(
-      ((await element.locator('[data-testid="art-lightbox-missing"]').textContent()) ?? "").trim(),
-      "Image unavailable.",
-    );
+    const lightboxRendersNoImg = await lightbox.locator("img").count();
+    assert.equal(lightboxRendersNoImg, 0, "lightbox renders no <img> once all candidates failed");
+    const artLightboxMissing = (
+      (await element.locator('[data-testid="art-lightbox-missing"]').textContent()) ?? ""
+    ).trim();
+    assert.equal(artLightboxMissing, "Image unavailable.");
     await capture("cp7-lightbox-honest-missing-1440.png");
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
@@ -1372,11 +1280,8 @@ export async function runCp7ArtProof(ctx) {
     // Part 4: Art Off -> zero images, zero initials, zero figure-open triggers, complete words-only view.
     await openLook(page, element);
     await element.locator('[data-testid="art-off"]').click();
-    await waitForCondition(
-      async () => (await element.locator(".play-ui").getAttribute("data-art")) === "off",
-      5_000,
-      "Art Off applied",
-    );
+    const artOffApplied = async () => (await element.locator(".play-ui").getAttribute("data-art")) === "off";
+    await waitForCondition(artOffApplied, 5_000, "Art Off applied");
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
     await openHereDrawer(page, element, openingTurnId);
@@ -1426,11 +1331,8 @@ export async function runCp7ArtProof(ctx) {
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
     await openLook(page, element);
     await element.locator('[data-testid="art-on"]').click();
-    await waitForCondition(
-      async () => (await element.locator(".play-ui").getAttribute("data-art")) === "on",
-      5_000,
-      "Art turned back on",
-    );
+    const artTurnedBackOn = async () => (await element.locator(".play-ui").getAttribute("data-art")) === "on";
+    await waitForCondition(artTurnedBackOn, 5_000, "Art turned back on");
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
     ctx.assertions?.record("cp7_art.art_off", "pass");
@@ -1483,21 +1385,15 @@ export async function runCp7ArtProof(ctx) {
         expectedHeadRequestId: detailBeforeLine.progress.headRequestId,
       },
     });
-    assert.equal(
-      lineCreate.status,
-      200,
-      `line B create HTTP ${lineCreate.status}: ${lineCreate.text.slice(0, 200)}`,
-    );
+    const createOk = lineCreate.status;
+    assert.equal(createOk, 200, `line B create HTTP ${lineCreate.status}: ${lineCreate.text.slice(0, 200)}`);
     const lineB = lineCreate.json?.line ?? lineCreate.json?.lines?.find((l) => l.name === "Lantern Line B");
     assert.ok(lineB?.id, "line B id returned");
     assert.equal(lineCreate.json?.activeLineId, lineB.id, "line B becomes active line");
     const detailOnLineB = await readCampaignDetail(ctx, campaignId);
     assert.equal(detailOnLineB.progress?.activeLineId, lineB.id, "stored active line is line B");
-    assert.equal(
-      detailOnLineB.progress?.headTurnId,
-      openingTurnId,
-      "line B head starts at fork opening Turn",
-    );
+    const lineBHeadStarts = detailOnLineB.progress?.headTurnId;
+    assert.equal(lineBHeadStarts, openingTurnId, "line B head starts at fork opening Turn");
     // Seed portrait assignment on npc:1 at lineATurnId, place painting for PLACE_KEY, raw link on hidden NPC.
     // The 120x200 three-quarter figure at openingTurnId is Nerissa's face on opening+line B chains and
     // leads her lightbox figureUrls; inserted first so the line A portrait still wins on its own line.
@@ -1618,11 +1514,9 @@ export async function runCp7ArtProof(ctx) {
     // Write line B Turn at same normalized place on the other line via UI (line B already active).
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
-      20_000,
-      "line B live page ready",
-    );
+    const lineBLivePage = async () =>
+      (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(lineBLivePage, 20_000, "line B live page ready");
     const beforeWrite = await readCampaignDetail(ctx, campaignId);
     assert.equal(beforeWrite.progress.activeLineId, lineB.id, "line B is active line before act");
     assert.equal(beforeWrite.progress.headTurnId, openingTurnId, "line B starts from opening fork");
@@ -1649,18 +1543,14 @@ export async function runCp7ArtProof(ctx) {
     // Play shows scene heading painting banner for line B and no portrait assignment from line A for npc:1 on line B.
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () => (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true",
-      20_000,
-      "line B reader ready for painting display",
-    );
+    const lineBReaderReady = async () =>
+      (await element.locator(".play-ui .dock").getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(lineBReaderReady, 20_000, "line B reader ready for painting display");
     const banner = element.locator('[data-testid="scene-art-feature"]');
     await banner.waitFor({ state: "visible", timeout: 20_000 });
-    await waitForCondition(
-      async () => banner.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
-      15_000,
-      "place painting banner image loaded in browser",
-    );
+    const placePaintingBannerImage = async () =>
+      banner.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(placePaintingBannerImage, 15_000, "place painting banner image loaded in browser");
     const nonOverlap = await banner.evaluate((node) => {
       const root = node.getRootNode();
       const br = node.getBoundingClientRect();
@@ -1671,34 +1561,26 @@ export async function runCp7ArtProof(ctx) {
       );
     });
     assert.equal(nonOverlap, true, "scene painting banner never covers prose");
-    assert.equal(
-      await banner.locator('.art-open-badge[aria-hidden="true"]').count(),
-      1,
-      "scene painting carries aria-hidden open badge",
-    );
+    const scenePaintingCarriesAria = await banner.locator('.art-open-badge[aria-hidden="true"]').count();
+    assert.equal(scenePaintingCarriesAria, 1, "scene painting carries aria-hidden open badge");
     // Line B portrait source (sprite, not the line A assignment) is pinned by art-host tests.
     // Lightbox open from scene banner + Escape focus restore.
     await banner.scrollIntoViewIfNeeded();
     await capture("cp7-cross-line-place-desktop-1440.png");
     await banner.click();
     await lightbox.waitFor({ state: "visible", timeout: 10_000 });
-    await waitForCondition(
-      async () => lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
-      10_000,
-      "scene lightbox painting loaded",
-    );
+    const sceneLightboxPaintingLoaded = async () =>
+      lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(sceneLightboxPaintingLoaded, 10_000, "scene lightbox painting loaded");
     await waitModalSettled(element, "art-lightbox");
     await capture("cp7-scene-lightbox-desktop-1440.png");
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
-    await waitForCondition(
-      async () =>
-        element.evaluate(
-          (host) => host.shadowRoot?.activeElement?.getAttribute("data-testid") === "scene-art-feature",
-        ),
-      5_000,
-      "scene lightbox Escape restores focus to scene painting banner",
-    );
+    const escFocus = async () =>
+      element.evaluate(
+        (host) => host.shadowRoot?.activeElement?.getAttribute("data-testid") === "scene-art-feature",
+      );
+    await waitForCondition(escFocus, 5_000, "scene lightbox Escape restores focus to scene painting banner");
     // Speaker faces beside attributed ready speaker labels (desktop): real ensured labels from speaker model.
     const lineBStorySelector = `article[data-turn-id="${lineBTurnId}"] .prose .tavola-story`;
     const plainBaseline = await element.evaluate((host, sel) => {
@@ -1743,12 +1625,9 @@ export async function runCp7ArtProof(ctx) {
     });
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () =>
-        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
-      20_000,
-      "Play reader ready for speaker face proof",
-    );
+    const playReaderReadyFor = async () =>
+      (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(playReaderReadyFor, 20_000, "Play reader ready for speaker face proof");
     await waitForCondition(
       async () =>
         element.evaluate((host, sel) => {
@@ -1837,18 +1716,12 @@ export async function runCp7ArtProof(ctx) {
       },
     );
     assert.equal(faceChecks.q1.faceCount, 1, "q1 known speaker has one face");
-    assert.equal(
-      faceChecks.q1.ariaLabel,
-      "View Nerissa Vale's portrait",
-      "face button names the portrait action",
-    );
+    const faceButtonNamesThe = faceChecks.q1.ariaLabel;
+    assert.equal(faceButtonNamesThe, "View Nerissa Vale's portrait", "face button names the portrait action");
     assert.equal(faceChecks.q1.hasOpenBadge, false, "speaker face carries no open badge");
     assert.equal(faceChecks.q1.tabIndex, "-1");
-    assert.equal(
-      faceChecks.q1.imgSrc,
-      expectedNerissaFaceUrl,
-      "q1 face uses same Turn's Nerissa portrait URL",
-    );
+    const q1FaceUsesSame = faceChecks.q1.imgSrc;
+    assert.equal(q1FaceUsesSame, expectedNerissaFaceUrl, "q1 face uses same Turn's Nerissa portrait URL");
     assert.equal(faceChecks.q1.imgLoaded, true);
     assert.equal(faceChecks.q1.width, 112, "desktop speaker face is r20 large width");
     assert.equal(faceChecks.q1.height, 140, "desktop speaker face is r20 large height");
@@ -1859,10 +1732,8 @@ export async function runCp7ArtProof(ctx) {
       [FIGURE_NATURAL.width, FIGURE_NATURAL.height],
       "desktop crop",
     );
-    assert.ok(
-      faceChecks.q1.faceTop <= faceChecks.q1.paragraphTop + 2,
-      `face starts at/above paragraph first line: ${JSON.stringify(faceChecks.q1)}`,
-    );
+    const faceStartsAt = faceChecks.q1.faceTop <= faceChecks.q1.paragraphTop + 2;
+    assert.ok(faceStartsAt, `face starts at/above paragraph first line: ${JSON.stringify(faceChecks.q1)}`);
     assert.equal(faceChecks.q2.faceCount, 0, "q2 unknown speaker suppresses its whole mixed paragraph");
     assert.equal(faceChecks.q3.faceCount, 0, "q3 known speaker cannot float beside q2's unknown speaker");
     assert.equal(faceChecks.totalProseFaces, 1, "one face per paragraph, not one per quote");
@@ -1873,11 +1744,8 @@ export async function runCp7ArtProof(ctx) {
       plainBaseline.texts,
       "labelled prose characters equal plain prose after labels removed",
     );
-    assert.deepEqual(
-      faceChecks.italics,
-      plainBaseline.italics,
-      "prose italics identical with speaker faces and labels",
-    );
+    const italics = faceChecks.italics;
+    assert.deepEqual(italics, plainBaseline.italics, "prose italics identical with speaker faces and labels");
     await element.locator('[data-testid="speaker-label-q1"]').evaluate((btn) => {
       btn.scrollIntoView({ block: "center", behavior: "instant" });
     });
@@ -1928,17 +1796,14 @@ export async function runCp7ArtProof(ctx) {
       await lightbox.locator('[data-testid="art-lightbox-img"]').evaluate((img) => {
         img.src = `${(img.getAttribute("src") || "").split("?")[0]}?cp7-walk=${Date.now()}`;
       });
-      await waitForCondition(
-        async () =>
-          lightbox
-            .locator('[data-testid="art-lightbox-img"]')
-            .evaluate(
-              (img, expected) => img.getAttribute("src") === expected && img.complete && img.naturalWidth > 0,
-              expectedSrc,
-            ),
-        10_000,
-        label,
-      );
+      const label2 = async () =>
+        lightbox
+          .locator('[data-testid="art-lightbox-img"]')
+          .evaluate(
+            (img, expected) => img.getAttribute("src") === expected && img.complete && img.naturalWidth > 0,
+            expectedSrc,
+          );
+      await waitForCondition(label2, 10_000, label);
     };
     const figurePathname = new URL(figureAssetUrl, ctx.engineBase).pathname;
     await walkLightbox(
@@ -1953,12 +1818,13 @@ export async function runCp7ArtProof(ctx) {
     );
     await page.unroute("**/*");
     await page.keyboard.press("Escape");
+    const faceEscapeRestores = async () =>
+      (await lightbox.count()) === 0 &&
+      (await element.evaluate((host) =>
+        Boolean(host.shadowRoot?.activeElement?.classList.contains("voice-face")),
+      ));
     await waitForCondition(
-      async () =>
-        (await lightbox.count()) === 0 &&
-        (await element.evaluate((host) =>
-          Boolean(host.shadowRoot?.activeElement?.classList.contains("voice-face")),
-        )),
+      faceEscapeRestores,
       5_000,
       "face lightbox Escape closes and restores focus to the face button",
     );
@@ -1968,17 +1834,14 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="speaker-label-q1"]').click();
     await element.locator('[data-testid="speaker-choices-q1"]').waitFor({ state: "visible", timeout: 5_000 });
     await element.locator('[data-testid="speaker-choice-q1-unknown"]').click();
-    await waitForCondition(
-      async () =>
-        (await element
-          .locator(`article[data-turn-id="${lineBTurnId}"] button.voice-face[data-q="1"]`)
-          .count()) === 0 &&
-        (await element
-          .locator(`article[data-turn-id="${lineBTurnId}"] [data-testid^="speaker-nameline-"]`)
-          .count()) === 1,
-      15_000,
-      "correcting q1 to unknown removes its name line entry and face",
-    );
+    const faceGone = async () =>
+      (await element
+        .locator(`article[data-turn-id="${lineBTurnId}"] button.voice-face[data-q="1"]`)
+        .count()) === 0 &&
+      (await element
+        .locator(`article[data-turn-id="${lineBTurnId}"] [data-testid^="speaker-nameline-"]`)
+        .count()) === 1;
+    await waitForCondition(faceGone, 15_000, "correcting q1 to unknown removes its name line entry and face");
     await element.locator('[data-testid="speaker-label-q1"]').click();
     await element.locator('[data-testid="speaker-choices-q1"]').waitFor({ state: "visible", timeout: 5_000 });
     await element.locator(`[data-testid="speaker-choice-q1-${nerissaId}"]`).click();
@@ -1996,11 +1859,8 @@ export async function runCp7ArtProof(ctx) {
       15_000,
       "correcting q1 back to Nerissa restores its name line entry and face",
     );
-    assert.equal(
-      provider.totalCalls(),
-      callsBeforeFaceCorr,
-      "speaker corrections beside faces make zero model calls",
-    );
+    const corrCalls = provider.totalCalls();
+    assert.equal(corrCalls, callsBeforeFaceCorr, "speaker corrections beside faces make zero model calls");
     // Phone 390x700: scene painting + speaker faces + Art Off + phone art-on Here & Now/presence/lightbox.
     await page.setViewportSize({ width: 390, height: 700 });
     await browserProof.waitForViewportSettled(page, 390, 700);
@@ -2009,18 +1869,13 @@ export async function runCp7ArtProof(ctx) {
     await banner.scrollIntoViewIfNeeded();
     watchConsole = true;
     const overflowPhone = await browserProof.measureTavolaOverflow(page);
-    assert.equal(
-      overflowPhone.ok,
-      true,
-      `phone art no horizontal overflow: ${JSON.stringify(overflowPhone)}`,
-    );
+    const phoneArtNo = overflowPhone.ok;
+    assert.equal(phoneArtNo, true, `phone art no horizontal overflow: ${JSON.stringify(overflowPhone)}`);
     const phoneBannerHeight = await banner
       .locator("img")
       .evaluate((img) => img.getBoundingClientRect().height);
-    assert.ok(
-      phoneBannerHeight >= 100 && phoneBannerHeight <= 200,
-      `phone banner height ${phoneBannerHeight}`,
-    );
+    const phoneBannerHeightPhonebanner = phoneBannerHeight >= 100 && phoneBannerHeight <= 200;
+    assert.ok(phoneBannerHeightPhonebanner, `phone banner height ${phoneBannerHeight}`);
     assert.equal(await banner.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-cross-line-place-phone-390x700.png");
     // Phone speaker face beside the attributed name line while labels and Art are On.
@@ -2062,11 +1917,8 @@ export async function runCp7ArtProof(ctx) {
       });
       await browserProof.waitForScrollSettled(page);
       const overflowZoom = await browserProof.measureTavolaOverflow(page);
-      assert.equal(
-        overflowZoom.ok,
-        true,
-        `speaker faces at 200% have no overflow: ${JSON.stringify(overflowZoom)}`,
-      );
+      const zoomOk = overflowZoom.ok;
+      assert.equal(zoomOk, true, `speaker faces at 200% have no overflow: ${JSON.stringify(overflowZoom)}`);
       speakerFaceZoom200 = await element.evaluate((host, turnId) => {
         const root = host.shadowRoot;
         const face = root?.querySelector(`article[data-turn-id="${turnId}"] .voice-face[data-q="1"]`);
@@ -2098,8 +1950,13 @@ export async function runCp7ArtProof(ctx) {
               ?.getBoundingClientRect().height ?? 0,
         };
       }, lineBTurnId);
+      const zoomFaceGeometry = [
+        speakerFaceZoom200.width,
+        speakerFaceZoom200.height,
+        speakerFaceZoom200.right <= 390,
+      ];
       assert.deepEqual(
-        [speakerFaceZoom200.width, speakerFaceZoom200.height, speakerFaceZoom200.right <= 390],
+        zoomFaceGeometry,
         [76, 95, true],
         "200% host text keeps the phone face 76x95 inside the viewport",
       );
@@ -2121,11 +1978,8 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="art-off"]').click();
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-    await waitForCondition(
-      async () => (await element.locator(".play-ui").getAttribute("data-art")) === "off",
-      5_000,
-      "Art Off on phone applied",
-    );
+    const artOffOnPhone = async () => (await element.locator(".play-ui").getAttribute("data-art")) === "off";
+    await waitForCondition(artOffOnPhone, 5_000, "Art Off on phone applied");
     const phoneArtOff = await element.evaluate((host) => {
       const ui = host.shadowRoot.querySelector(".play-ui");
       return {
@@ -2142,36 +1996,29 @@ export async function runCp7ArtProof(ctx) {
     await element.locator('[data-testid="art-on"]').click();
     await element.locator('[data-testid="drawer-close"]').click();
     await element.locator('[data-testid="play-drawer"]').waitFor({ state: "detached", timeout: 10_000 });
-    await waitForCondition(
-      async () => (await element.locator(".play-ui").getAttribute("data-art")) === "on",
-      5_000,
-      "Art turned back on phone after Art Off check",
-    );
+    const artTurnedBackOn2 = async () =>
+      (await element.locator(".play-ui").getAttribute("data-art")) === "on";
+    await waitForCondition(artTurnedBackOn2, 5_000, "Art turned back on phone after Art Off check");
     // Phone Art On: Here & Now portrait, figure lightbox and focus restore, presence chip portrait.
     await openHereDrawer(page, element, lineBTurnId);
     const phoneNerissa = element
       .locator(`[data-testid="here-now-panel"] [data-person-id="${nerissaId}"]`)
       .first();
-    await waitForCondition(
-      async () =>
-        phoneNerissa.evaluate((block) => {
-          const img = block.querySelector(".avatar img");
-          return Boolean(img && img.complete && img.naturalWidth > 0);
-        }),
-      15_000,
-      "phone Here & Now linked portrait loaded with Art On",
-    );
+    const phoneHereNowLinked = async () =>
+      phoneNerissa.evaluate((block) => {
+        const img = block.querySelector(".avatar img");
+        return Boolean(img && img.complete && img.naturalWidth > 0);
+      });
+    await waitForCondition(phoneHereNowLinked, 15_000, "phone Here & Now linked portrait loaded with Art On");
     assert.equal(await phoneNerissa.locator("button.figure-open").getAttribute("tabindex"), "0");
     assert.equal(await phoneNerissa.locator('.art-open-badge[aria-hidden="true"]').count(), 1);
     await capture("cp7-phone-art-on-here-now-390x700.png");
     await phoneNerissa.locator("button.figure-open").click();
     await lightbox.waitFor({ state: "visible", timeout: 10_000 });
     await waitModalSettled(element, "art-lightbox");
-    await waitForCondition(
-      async () => lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0),
-      10_000,
-      "phone figure lightbox portrait loaded",
-    );
+    const phoneFigureLightboxPortrait = async () =>
+      lightbox.locator("img").evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(phoneFigureLightboxPortrait, 10_000, "phone figure lightbox portrait loaded");
     assert.equal(
       await element.evaluate((host) => {
         const drawer = host.shadowRoot?.querySelector('[data-testid="play-drawer"]');
@@ -2183,14 +2030,9 @@ export async function runCp7ArtProof(ctx) {
     await capture("cp7-phone-figure-lightbox-390x700.png");
     await page.keyboard.press("Escape");
     await lightbox.waitFor({ state: "detached", timeout: 10_000 });
-    await waitForCondition(
-      async () =>
-        element.evaluate((host) =>
-          Boolean(host.shadowRoot?.activeElement?.classList.contains("figure-open")),
-        ),
-      5_000,
-      "phone figure lightbox Escape restores focus to portrait trigger",
-    );
+    const escBack = async () =>
+      element.evaluate((host) => Boolean(host.shadowRoot?.activeElement?.classList.contains("figure-open")));
+    await waitForCondition(escBack, 5_000, "phone figure lightbox Escape restores focus to portrait trigger");
     await closeModalIfOpen(page, "play-drawer", "drawer-close");
     await element
       .locator(".presence-chip")
@@ -2232,12 +2074,9 @@ export async function runCp7ArtProof(ctx) {
     provider.clearSpeakerReply();
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () =>
-        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
-      20_000,
-      "Play reader ready after speaker labels Off",
-    );
+    const playReaderReadyAfter2 = async () =>
+      (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(playReaderReadyAfter2, 20_000, "Play reader ready after speaker labels Off");
     const unlabelledAfterOff = await element.evaluate(
       (host, args) => {
         const root = host.shadowRoot;
@@ -2250,11 +2089,8 @@ export async function runCp7ArtProof(ctx) {
       { sel: lineBStorySelector },
     );
     assert.equal(unlabelledAfterOff.facesInPlayUi, 0, "no speaker faces remain when speaker labels Off");
-    assert.equal(
-      unlabelledAfterOff.storyHtml,
-      plainBaseline.html,
-      "unlabelled prose DOM byte-for-byte unchanged",
-    );
+    const unlabelledProseDomByte = unlabelledAfterOff.storyHtml;
+    assert.equal(unlabelledProseDomByte, plainBaseline.html, "unlabelled prose DOM byte-for-byte unchanged");
     ctx.assertions?.record("cp7_art.cross_line", "pass");
     // Correction-head art: base display Turn ID aliases to correction head art source (explicit assignment + linked art).
     // Base-Turn non-leak is pinned by tests/art-host.test.mjs ("correction head ...
@@ -2287,12 +2123,9 @@ export async function runCp7ArtProof(ctx) {
     );
     await browserProof.reloadTavola(page);
     await openActiveCampaign(page, campaignId);
-    await waitForCondition(
-      async () =>
-        (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true",
-      20_000,
-      "Play reader ready after correction introducing hidden NPC",
-    );
+    const playReader2 = async () =>
+      (await element.locator(".play-ui .dock").first().getAttribute("data-reader-ready")) === "true";
+    await waitForCondition(playReader2, 20_000, "Play reader ready after correction introducing hidden NPC");
     // Find hidden NPC index in base story Turn's own hereNow list, then open Person drawer from base stream margin
     // (Person drawer projects correction hereNow onto base display Turn id -> must fetch art under correction head id).
     const readerPage = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
@@ -2326,10 +2159,10 @@ export async function runCp7ArtProof(ctx) {
       5_000,
       "Person drawer keeps base display Turn id while showing corrected person",
     );
-    assert.ok(
-      ((await personDrawer.locator("h4").textContent()) ?? "").includes(hiddenNpc.name),
-      "Person drawer shows correction-introduced name",
+    const personDrawerShowsCorrection = ((await personDrawer.locator("h4").textContent()) ?? "").includes(
+      hiddenNpc.name,
     );
+    assert.ok(personDrawerShowsCorrection, "Person drawer shows correction-introduced name");
     await waitForCondition(
       async () =>
         personDrawer.evaluate((panel, expectedSrc) => {
@@ -2413,11 +2246,8 @@ export async function runCp7ArtProof(ctx) {
       403,
       "non-media package art route refuses <img>-style access (no admin secret or CSRF header) on admin-only loopback",
     );
-    assert.equal(
-      adminRouteChecks.mediaImg.ok,
-      true,
-      "media:true art <img> loads without admin secret on admin-only device",
-    );
+    const mediaTrueArt = adminRouteChecks.mediaImg.ok;
+    assert.equal(mediaTrueArt, true, "media:true art <img> loads without admin secret on admin-only device");
     assert.ok(adminRouteChecks.mediaImg.width > 0);
     assert.equal(adminRouteChecks.linkedAvatarImg.ok, true, "linked avatar <img> loads on admin-only device");
     assert.equal(adminRouteChecks.linkedSpriteImg.ok, true, "linked sprite <img> loads on admin-only device");
@@ -2433,14 +2263,11 @@ export async function runCp7ArtProof(ctx) {
     await adminElement
       .locator('[data-testid="scene-art-feature"] img')
       .waitFor({ state: "attached", timeout: 25_000 });
-    await waitForCondition(
-      async () =>
-        adminElement
-          .locator('[data-testid="scene-art-feature"] img')
-          .evaluate((img) => img.complete && img.naturalWidth > 0),
-      15_000,
-      "admin place painting <img> loaded",
-    );
+    const adminPlacePaintingImg = async () =>
+      adminElement
+        .locator('[data-testid="scene-art-feature"] img')
+        .evaluate((img) => img.complete && img.naturalWidth > 0);
+    await waitForCondition(adminPlacePaintingImg, 15_000, "admin place painting <img> loaded");
     await openHereDrawer(adminPage, adminElement, correctionIntroTurnId);
     await adminElement.locator('[data-testid="scene-art-feature"]').first().scrollIntoViewIfNeeded();
     await waitForCondition(
@@ -2473,21 +2300,11 @@ export async function runCp7ArtProof(ctx) {
     ctx.assertions?.record("cp7_art.admin_media", "pass");
     provider.clearReplyOverride();
     // Manual-proof isolation: the whole manual proof ran with automatic painting Off.
-    const artAutoAtEnd = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
-    assert.deepEqual(
-      [
-        artAutoAtEnd.status,
-        artAutoAtEnd.json?.artAuto?.paintAutomatically,
-        artAutoAtEnd.json?.artAuto?.claims,
-      ],
-      [200, false, []],
-      "manual proof kept automatic painting Off and created no automatic claims",
-    );
-    results.manualArtAutoIsolation = {
-      paintAutomatically: false,
-      claims: 0,
-      defaultStagedOffBeforeCreation: true,
-    };
+    const endAuto = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
+    const autoEnd = endAuto.json?.artAuto;
+    assert.equal(endAuto.status, 200, "art-auto read at proof end");
+    assert.equal(autoEnd?.paintAutomatically, false, "manual proof kept automatic painting Off");
+    assert.deepEqual(autoEnd?.claims, [], "manual proof created no automatic claims");
     assert.deepEqual(pageErrors, [], "zero page errors across CP7 proof");
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
     results.summary =
@@ -2549,15 +2366,10 @@ export async function runCp7ArtProof(ctx) {
   } finally {
     provider.clearReplyOverride();
     provider.clearSpeakerReply();
-    try {
-      await restoreTavolaSettings(ctx, settingsSnapshot);
-    } catch (restoreError) {
+    await restoreTavolaSettings(ctx, settingsSnapshot).catch((restoreError) => {
       if (!proofError) throw restoreError;
-      console.error(
-        "CP7 settings restore failed:",
-        restoreError instanceof Error ? restoreError.message : restoreError,
-      );
-    }
+      console.error("CP7 settings restore failed:", restoreError);
+    });
     if (adminContext) await adminContext.close().catch(() => undefined);
     await cp7Context.close().catch(() => undefined);
     watchConsole = false;
@@ -2614,15 +2426,11 @@ export async function setupCp8ArtFoundation(ctx) {
       treatAsLocalEndpoint: true,
     },
   });
-  assert.ok(
-    accountRes.status === 200 || accountRes.status === 201,
-    `foundation image account HTTP ${accountRes.status}: ${accountRes.text.slice(0, 300)}`,
-  );
+  const acctHttp = accountRes.status === 200 || accountRes.status === 201;
+  assert.ok(acctHttp, `foundation image account HTTP ${accountRes.status}: ${accountRes.text.slice(0, 300)}`);
   const imageAccountId = accountRes.json?.account?.id;
-  assert.ok(
-    typeof imageAccountId === "string" && imageAccountId.length > 0,
-    "foundation image account id created",
-  );
+  const foundationImageAccountId = typeof imageAccountId === "string" && imageAccountId.length > 0;
+  assert.ok(foundationImageAccountId, "foundation image account id created");
   const imageRowRes = await ctx.api("/api/connections", {
     method: "POST",
     body: {
@@ -2634,10 +2442,8 @@ export async function setupCp8ArtFoundation(ctx) {
       accountId: imageAccountId,
     },
   });
-  assert.ok(
-    imageRowRes.status === 200 || imageRowRes.status === 201,
-    `foundation image row HTTP ${imageRowRes.status}: ${imageRowRes.text.slice(0, 200)}`,
-  );
+  const rowHttp = imageRowRes.status === 200 || imageRowRes.status === 201;
+  assert.ok(rowHttp, `foundation image row HTTP ${imageRowRes.status}: ${imageRowRes.text.slice(0, 200)}`);
   const imageRowId = imageRowRes.json?.id;
   assert.ok(typeof imageRowId === "string" && imageRowId.length > 0, "foundation image model row id");
   // One character card with an uploaded avatar plus one saved sprite file.
@@ -2671,27 +2477,21 @@ export async function setupCp8ArtFoundation(ctx) {
     const started = await browserProof.startTypedCampaignViaUi(page);
     const campaignId = started.createBody.campaign.id;
     const openingTurnId = started.openingBody.turnId;
-    await waitForCampaignDetail(
-      ctx,
-      campaignId,
-      (detail) => detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null,
-      "CP8 foundation opening committed",
-      40_000,
-    );
+    const cp8Foundation = (detail) =>
+      detail.progress?.headTurnId === openingTurnId && detail.progress?.inflightJobId === null;
+    await waitForCampaignDetail(ctx, campaignId, cp8Foundation, "CP8 foundation opening committed", 40_000);
     // The scripted opening carries known NPCs and one hidden NPC, all present in the opening scene.
     const detail = await readCampaignDetail(ctx, campaignId);
-    // Manual-proof isolation (item 2 C4): per-campaign automatic painting Off by direct
-    // API fixture setup with the current CAS, before the proof selects the Image connection.
-    const artAutoRead = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`);
-    const artAutoOff = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`, {
+    // Manual-proof isolation (item 2 C4): per-campaign automatic painting Off by direct API
+    // fixture setup with the current CAS, before the proof selects the Image connection.
+    const artAutoUrl = `/api/tavola/campaigns/${encodeURIComponent(campaignId)}/art-auto`;
+    const artAutoRead = await ctx.api(artAutoUrl);
+    const artAutoOff = await ctx.api(artAutoUrl, {
       method: "PUT",
       body: { expectedRevision: artAutoRead.json?.revision, paintAutomatically: false, stopped: null },
     });
-    assert.deepEqual(
-      [artAutoOff.status, artAutoOff.json?.artAuto?.paintAutomatically],
-      [200, false],
-      "foundation campaign automatic painting Off before the Image connection is selected",
-    );
+    assert.equal(artAutoOff.status, 200, "foundation art-auto Off write");
+    assert.equal(artAutoOff.json?.artAuto?.paintAutomatically, false, "foundation automatic painting Off");
     const openingNpcs = detail.headTurn?.stateAfter?.npcs ?? [];
     const linked = openingNpcs.find((npc) => npc.name === "Nerissa Vale" && npc.knownToPlayer === true);
     const hidden = openingNpcs.find((npc) => npc.knownToPlayer === false);
@@ -2724,20 +2524,19 @@ export async function setupCp8ArtFoundation(ctx) {
     );
     assert.equal(corr.json?.status, "committed");
     const correctionIntroTurnId = corr.json.turnId;
-    assert.ok(
-      typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== openingTurnId,
-      "foundation correction created a new head Turn",
-    );
+    const foundationCorrectionCreatedA =
+      typeof correctionIntroTurnId === "string" && correctionIntroTurnId !== openingTurnId;
+    assert.ok(foundationCorrectionCreatedA, "foundation correction created a new head Turn");
     // The base display Turn is the latest non-correction Turn on the main
     // line; verify the introduced person is present in its own hereNow.
     const reader = await ctx.api(`/api/tavola/campaigns/${encodeURIComponent(campaignId)}/reader`);
     assert.equal(reader.status, 200, "foundation reader status");
     const baseRow = (reader.json.turns ?? []).find((turn) => turn.id === openingTurnId);
     assert.ok(baseRow, "foundation opening Turn present in the reader");
-    assert.ok(
-      (baseRow.hereNow?.people ?? []).some((person) => person.id === hidden.id),
-      "introduced person present in the base Turn hereNow",
+    const introducedPersonPresentIn = (baseRow.hereNow?.people ?? []).some(
+      (person) => person.id === hidden.id,
     );
+    assert.ok(introducedPersonPresentIn, "introduced person present in the base Turn hereNow");
     return {
       campaignId,
       cardId: card.id,
