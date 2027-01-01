@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.3
+
+This release fixes setup recovery, Say Ideas, NPC names and status, story-end Ideas, and prompt wording. It includes everything from 0.4.2.
+
+### Setup and openings
+
+- Setup keeps a finished Story pitch review when you leave and return.
+- A failed or interrupted opening keeps its reason and approved pitch. **Start the opening again** retries it.
+
+### Say Ideas and people
+
+- Spoken Say Ideas stay Say in the fixed ask, tell, and say cases that look like commands.
+- An NPC rename cannot duplicate another active NPC name.
+- Free-text NPC status no longer hides a present person. Only inactive, gone, or closed status counts as inactive. Fallback Ideas do not address dead or gone people.
+
+### Story end and prompts
+
+- A live story-end card hides the finished story's Ideas.
+- Records prompts state the NPC status values and ask for the live thread id on quest create and update.
+- World resolution asks for a concrete act and a visible result, not only waiting or tension. Your action and choice stay protected.
+
+**Save compatibility:** This release uses package version 0.4.3. It keeps save version 16 and backup format 16, the same as 0.4.2. Campaigns and backups from 0.4.2 keep working.
+
+Campaigns and backups from 0.3.0-beta.12 (save version 15) and all older versions remain unsupported. Old campaigns show as unsupported with a Remove action. Tavola refuses old backups, and the import writes nothing. There is no migration.
+
 ## 0.4.2
 
 This release adds automatic painting, book-style speaker names, and one- or two-image portraits. It also fixes how the play screen follows your reading and writing. It includes everything from 0.4.1.
