@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import * as browserProof from "../browser-proof.mjs";
+import { captureFlowFailure } from "../harness/failure.mjs";
 import {
   createUiHelpers,
   ensureBrowserPage,
@@ -1033,16 +1034,8 @@ export async function runResponsiveStep(ctx) {
     });
     await zoomPage.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await browserProof.ensureTavolaOpen(zoomPage);
-    const zoomShellElement = zoomPage.locator("marinara-capability-tavola").first();
-    // If the play view auto-opened after reload, leave through Menu > All campaigns.
-    const menuButton = zoomShellElement.locator('[data-testid="menu-button"]');
-    if (await menuButton.isVisible().catch(() => false)) {
-      await menuButton.click();
-      const allCampaigns = zoomShellElement.locator('[data-testid="menu-campaigns"]');
-      await allCampaigns.waitFor({ state: "visible", timeout: 15_000 });
-      await allCampaigns.click();
-    }
-    await browserProof.waitForList(zoomPage);
+    // backToCampaigns waits out the post-reload loading fallback before navigating.
+    await browserProof.backToCampaigns(zoomPage);
     await browserProof.closeMobileSidebar(zoomPage);
     const rootFontSize = await zoomPage.evaluate(() => getComputedStyle(document.documentElement).fontSize);
     assert.equal(rootFontSize, "34px", "200% host text size sets the root font size to 34px");
@@ -1234,6 +1227,9 @@ export async function runResponsiveStep(ctx) {
       readingAt200,
       ...zoomCheck,
     };
+  } catch (error) {
+    await captureFlowFailure(ctx, "responsive zoom proof", error);
+    throw error;
   } finally {
     if (zoomContext) await zoomContext.close().catch(() => undefined);
     await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
