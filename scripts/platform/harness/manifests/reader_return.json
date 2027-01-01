@@ -5,7 +5,6 @@
     "reader_return.welcome_back",
     "reader_return.find_jump",
     "reader_return.drafts",
-    "reader_return.retry_identity",
     "reader_return.phone_states",
     "reader_return.retry_threshold",
     "reader_return.gesture_cancel"

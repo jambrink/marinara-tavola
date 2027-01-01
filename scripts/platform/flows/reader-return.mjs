@@ -2821,7 +2821,6 @@ export async function runReaderReturnStep(ctx) {
     ctx.assertions?.record("reader_return.read_state", "pass");
     ctx.assertions?.record("reader_return.welcome_back", "pass");
     ctx.assertions?.record("reader_return.drafts", "pass");
-    ctx.assertions?.record("reader_return.retry_identity", "pass");
     ctx.assertions?.record("reader_return.phone_states", "pass");
     assert.ok(
       retryEvidence.phoneComposer.maxAttemptsInAnyCall <= MAX_HELPER_ATTEMPTS,

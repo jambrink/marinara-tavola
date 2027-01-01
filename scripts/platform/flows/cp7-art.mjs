@@ -376,10 +376,6 @@ export async function runCp7ArtProof(ctx) {
     library: "persona",
     rgb: [128, 74, 176],
   });
-  const charTemp = await createCardWithAvatar(ctx, {
-    name: "CP7 Temporary Owner Card",
-    rgb: [70, 150, 160],
-  });
   await writeCharacterSprite(ctx, charA.id);
   const cp7Context = await ctx.browser.newContext({
     viewport: { width: 1440, height: 900 },

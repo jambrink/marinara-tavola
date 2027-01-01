@@ -164,73 +164,63 @@ async function runTouchFocusSitesProof(ctx, captureOn, finite) {
       value: { p: pAfterBranch, focus: afterBranch },
     });
 
-    // Restore the original line, then branch from the chapter-end Turn (the
-    // last Turn on the earlier page, which carries the chapter card). A branched
-    // line tips at its branch point, so branching from the chapter-end Turn
-    // makes the live page show the chapter-end card and Turn the page is
-    // guaranteed to be available. This makes the Turn-the-page focus assertion
-    // unconditional.
-    {
-      const restoreChip = touchElement.locator('[data-testid="line-chip"]');
-      await restoreChip.click();
-      await touchElement
-        .locator('[data-testid="lines-panel"]')
-        .waitFor({ state: "visible", timeout: 10_000 });
-      await touchElement.locator(`[data-testid="line-row"][data-line-id="${originalActiveLineId}"]`).click();
-      await touchElement
-        .locator('[data-testid="lines-panel"]')
-        .waitFor({ state: "detached", timeout: 10_000 });
-      await waitForCondition(
-        async () => {
-          const d = await readCampaignDetail(ctx, finite.campaignId);
-          return d.progress?.activeLineId === originalActiveLineId;
-        },
-        10_000,
-        "original line restored before chapter-end branch",
-      );
+    // Restore the original line, then branch from the earlier page's
+    // chapter-end Turn (the fixture aftermath Turn that carries chapterCard).
+    // The branch tip is that chapter-end Turn, so the branch is a live
+    // chapter-card page where turn-page-button renders; activate it and
+    // assert the touch focus rule without a conditional guard.
+    const chapterEndTurnId = pageTurnIds[pageTurnIds.length - 1];
+    assert.ok(
+      chapterEndTurnId && chapterEndTurnId !== midTurnId,
+      "earlier page ends with a chapter-end Turn",
+    );
+    const restoreLineChip = touchElement.locator('[data-testid="line-chip"]');
+    await restoreLineChip.waitFor({ state: "visible", timeout: 10_000 });
+    await restoreLineChip.click();
+    await touchElement.locator('[data-testid="lines-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+    const restoreOriginalRow = touchElement.locator(
+      `[data-testid="line-row"][data-line-id="${originalActiveLineId}"]`,
+    );
+    await restoreOriginalRow.waitFor({ state: "visible", timeout: 10_000 });
+    await restoreOriginalRow.click();
+    await touchElement.locator('[data-testid="lines-panel"]').waitFor({ state: "detached", timeout: 10_000 });
+    await waitForCondition(
+      async () => {
+        const d = await readCampaignDetail(ctx, finite.campaignId);
+        return d.progress?.activeLineId === originalActiveLineId;
+      },
+      10_000,
+      "original line restored as active before Turn the page branch",
+    );
+    await waitForCondition(
+      async () => (await touchElement.locator(".play-ui .recap .chap-btn").count()) >= 2,
+      15_000,
+      "restored line reader loaded multiple chapters",
+    );
+    await touchElement.locator('[data-testid="your-story-button"]').click();
+    await touchElement.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+    await touchElement
+      .locator(`[data-testid="play-drawer"] .chap-btn[data-chapter-key="${firstChapterKey}"]`)
+      .click();
+    await touchElement.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+    const chapterEndArticle = touchElement.locator(`.play-ui article[data-turn-id="${chapterEndTurnId}"]`);
+    await chapterEndArticle.waitFor({ state: "visible", timeout: 10_000 });
+    await touchElement
+      .locator('.play-ui [data-testid="chapter-card"]')
+      .waitFor({ state: "visible", timeout: 10_000 });
+    await chapterEndArticle.locator(".then-link").click();
+    await touchElement.locator('[data-testid="play-drawer"]').waitFor({ state: "visible", timeout: 10_000 });
+    await touchElement.locator('[data-testid="branch-from-turn-button"]').click();
+    await touchElement.locator('[data-testid="branch-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+    await touchElement.locator('[data-testid="branch-name-input"]').fill("Touch focus chapter end line");
+    await touchElement.locator('[data-testid="branch-start"]').click();
+    await touchElement
+      .locator('[data-testid="branch-panel"]')
+      .waitFor({ state: "detached", timeout: 15_000 });
 
-      // Navigate back to the first chapter page.
-      await touchElement.locator('[data-testid="your-story-button"]').click();
-      await touchElement
-        .locator('[data-testid="play-drawer"]')
-        .waitFor({ state: "visible", timeout: 10_000 });
-      await touchElement
-        .locator(`[data-testid="play-drawer"] .chap-btn[data-chapter-key="${firstChapterKey}"]`)
-        .click();
-      await touchElement.locator('[data-testid="page-bar"]').waitFor({ state: "visible", timeout: 10_000 });
-      await touchElement
-        .locator(".play-ui article[data-turn-id]")
-        .first()
-        .waitFor({ state: "visible", timeout: 10_000 });
-
-      // Branch from the chapter-end Turn via its Here/Now drawer.
-      const chapterEndTurnIds = await touchElement
-        .locator(".play-ui article[data-turn-id]")
-        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-turn-id")));
-      const chapterEndTurnId = chapterEndTurnIds[chapterEndTurnIds.length - 1];
-      assert.ok(chapterEndTurnId, "earlier page has a last Turn as chapter-end branch target");
-
-      await touchElement.locator(`.play-ui article[data-turn-id="${chapterEndTurnId}"] .then-link`).click();
-      await touchElement
-        .locator('[data-testid="play-drawer"]')
-        .waitFor({ state: "visible", timeout: 10_000 });
-      await touchElement.locator('[data-testid="branch-from-turn-button"]').click();
-      await touchElement
-        .locator('[data-testid="branch-panel"]')
-        .waitFor({ state: "visible", timeout: 10_000 });
-      await touchElement.locator('[data-testid="branch-name-input"]').fill("Touch focus chapter end line");
-      await touchElement.locator('[data-testid="branch-start"]').click();
-      await touchElement
-        .locator('[data-testid="branch-panel"]')
-        .waitFor({ state: "detached", timeout: 15_000 });
-    }
-
-    // The branched line tips at the chapter-end Turn, so the live page shows
-    // the chapter-end card. Turn the page must be visible; fail if it is not.
     const turnPageBtn = touchElement.locator('[data-testid="turn-page-button"]');
     await turnPageBtn.waitFor({ state: "visible", timeout: 15_000 });
     evidence.checks.push({ name: "touch-turn-page-available", value: true });
-
     // Blur first so we can prove the activation itself moves focus.
     await touchElement.evaluate((host) => {
       const active = host.shadowRoot?.activeElement;
