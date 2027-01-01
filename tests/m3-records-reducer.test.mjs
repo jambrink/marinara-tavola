@@ -15,6 +15,7 @@ import { fitSnapshotToBudget } from "../src/core/budget.ts";
 import { canonicalJson, canonicalJsonLength, codePointLength } from "../src/core/canonical.ts";
 import { validateTurnDocument } from "../src/core/turn.ts";
 import { applyCorrection } from "../src/core/correction.ts";
+import { isSayCommand } from "../src/core/text.ts";
 import { sha256 } from "./hash.mjs";
 import { actOutcome, checkTierFields, openingOutcome } from "./core-helpers.mjs";
 
@@ -129,6 +130,13 @@ function reduceActRaw(parent, raw, options = {}) {
 
 // ---------------------------------------------------------------------------
 // Records normalization (one parameterized suite)
+
+test("spoken Say Ideas that start with ask, tell, or say keep Say", () => {
+  const say = ["Tell me the way.", "Tell us the plan.", "Say: yes.", "Say the word?", "Say it plain: yes."];
+  const commands = ["Tell you what.", "Ask Marsha your question.", "Say you want them.", "Ask the ferryman."];
+  assert.deepEqual(say.map(isSayCommand), [false, false, false, false, false]);
+  assert.deepEqual(commands.map(isSayCommand), [true, true, true, true]);
+});
 
 test("Records normalization applies bounded deterministic changes with GM-only notices", () => {
   const cases = [

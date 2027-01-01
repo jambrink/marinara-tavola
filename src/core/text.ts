@@ -359,7 +359,16 @@ export function stripOneWrappingQuotePair(value: string): string {
   return trimmed;
 }
 
+const SAY_COMMAND_OPENER = /^(?:ask|tell|say)\s/iu;
+const ADDRESSED_OPENER = /^(?:ask|tell)\s+(?:me|us)\b/iu;
+const DIRECT_SPEECH_MARK = /[?:]/u;
+
+// A Say Idea that starts with ask, tell, or say is only a command when it has
+// no direct-speech mark. A question mark, a colon, or an ask or tell directed
+// to me or us marks spoken words, so that text keeps the Say kind.
 export function isSayCommand(value: string): boolean {
   const trimmed = value.trim();
-  return /^(?:ask|tell|say)\s/iu.test(trimmed);
+  if (!SAY_COMMAND_OPENER.test(trimmed)) return false;
+  if (DIRECT_SPEECH_MARK.test(trimmed)) return false;
+  return !ADDRESSED_OPENER.test(trimmed);
 }
