@@ -227,9 +227,12 @@ import { paintingSavedAnnouncement } from "../art/paint-flow.ts";
 import { measurePaintingOnce, type PaintingGrade } from "../art/painting-grade.ts";
 import { autoTargetKey, type AutoPaintContext } from "../art/auto-controller.ts";
 import {
+  autoArtAssetIds,
+  autoArtViewAssetKey,
   autoArtViewForHeadTurn,
   autoHeadTurnForContext,
-  readingAnchorScrollCompensationPx,
+  autoScrollCompDecision,
+  type AutoScrollCompCapture,
   type AutoStatusAction,
 } from "../art/auto-plan.ts";
 import type { AutoPaintRootValue } from "../art/auto-root.ts";
@@ -873,6 +876,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const [lightboxView, setLightboxView] = useState<ArtLightboxView | null>(null);
   const [paintTarget, setPaintTarget] = useState<PaintDialogTarget | null>(null);
   const [paintSession, setPaintSession] = useState(0);
+  // The controller-owned review dialog view (opened only from the quiet
+  // status-line action or the target Paint control; see openAutoReview).
+  const [autoReviewOpen, setAutoReviewOpen] = useState(false);
   const lightboxOpen = lightboxView !== null;
   const paintOpen = paintTarget !== null;
   const lightboxShown = lightboxOpen && lookPrefs.art && !paintOpen;
@@ -889,7 +895,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
   const inertFlags = useOverlayInert({
     drawerOpen,
-    lightboxOpen: lightboxShown || paintOpen,
+    lightboxOpen: lightboxShown || paintOpen || autoReviewOpen,
     layoutRef,
     drawerRef: drawerNodeRef,
     drawerTriggerRef,
@@ -918,7 +924,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     // While a drawer or lightbox modal owns focus (and layout is inert), the
     // reveal still announces below but never moves focus out of the modal.
     const focusLost =
-      !drawerOpen && !lightboxOpen && !paintOpen && !focusInsideRoot && !focusElsewhereInDocument;
+      !drawerOpen &&
+      !lightboxOpen &&
+      !paintOpen &&
+      !autoReviewOpen &&
+      !focusInsideRoot &&
+      !focusElsewhereInDocument;
     if (focusLost) {
       const article = scrollRef.current?.querySelector<HTMLElement>(
         `article[data-turn-id="${CSS.escape(targetId)}"]`,
@@ -935,7 +946,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     if (!turn) return;
     const result = resultAnnouncementForTurn(turn, allTurns);
     if (result) onAnnounce(result);
-  }, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen]);
+  }, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen, autoReviewOpen]);
 
   // Keep focus inside the drawer when navigating its internal stack. A child
   // view that focused its own input on mount keeps that focus.
@@ -946,7 +957,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       drawerStack.length !== drawerDepthRef.current &&
       drawerDepthRef.current > 0 &&
       !lightboxOpen &&
-      !paintOpen
+      !paintOpen &&
+      !autoReviewOpen
     ) {
       const rootNode = drawerNodeRef.current?.getRootNode();
       const active = rootNode instanceof ShadowRoot ? rootNode.activeElement : document.activeElement;
@@ -958,7 +970,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
       }
     }
     drawerDepthRef.current = drawerStack.length;
-  }, [drawerOpen, drawerStack.length, lightboxOpen, paintOpen]);
+  }, [drawerOpen, drawerStack.length, lightboxOpen, paintOpen, autoReviewOpen]);
 
   const openDrawer = (entry: DrawerEntry, trigger: HTMLElement | null) => {
     if (!drawerOpen) drawerTriggerRef.current = trigger;
@@ -1778,7 +1790,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
 
     const model = signModel({
       isLiveView,
-      overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen,
+      overlayOpen: drawerOpen || lightboxOpen || paintOpen || autoReviewOpen || returnCardOpen,
       pendingCheckVisible: pendingCheck !== null,
       welcomeBackOpen: returnCardOpen,
       writing: timerHome !== "none",
@@ -1808,6 +1820,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     drawerOpen,
     lightboxOpen,
     paintOpen,
+    autoReviewOpen,
     returnCardOpen,
     elapsedMs,
   ]);
@@ -2962,7 +2975,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         headTurnId !== null
           ? headTurnId
           : null,
-      overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen,
+      overlayOpen: drawerOpen || lightboxOpen || paintOpen || autoReviewOpen || returnCardOpen,
       pendingCheck: pendingCheck !== null,
       checkResolving: resolutionJobActive,
       backOffAllowed: pendingCheck ? pendingCheckBackOffAllowed(pendingCheck) : false,
@@ -2992,6 +3005,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   }, [
     actJobActive,
     awayFromBottom,
+    autoReviewOpen,
     campaignTab,
     composerLocked,
     chapterCountForHints,
@@ -3522,46 +3536,39 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     autoController.updateContext(autoContext);
   }, [autoController, autoContext]);
 
-  // The controller-owned review dialog. It auto-opens when the controller parks
-  // at ready review on the live play page with no other overlay; otherwise the
-  // target's status line offers it. Navigating away closes the dialog view
-  // only; the controller stays parked and the status line reopens it.
-  const [autoReviewOpen, setAutoReviewOpen] = useState(false);
-  const prevAutoPhaseRef = useRef(autoState.phase);
+  // The controller-owned review dialog opens ONLY from the quiet status-line
+  // action or the target's Paint control (openAutoReview below): the initial
+  // ready state is the quiet target line alone, with no modal and no paid call.
+  // The dialog view closes when the controller leaves ready review (confirm,
+  // decline, retry) and when the view navigates away from the live play page;
+  // the controller stays parked and the status line reopens it.
   useEffect(() => {
-    const previous = prevAutoPhaseRef.current;
-    prevAutoPhaseRef.current = autoState.phase;
-    if (autoState.phase !== "ready_review") {
-      if (autoReviewOpen) setAutoReviewOpen(false);
-      return;
-    }
-    if (previous === "ready_review" || autoReviewOpen) return;
-    if (!autoIsLivePlayPage || paintTarget !== null || drawerOpen || lightboxOpen || returnCardOpen) {
-      return;
-    }
-    setAutoReviewOpen(true);
-  }, [
-    autoState.phase,
-    autoIsLivePlayPage,
-    paintTarget,
-    drawerOpen,
-    lightboxOpen,
-    returnCardOpen,
-    autoReviewOpen,
-  ]);
+    if (autoState.phase !== "ready_review" && autoReviewOpen) setAutoReviewOpen(false);
+  }, [autoState.phase, autoReviewOpen]);
   useEffect(() => {
     if (autoReviewOpen && !autoIsLivePlayPage) setAutoReviewOpen(false);
   }, [autoReviewOpen, autoIsLivePlayPage]);
 
+  // The one shared path that opens the controller-owned review. The activating
+  // element (quiet-line action or Paint control) is recorded for focus return
+  // when the dialog closes.
+  const openAutoReview = (trigger: HTMLElement | null) => {
+    if (trigger !== null) lightboxTriggerRef.current = trigger;
+    setLightboxView(null);
+    setAutoReviewOpen(true);
+  };
+
   // One generic announcement per completion, consumed once per seq, then a soft
-  // refresh of the real Campaign/art state. The reading anchor is captured
-  // first so a scene banner inserted above the reading line can be compensated
-  // once the new art lands; the refresh never reloads reader chunks, so read,
-  // scroll, and focus state survive.
+  // refresh of the real Campaign/art state. The reading anchor and the current
+  // art identity are captured first so a scene banner inserted above the
+  // reading line can be compensated once the new art lands; the refresh never
+  // reloads reader chunks, so read, scroll, and focus state survive.
   const lastAutoAnnouncementSeqRef = useRef(0);
-  const autoScrollCompRef = useRef<{ scroller: HTMLElement; anchor: HTMLElement; beforeTop: number } | null>(
-    null,
-  );
+  const autoScrollCompRef = useRef<
+    (AutoScrollCompCapture & { scroller: HTMLElement; anchor: HTMLElement }) | null
+  >(null);
+  // Asset identities this completion installed; only those images fade in.
+  const [autoFadeKeys, setAutoFadeKeys] = useState<ReadonlySet<string>>(() => new Set<string>());
   useEffect(() => {
     const announcement = autoState.lastAnnouncement;
     if (!announcement || announcement.seq <= lastAutoAnnouncementSeqRef.current) return;
@@ -3575,43 +3582,69 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         ? rootNode.getElementById(turnDomId(anchorId))
         : null;
     if (scroller && anchor) {
-      autoScrollCompRef.current = { scroller, anchor, beforeTop: anchor.getBoundingClientRect().top };
+      autoScrollCompRef.current = {
+        scroller,
+        anchor,
+        beforeTop: anchor.getBoundingClientRect().top,
+        beforeArtKey: autoArtViewAssetKey(autoArtView),
+        beforeAssetIds: autoArtAssetIds(autoArtView),
+        turnId: autoArtSourceTurnId,
+      };
     }
     void onAutoPaintingSettled();
-  }, [autoState.lastAnnouncement, onAnnounce, onAutoPaintingSettled, activeTurnId, latestReaderTurn]);
+  }, [
+    autoState.lastAnnouncement,
+    onAnnounce,
+    onAutoPaintingSettled,
+    activeTurnId,
+    latestReaderTurn,
+    autoArtView,
+    autoArtSourceTurnId,
+  ]);
 
-  // Compensate reading-anchor shifts while the captured completion's art lands
-  // (a scene banner inserted above the reading line shifts the anchor down).
-  // Every scroll is marked programmatic so the phone-bar scroll-intent guard
-  // never reads it as a deliberate gesture, and read marks are re-measured.
-  // This runs as a passive effect, matching the Welcome back close
-  // compensation: the host React shim provides no layout-effect hook.
+  // Compensate the reading-anchor shift once the captured completion's CHANGED
+  // art view has landed and the laid-out anchor has been measured (a scene
+  // banner inserted above the reading line shifts the anchor down). The capture
+  // stays armed while the art view is unchanged — an old entry that already
+  // exists never clears it. Every scroll is marked programmatic so the
+  // phone-bar scroll-intent guard never reads it as a deliberate gesture, and
+  // read marks are re-measured. This runs as a passive effect, matching the
+  // Welcome back close compensation: the host React shim provides no
+  // layout-effect hook.
   useEffect(() => {
     const comp = autoScrollCompRef.current;
     if (!comp) return;
-    if (!comp.anchor.isConnected) {
+    const decision = autoScrollCompDecision(comp, {
+      anchorConnected: comp.anchor.isConnected,
+      anchorTopNow: comp.anchor.getBoundingClientRect().top,
+      currentTurnId: autoArtSourceTurnId,
+      currentArtKey: autoArtViewAssetKey(autoArtView),
+    });
+    if (decision.status === "drop") {
       autoScrollCompRef.current = null;
       return;
     }
-    const delta = readingAnchorScrollCompensationPx(comp.anchor.getBoundingClientRect().top - comp.beforeTop);
-    if (delta !== 0) {
+    if (decision.status === "wait") return;
+    autoScrollCompRef.current = null;
+    if (decision.deltaPx !== 0) {
       scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
-      comp.scroller.scrollTop += delta;
-      comp.beforeTop = comp.anchor.getBoundingClientRect().top;
+      comp.scroller.scrollTop += decision.deltaPx;
       measureReadMarks();
     }
-    // The head Turn's own art view has landed: its insertion is compensated.
-    if (autoArtSourceTurnId !== null && fetchedArtBySource[autoArtSourceTurnId] !== undefined) {
-      autoScrollCompRef.current = null;
-    }
+    // Completion insertion fade: only the asset identities this completion
+    // installed fade in; every older image keeps its state on any refresh.
+    const before = new Set(comp.beforeAssetIds);
+    const inserted = autoArtAssetIds(autoArtView).filter((id) => !before.has(id));
+    setAutoFadeKeys(new Set(inserted));
   });
 
   // Status line actions call the exact controller holds, fire-and-forget; they
-  // may park at review.
-  const handleAutoStatusAction = (action: AutoStatusAction) => {
+  // may park at review. The activating element travels with the action so a
+  // dialog opened from the line returns focus to it.
+  const handleAutoStatusAction = (action: AutoStatusAction, trigger: HTMLElement) => {
     switch (action) {
       case "open-review":
-        setAutoReviewOpen(true);
+        openAutoReview(trigger);
         break;
       case "retry":
         void autoController.retryFailedStep();
@@ -3623,6 +3656,29 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         void autoController.resume();
         break;
     }
+  };
+
+  const handleAutoFadeDone = (key: string) => {
+    setAutoFadeKeys((previous) => {
+      if (!previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+  };
+
+  // Reduced motion snaps the insertion (no fade class at all); the
+  // stylesheet's reduced-motion rules back this up.
+  const autoFadeKeysShown = reducedMotion ? null : autoFadeKeys;
+
+  // Fade props for one portrait view: only the asset identities the last
+  // completion installed fade, keyed by the portrait's first candidate URL.
+  const autoPortraitFade = (view: { urls: readonly string[] } | undefined) => {
+    const key = view?.urls[0] ?? null;
+    return {
+      insertedFade: key !== null && (autoFadeKeysShown?.has(key) ?? false),
+      onInsertedFadeDone: key !== null ? () => handleAutoFadeDone(key) : undefined,
+    };
   };
 
   const autoStatusForPerson = (personId: string) =>
@@ -3890,7 +3946,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     const targetKey = target.kind === "place" ? `place:${target.placeKey}` : `person:${target.personId}`;
     const state = autoController.getState();
     if (state.phase === "ready_review" && state.review && autoTargetKey(state.review.target) === targetKey) {
-      setAutoReviewOpen(true);
+      openAutoReview(trigger);
       return;
     }
     // No second modal stack: a manual dialog for another target closes the
@@ -3913,6 +3969,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     setPaintTarget(null);
     try {
       await onRefreshCampaignDetail();
+      // A successful manual painting clears a recorded stop server-side; re-read
+      // art-auto so Campaign settings and the controller reconcile the clear
+      // instead of showing a stale stop.
+      await autoPaint.refreshArtAuto();
       onAnnounce(paintingSavedAnnouncement(meta.usedFallback));
     } catch {
       onAnnounce("Painting saved. Reload the campaign to refresh its art.");
@@ -4515,7 +4575,12 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           const portraitUrls = portraitView?.urls ?? null;
           const portrait =
             portraitUrls && portraitUrls.length > 0 ? (
-              <SpeakerPortrait urls={portraitUrls} alt="" faceFraming={portraitView?.faceFraming ?? null} />
+              <SpeakerPortrait
+                urls={portraitUrls}
+                alt=""
+                faceFraming={portraitView?.faceFraming ?? null}
+                {...autoPortraitFade(portraitView)}
+              />
             ) : null;
           return herePerson ? (
             <button
@@ -4601,6 +4666,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             place={artEnabled ? (artByTurn[turn.id]?.place ?? null) : null}
             onOpenSceneArt={(place, trigger) => onOpenSceneArt(place, turn.scene.location, trigger)}
+            autoFadeKeys={autoFadeKeysShown}
+            onAutoFadeDone={handleAutoFadeDone}
             onPaintPlace={(trigger) =>
               openPaintDialog(
                 {
@@ -4916,6 +4983,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                                 urls={artByTurn[turn.id]?.portraits?.[person.id]?.urls ?? null}
                                 alt=""
                                 faceFraming={artByTurn[turn.id]?.portraits?.[person.id]?.faceFraming ?? null}
+                                {...autoPortraitFade(artByTurn[turn.id]?.portraits?.[person.id])}
                               />
                             ) : null}
                             <span className="who-name">{person.label}</span>
@@ -5013,6 +5081,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             portraits={drawerArtView(turn, hereDrawerUsesCorrectionProjection)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
+            autoFadeKeys={autoFadeKeysShown}
+            onAutoFadeDone={handleAutoFadeDone}
             onPaintPerson={(personId, label, trigger) =>
               openPaintDialog(
                 { kind: "person", turnId: hereDrawerArtSource?.id ?? turn.id, personId, label },
@@ -5068,6 +5138,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             artEnabled={artEnabled}
             portraits={drawerArtView(turn, true)?.portraits ?? {}}
             onOpenPortrait={openArtLightbox}
+            autoFadeKeys={autoFadeKeysShown}
+            onAutoFadeDone={handleAutoFadeDone}
             onPaintPerson={(personId, label, trigger) =>
               openPaintDialog(
                 {
@@ -6522,7 +6594,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         <ModalSurface
           kind="drawer"
           title={drawerTitle()}
-          isTop={!lightboxShown && !paintOpen}
+          isTop={!lightboxShown && !paintOpen && !autoReviewOpen}
           onClose={closeDrawer}
           beforeBody={
             currentDrawer.kind === "story-so-far" ? (
@@ -6556,7 +6628,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             : "closed"
         }
         view={lightboxShown ? lightboxView : null}
-        isTop={lightboxShown && !paintOpen}
+        isTop={lightboxShown && !paintOpen && !autoReviewOpen}
         onClose={() => setLightboxView(null)}
       />
       {paintTarget ? (
@@ -6567,7 +6639,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           revision={detail.revision}
           imageConnectionId={detail.campaign?.imageConnectionId ?? null}
           artEnabled={lookPrefs.art}
-          isTop={paintOpen}
+          isTop={paintOpen && !autoReviewOpen}
           onClose={() => setPaintTarget(null)}
           onRefresh={refreshPaintingRevision}
           onCommitted={paintingCommitted}
@@ -6581,7 +6653,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           revision={detail.revision}
           imageConnectionId={detail.campaign?.imageConnectionId ?? null}
           artEnabled={lookPrefs.art}
-          isTop={paintTarget === null}
+          isTop={autoReviewOpen && paintTarget === null}
           onClose={() => setAutoReviewOpen(false)}
           onRefresh={refreshPaintingRevision}
           onCommitted={paintingCommitted}

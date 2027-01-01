@@ -279,6 +279,9 @@ interface RunRecord {
   /** The block that stopped the runner at its last gate hook (read by the
    *  gate-closed outcome handler). */
   stopReason: ContinuationBlock | null;
+  /** A durable stop was recorded for this record (failWithStop). Read by the
+   *  external stop-clear reconciliation in updateContext. */
+  stopRecorded: boolean;
   startedAt: number;
 }
 
@@ -365,6 +368,44 @@ export class AutomaticPaintController {
     const nextHeadId = ctx.headTurn?.id ?? null;
     if (prev !== null && prevHeadId !== nextHeadId) this.onHeadChanged();
     let record = this.current;
+    // An EXTERNAL stop clear — a different Image connection save or a successful
+    // manual painting clears the stop server-side, and the re-read art-auto push
+    // carries stopped null — reconciles a parked record the way an explicit
+    // Resume does, minus the PUT: the stop is already gone. A halted record
+    // re-drives only a live reservation that still passes currency and every
+    // gate; otherwise it clears and the pump re-plans. The pump re-checks the
+    // live-play-page gate, so no new work starts while Settings is open; Back to
+    // story re-plans against the current chain-scoped claims.
+    const stoppedNow = ctx.artAuto?.artAuto.stopped ?? null;
+    const stopClearedExternally =
+      stoppedNow === null &&
+      record !== null &&
+      (record.stopRecorded ||
+        (record.stopReason !== null &&
+          record.stopReason.kind === "gate" &&
+          record.stopReason.reason === "stopped") ||
+        (prev?.artAuto?.artAuto.stopped ?? null) !== null);
+    if (stopClearedExternally && record !== null && record.disposition === "halted") {
+      const job = record.failure?.job ?? null;
+      if (
+        record.failure?.kind === "halted" &&
+        job !== null &&
+        this.deps.nowMs() < Date.parse(job.expiresAt) &&
+        this.evaluateContinuation(record).kind === "ok"
+      ) {
+        void this.driveRecord(record, {
+          stepIndex: record.failure.stepIndex,
+          headAssetId: record.failure.headAssetId,
+          firstJob: job,
+        });
+        return;
+      }
+      this.clearCurrent(record, true);
+      record = null;
+    }
+    // A gate-closed pause re-drives through the existing branch below, which
+    // re-checks currency and every gate (including the live play page); a
+    // review-declined pause is unrelated to stops and keeps its own policy.
     // A review-decline pause clears when its reason is gone: a new head Turn or
     // the host review preference turning off.
     if (
@@ -675,6 +716,7 @@ export class AutomaticPaintController {
       failure: null,
       pausedReason: null,
       stopReason: null,
+      stopRecorded: false,
       startedAt: this.deps.nowMs(),
     };
     this.current = record;
@@ -1252,6 +1294,7 @@ export class AutomaticPaintController {
     this.noteSettled(record);
     this.parkHalted(record, display, job);
     const recorded = await this.recordStop(record, reason);
+    record.stopRecorded = recorded;
     if (!this.isRecordCurrent(record)) return;
     if (!recorded) this.notice = { kind: "stop_unrecorded", message: AUTO_COPY.stopUnrecorded };
     this.emit();

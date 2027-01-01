@@ -517,3 +517,68 @@ export function artAutoEditRebase(_state: ArtAutoEditState, view: ArtAutoView): 
     currentRevision: null,
   };
 }
+
+// Resume is an explicit recovery on the READ document. A dirty switch edit must
+// be saved or discarded first, so Resume never discards a staged edit; a
+// conflict or an in-flight save blocks it the same way.
+export function artAutoResumeBlocked(state: ArtAutoEditState, busy: boolean): boolean {
+  return busy || state.status === "conflict" || state.status === "saving" || artAutoEditDirty(state);
+}
+
+// --- Completion art identity and scroll-compensation lifecycle ---------------
+
+// The asset identities one Turn's art view renders: the place asset id and each
+// portrait's first candidate URL (the assignment route carries the asset id),
+// ordered by person id so two reads of the same art produce the same list.
+export function autoArtAssetIds(view: CampaignArtView | null): string[] {
+  if (view === null) return [];
+  const ids: string[] = [];
+  if (view.place !== null) ids.push(view.place.assetId);
+  for (const personId of Object.keys(view.portraits).sort()) {
+    const first = view.portraits[personId]?.urls[0];
+    if (first !== undefined) ids.push(first);
+  }
+  return ids;
+}
+
+// The stable identity of one Turn's art view. Two reads with the same key show
+// the same art; a changed key means new art landed (a completion installed a
+// new scene banner or portrait). Null when no view was read at all.
+export function autoArtViewAssetKey(view: CampaignArtView | null): string | null {
+  if (view === null) return null;
+  return autoArtAssetIds(view).join("\n");
+}
+
+// What one completion captured for scroll compensation: the reading anchor's
+// position, the art identity before the completion, and the art-source Turn.
+export interface AutoScrollCompCapture {
+  beforeTop: number;
+  beforeArtKey: string | null;
+  beforeAssetIds: readonly string[];
+  turnId: string | null;
+}
+
+// The scroll-compensation lifecycle for one completion. The capture stays
+// ARMED while the head Turn's art view is unchanged — an old art entry that
+// already exists must not clear it — and applies the anchor delta exactly once,
+// when the post-completion refresh has installed a CHANGED art view and the
+// passive effect has measured the laid-out anchor. "drop" releases the capture
+// (anchor gone, or the head Turn changed); "wait" keeps it armed; "apply"
+// returns the delta and the caller clears after scrolling.
+export function autoScrollCompDecision(
+  comp: AutoScrollCompCapture,
+  input: {
+    anchorConnected: boolean;
+    anchorTopNow: number;
+    currentTurnId: string | null;
+    currentArtKey: string | null;
+  },
+): { status: "drop" | "wait" | "apply"; deltaPx: number } {
+  if (!input.anchorConnected) return { status: "drop", deltaPx: 0 };
+  if (input.currentTurnId !== comp.turnId) return { status: "drop", deltaPx: 0 };
+  if (input.currentArtKey === comp.beforeArtKey) return { status: "wait", deltaPx: 0 };
+  return {
+    status: "apply",
+    deltaPx: readingAnchorScrollCompensationPx(input.anchorTopNow - comp.beforeTop),
+  };
+}

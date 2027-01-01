@@ -880,6 +880,15 @@ export const PLAY_STYLES = `
     font: inherit; color: var(--accent, var(--ink)); background: none; border: 0; padding: 0;
     text-decoration: underline; cursor: pointer; min-height: 24px;
   }
+  /* Completion insertion fade: only the image a completion just installed
+     carries this class, and only until its animation end. Reduced motion never
+     receives the class (the parent gates it) and the global reduced-motion
+     rules below also disable the animation, so the image snaps. */
+  .play-ui .art-insert-fade { animation: art-insert-fade 900ms ease both; }
+  @keyframes art-insert-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
   .play-ui .art-lightbox.paint-dialog {
     inset: 4vh max(18px, calc((100vw - 780px) / 2)); max-height: 92vh;
     border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel);

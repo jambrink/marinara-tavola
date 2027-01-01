@@ -44,6 +44,21 @@ export interface PortraitLightboxRequest {
 
 type PersonRow = ReaderTurnView["hereNow"]["people"][number];
 
+// Fade props for one portrait view under an automatic-painting completion:
+// only the asset identities that completion installed fade in, keyed by the
+// portrait's first candidate URL. Null keys mean no fade.
+function autoPortraitFadeProps(
+  view: ArtPortraitView | undefined,
+  autoFadeKeys: ReadonlySet<string> | null | undefined,
+  onAutoFadeDone: ((key: string) => void) | undefined,
+): { insertedFade: boolean; onInsertedFadeDone: (() => void) | undefined } {
+  const key = view?.urls[0] ?? null;
+  return {
+    insertedFade: key !== null && (autoFadeKeys?.has(key) ?? false),
+    onInsertedFadeDone: key !== null && onAutoFadeDone ? () => onAutoFadeDone(key) : undefined,
+  };
+}
+
 function TextList({ items, empty }: { items: readonly string[]; empty: string }) {
   if (items.length === 0) return <p className="drawer-meta">{empty}</p>;
   return (
@@ -165,6 +180,8 @@ export function HereNowDrawerBody({
   onCorrectFact,
   onCorrectPerson,
   autoStatusFor,
+  autoFadeKeys = null,
+  onAutoFadeDone,
 }: {
   turn: ReaderTurnView;
   isNow: boolean;
@@ -183,6 +200,9 @@ export function HereNowDrawerBody({
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
   /** Automatic-painting status lines keyed by person id ("player" for you). */
   autoStatusFor?: (personId: string) => ReactNode;
+  /** Asset identities the last automatic completion installed (fade-in set). */
+  autoFadeKeys?: ReadonlySet<string> | null;
+  onAutoFadeDone?: (key: string) => void;
 }) {
   const people = turn.hereNow.people;
   const learned = learnedOnlyFacts(turn);
@@ -217,6 +237,7 @@ export function HereNowDrawerBody({
             alt=""
             ariaLabel="View your portrait"
             faceFraming={playerPortrait?.faceFraming ?? null}
+            {...autoPortraitFadeProps(playerPortrait, autoFadeKeys, onAutoFadeDone)}
             onOpen={
               onOpenPortrait
                 ? (trigger, shown) =>
@@ -268,6 +289,8 @@ export function HereNowDrawerBody({
             onPaintPerson={onPaintPerson}
             onCorrectPerson={onCorrectPerson}
             autoStatusFor={autoStatusFor}
+            autoFadeKeys={autoFadeKeys}
+            onAutoFadeDone={onAutoFadeDone}
           />
         ))
       )}
@@ -387,6 +410,8 @@ function HereNowPersonBlock({
   onPaintPerson,
   onCorrectPerson,
   autoStatusFor,
+  autoFadeKeys = null,
+  onAutoFadeDone,
 }: {
   turn: ReaderTurnView;
   person: PersonRow;
@@ -397,6 +422,8 @@ function HereNowPersonBlock({
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
   autoStatusFor?: (personId: string) => ReactNode;
+  autoFadeKeys?: ReadonlySet<string> | null;
+  onAutoFadeDone?: (key: string) => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const personUrls = portrait?.urls ?? [];
@@ -410,6 +437,7 @@ function HereNowPersonBlock({
             ariaLabel={`View portrait of ${person.label}`}
             faceFraming={portrait?.faceFraming ?? null}
             focusFallbackRef={headingRef}
+            {...autoPortraitFadeProps(portrait, autoFadeKeys, onAutoFadeDone)}
             onOpen={
               onOpenPortrait
                 ? (trigger, shown) =>
@@ -491,6 +519,8 @@ export function PersonDrawerBody({
   onPaintPerson,
   onCorrectPerson,
   autoStatusFor,
+  autoFadeKeys = null,
+  onAutoFadeDone,
 }: {
   turn: ReaderTurnView;
   person: PersonRow | null;
@@ -503,6 +533,8 @@ export function PersonDrawerBody({
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
   autoStatusFor?: (personId: string) => ReactNode;
+  autoFadeKeys?: ReadonlySet<string> | null;
+  onAutoFadeDone?: (key: string) => void;
 }) {
   const label = person?.label ?? turn.introductions.find((p) => p.npcId === personId)?.label ?? "Person";
   const known = person?.known === true;
@@ -534,6 +566,7 @@ export function PersonDrawerBody({
             ariaLabel={`View portrait of ${label}`}
             faceFraming={personPortrait?.faceFraming ?? null}
             focusFallbackRef={headingRef}
+            {...autoPortraitFadeProps(personPortrait, autoFadeKeys, onAutoFadeDone)}
             onOpen={
               onOpenPortrait
                 ? (trigger, shown) =>
@@ -853,6 +886,8 @@ export function SceneHeadingView({
   onOpenSceneArt,
   onPaintPlace,
   autoStatus = null,
+  autoFadeKeys = null,
+  onAutoFadeDone,
 }: {
   turn: ReaderTurnView;
   onOpenHereThen: (turnId: string, trigger: HTMLButtonElement) => void;
@@ -862,6 +897,9 @@ export function SceneHeadingView({
   onPaintPlace?: (trigger: HTMLButtonElement) => void;
   /** The automatic-painting status line for this place's Paint control. */
   autoStatus?: ReactNode;
+  /** Asset identities the last automatic completion installed (fade-in set). */
+  autoFadeKeys?: ReadonlySet<string> | null;
+  onAutoFadeDone?: (key: string) => void;
 }) {
   const ref = turnChapterRef(turn);
   return (
@@ -886,6 +924,8 @@ export function SceneHeadingView({
           place={place}
           location={turn.scene.location}
           onOpen={(trigger) => onOpenSceneArt(place, trigger)}
+          insertedFade={autoFadeKeys?.has(place.assetId) ?? false}
+          onInsertedFadeDone={onAutoFadeDone ? () => onAutoFadeDone(place.assetId) : undefined}
         />
       ) : null}
       {artEnabled && onPaintPlace ? (

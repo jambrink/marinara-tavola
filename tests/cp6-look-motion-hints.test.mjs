@@ -878,7 +878,11 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   assert.equal(readerSource.includes("?fresh"), false);
   assert.equal(readerSource.includes("resetHintsBtn"), false);
   assert.ok(readerSource.includes("useReducedMotion(lookPrefs.motion)"));
-  assert.ok(readerSource.includes("overlayOpen: drawerOpen || lightboxOpen || paintOpen || returnCardOpen"));
+  assert.ok(
+    readerSource.includes(
+      "overlayOpen: drawerOpen || lightboxOpen || paintOpen || autoReviewOpen || returnCardOpen",
+    ),
+  );
   // Staged instant hints: staged instant suppresses hint claiming/display and scene count.
   const normalizedReaderSource = readerSource.replace(/\r\n/g, "\n");
   assert.ok(normalizedReaderSource.includes("!isHeadInstantStaged &&\n        liveActionReady"));
@@ -912,7 +916,13 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   // Chapter count hints: chapter count from distinct chapter pages only, never cursor +1.
   assert.ok(readerSource.includes("chapterCount: chapterCountForHints"));
   assert.equal(readerSource.includes("hasOlderUnloaded ? 1 : 0"), false);
-  assert.ok(readerSource.includes("!drawerOpen && !lightboxOpen && !paintOpen && !focusInsideRoot"));
+  const collapsedReaderSource = readerSource.replace(/\s+/g, " ");
+  assert.ok(
+    collapsedReaderSource.includes(
+      "!drawerOpen && !lightboxOpen && !paintOpen && !autoReviewOpen && !focusInsideRoot && !focusElsewhereInDocument",
+    ),
+    "reveal focus guard includes the controller-owned review overlay",
+  );
   assert.ok(readerSource.includes("canReceiveFocus(focusTarget)"));
 
   // Staged instant reveal: reduced motion finishes immediately before timer branch, and the
@@ -929,7 +939,7 @@ test("no prototype fresh/reset controls, modal focus guards, staged reveal order
   );
   const revealEffectStart = readerSource.indexOf("const targetId = pendingInstantRevealRef.current;");
   const revealEffectEnd = readerSource.indexOf(
-    "}, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen]);",
+    "}, [revealedInstantIds, allTurns, onAnnounce, drawerOpen, lightboxOpen, paintOpen, autoReviewOpen]);",
     revealEffectStart,
   );
   assert.ok(revealEffectStart >= 0 && revealEffectEnd > revealEffectStart);

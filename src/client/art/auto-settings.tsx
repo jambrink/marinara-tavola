@@ -15,6 +15,7 @@ import {
   artAutoEditSaveStart,
   artAutoEditSaveSuccess,
   artAutoEditSetEnabled,
+  artAutoResumeBlocked,
   artAutoResumeBody,
   artAutoSaveBody,
   autoStoppedSettingsCopy,
@@ -149,10 +150,14 @@ export function AutoPaintSettingsCard({
 
   // Resume durably clears the stopped record first (its own CAS write), then
   // continues the controller fire-and-forget. The controller re-reads the
-  // document itself, so it observes the cleared stop either way.
+  // document itself, so it observes the cleared stop either way. A dirty
+  // switch edit blocks Resume: the staged edit is saved or discarded first, so
+  // Resume never discards it.
   const resume = async () => {
     const state = editState;
-    if (!state || savingRef.current || state.read.artAuto.stopped === null) return;
+    if (!state || state.read.artAuto.stopped === null || artAutoResumeBlocked(state, savingRef.current)) {
+      return;
+    }
     const seqAtStart = editSeqRef.current;
     savingRef.current = true;
     setSaving(true);
@@ -298,11 +303,16 @@ export function AutoPaintSettingsCard({
                   type="button"
                   data-testid="settings-auto-paint-resume"
                   onClick={() => void resume()}
-                  disabled={busy || conflict}
+                  disabled={artAutoResumeBlocked(editState, busy)}
                 >
                   {AUTO_COPY.resumeAction}
                 </button>
               </div>
+              {dirty ? (
+                <p className="tavola-muted" data-testid="settings-auto-paint-resume-dirty-hint">
+                  Save or discard your switch edit before resuming.
+                </p>
+              ) : null}
             </div>
           ) : null}
           {costCopy !== null ? (

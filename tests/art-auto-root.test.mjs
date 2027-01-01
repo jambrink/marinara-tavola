@@ -12,10 +12,14 @@ import {
   artAutoEditSaveStart,
   artAutoEditSaveSuccess,
   artAutoEditSetEnabled,
+  artAutoResumeBlocked,
   artAutoResumeBody,
   artAutoSaveBody,
+  autoArtAssetIds,
+  autoArtViewAssetKey,
   autoArtViewForHeadTurn,
   autoHeadTurnForContext,
+  autoScrollCompDecision,
   autoStatusAction,
   autoStatusLineModel,
   autoStoppedSettingsCopy,
@@ -694,4 +698,202 @@ test("decline parks the review with no paid call and one announcement per comple
   await waitFor(() => done.calls.refresh.length >= 1);
   assert.equal(done.calls.reserveAuto.length, 1);
   assert.equal(done.controller.getState().lastAnnouncement.seq, 1);
+});
+
+// --- Completion art identity and scroll-compensation lifecycle (follow-up) ----
+
+test("autoArtAssetIds and autoArtViewAssetKey identify the exact art a Turn renders", () => {
+  const view = artView({
+    place: { assetId: "asset-place-1", url: "/art/asset-place-1", width: 1024, height: 640 },
+    portraits: {
+      "npc:1": { urls: ["/art/asset-portrait-1"], source: "assignment", faceFraming: null, figureUrls: [] },
+      player: { urls: ["/art/asset-portrait-0"], source: "assignment", faceFraming: null, figureUrls: [] },
+    },
+  });
+  // Ordered by person id, so two reads of the same art produce the same key.
+  assert.deepEqual(autoArtAssetIds(view), [
+    "asset-place-1",
+    "/art/asset-portrait-1",
+    "/art/asset-portrait-0",
+  ]);
+  assert.equal(autoArtViewAssetKey(view), autoArtViewAssetKey({ ...view, portraits: { ...view.portraits } }));
+  assert.equal(autoArtViewAssetKey(null), null);
+  assert.deepEqual(autoArtAssetIds(null), []);
+  // A completion that installs a new place asset changes the key.
+  const painted = {
+    ...view,
+    place: { assetId: "asset-place-2", url: "/art/asset-place-2", width: 1024, height: 640 },
+  };
+  assert.notEqual(autoArtViewAssetKey(painted), autoArtViewAssetKey(view));
+});
+
+test("autoScrollCompDecision stays armed through an old art entry and applies once on the changed view", () => {
+  const comp = {
+    beforeTop: 100,
+    beforeArtKey: "asset-place-1",
+    beforeAssetIds: ["asset-place-1"],
+    turnId: TURN_ID,
+  };
+  // The pre-painting art view already exists: the capture stays armed (wait);
+  // it is NOT cleared merely because an old entry exists.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 100,
+      currentTurnId: TURN_ID,
+      currentArtKey: "asset-place-1",
+    }),
+    { status: "wait", deltaPx: 0 },
+  );
+  // Layout noise inside the dead zone still waits while the art is unchanged.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 100.5,
+      currentTurnId: TURN_ID,
+      currentArtKey: "asset-place-1",
+    }),
+    { status: "wait", deltaPx: 0 },
+  );
+  // The post-completion refresh installs a CHANGED art view and the laid-out
+  // anchor has shifted: apply the delta exactly once.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 340,
+      currentTurnId: TURN_ID,
+      currentArtKey: "asset-place-2",
+    }),
+    { status: "apply", deltaPx: 240 },
+  );
+  // A dead-zone shift on the changed view still completes with zero delta.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 100.5,
+      currentTurnId: TURN_ID,
+      currentArtKey: "asset-place-2",
+    }),
+    { status: "apply", deltaPx: 0 },
+  );
+  // The anchor left the document, or the head Turn changed: drop the capture.
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: false,
+      anchorTopNow: 340,
+      currentTurnId: TURN_ID,
+      currentArtKey: "asset-place-2",
+    }),
+    { status: "drop", deltaPx: 0 },
+  );
+  assert.deepEqual(
+    autoScrollCompDecision(comp, {
+      anchorConnected: true,
+      anchorTopNow: 340,
+      currentTurnId: CORRECTION_TURN_ID,
+      currentArtKey: "asset-place-2",
+    }),
+    { status: "drop", deltaPx: 0 },
+  );
+});
+
+test("artAutoResumeBlocked requires Save or Discard before Resume on a dirty edit", () => {
+  const stopped = artAutoView({
+    artAuto: { stopped: { reason: "generation_failed", at: "2026-12-31T00:00:00.000Z" } },
+  });
+  const clean = artAutoEditBegin(stopped);
+  assert.equal(artAutoResumeBlocked(clean, false), false);
+  // A staged switch edit blocks Resume until it is saved or discarded.
+  const dirty = artAutoEditSetEnabled(clean, false);
+  assert.equal(artAutoEditDirty(dirty), true);
+  assert.equal(artAutoResumeBlocked(dirty, false), true);
+  // Discard clears the block; a conflict, a saving state, or busy blocks too.
+  assert.equal(artAutoResumeBlocked(artAutoEditDiscard(dirty), false), false);
+  assert.equal(artAutoResumeBlocked(artAutoEditSaveConflict(dirty, 7), false), true);
+  assert.equal(artAutoResumeBlocked(artAutoEditSaveStart(clean), false), true);
+  assert.equal(artAutoResumeBlocked(clean, true), true);
+});
+
+// --- External stop-clear reconciliation (follow-up) ---------------------------
+
+test("an external stop clear after a connection save reconciles the parked failure with no new work in Settings", async () => {
+  const rig = makeReviewRig();
+  rig.live.reviewBeforeSend = false;
+  // A second, un-settled target (npc:1 has no portrait) so Back to story can
+  // show the pump continuing on the new connection.
+  rig.server.artView = artView({
+    portraits: { player: { urls: ["u"], source: "assignment", faceFraming: null, figureUrls: [] } },
+  });
+  rig.deps.generate = async (job) => {
+    rig.calls.generate.push(job.jobId);
+    throw new Error("scripted generation failure");
+  };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  // The failure recorded its durable stop through the art-auto CAS.
+  assert.equal(rig.server.artAuto.artAuto.stopped?.reason, "generation_failed");
+  assert.equal(rig.calls.reserveAuto.length, 1);
+  assert.equal(rig.controller.getState().targetStatuses["place:river dock"]?.kind, "generation_failed");
+
+  // The player saves a different Image connection in Campaign settings: the
+  // server clears the stop, and the re-read push carries stopped null while
+  // the Settings page gate is closed.
+  rig.server.campaign = { ...rig.server.campaign, imageConnectionId: "image-2" };
+  rig.server.artAuto = artAutoView({ artAuto: { stopped: null }, revision: rig.server.artAuto.revision + 1 });
+  rig.push({ isLivePlayPage: false });
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  // The parked durable failure reconciled: the record cleared, its history
+  // line stays without an action, and NO new work started in Settings.
+  assert.equal(rig.calls.reserveAuto.length, 1);
+  assert.equal(rig.calls.generate.length, 1);
+  assert.equal(rig.controller.getState().targetStatuses["place:river dock"]?.actionLabel, null);
+
+  // Back to story: the pump re-plans against the current claims and continues
+  // with the remaining un-settled target on the new connection.
+  rig.deps.generate = async (job) => {
+    rig.calls.generate.push(job.jobId);
+    return { image: `data:image/png;base64,${job.jobId}`, prompt: job.expectedPrompt };
+  };
+  rig.push({ isLivePlayPage: true });
+  await waitFor(() => rig.calls.reserveAuto.length === 2);
+  assert.deepEqual(rig.calls.reserveAuto[1].target, { kind: "person", id: "npc:1" });
+  await waitFor(() => rig.calls.commit.length === 1);
+});
+
+test("an external stop clear after a manual painting reconciles the parked failure without repainting the satisfied target", async () => {
+  const rig = makeReviewRig();
+  rig.live.reviewBeforeSend = false;
+  // A second, un-settled target (npc:1 has no portrait) so the pump has
+  // remaining work after the manual painting satisfied the place.
+  rig.server.artView = artView({
+    portraits: { player: { urls: ["u"], source: "assignment", faceFraming: null, figureUrls: [] } },
+  });
+  rig.deps.generate = async (job) => {
+    rig.calls.generate.push(job.jobId);
+    throw new Error("scripted generation failure");
+  };
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  assert.equal(rig.server.artAuto.artAuto.stopped?.reason, "generation_failed");
+  assert.equal(rig.calls.reserveAuto.length, 1);
+
+  // The player paints the place manually: the commit installs the art and the
+  // server clears the stop; the re-read push arrives on the live play page.
+  rig.server.artView = artView({
+    place: { assetId: "asset-manual", url: "/art/asset-manual", width: 1024, height: 640 },
+    portraits: { player: { urls: ["u"], source: "assignment", faceFraming: null, figureUrls: [] } },
+  });
+  rig.server.campaignRevision += 1;
+  rig.server.artAuto = artAutoView({ artAuto: { stopped: null }, revision: rig.server.artAuto.revision + 1 });
+  rig.deps.generate = async (job) => {
+    rig.calls.generate.push(job.jobId);
+    return { image: `data:image/png;base64,${job.jobId}`, prompt: job.expectedPrompt };
+  };
+  rig.push({});
+  // The parked durable failure reconciled and the pump continued with the
+  // remaining un-settled target; the manually painted place is NOT repainted.
+  await waitFor(() => rig.calls.commit.length === 1);
+  assert.equal(rig.calls.reserveAuto.length, 2);
+  assert.deepEqual(rig.calls.reserveAuto[1].target, { kind: "person", id: "npc:1" });
+  assert.equal(rig.calls.generate.length, 2);
 });

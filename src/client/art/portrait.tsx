@@ -148,6 +148,8 @@ export function SpeakerPortrait({
   tabIndex,
   focusFallbackRef,
   faceFraming = null,
+  insertedFade = false,
+  onInsertedFadeDone,
 }: {
   url?: string | null;
   urls?: readonly string[] | null;
@@ -158,6 +160,9 @@ export function SpeakerPortrait({
   tabIndex?: number;
   focusFallbackRef?: RefObject<HTMLElement | null> | undefined;
   faceFraming?: "portrait" | "three-quarter" | null;
+  /** One-shot completion insertion fade; the parent clears it on animation end. */
+  insertedFade?: boolean;
+  onInsertedFadeDone?: () => void;
 }) {
   const candidates = normalizeImageCandidates(urls, url);
   const signature = candidates.join("\n");
@@ -227,7 +232,9 @@ export function SpeakerPortrait({
       alt={alt}
       loading="lazy"
       data-art-image="portrait"
+      className={insertedFade ? "art-insert-fade" : undefined}
       style={faceCropStyle(cropGeometry)}
+      onAnimationEnd={insertedFade ? onInsertedFadeDone : undefined}
       onLoad={(event) => {
         const node = event.currentTarget;
         if (node.complete && node.naturalWidth > 0) {

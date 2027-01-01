@@ -18,13 +18,15 @@ export function useAutoControllerState(controller: AutomaticPaintController): Au
 // The quiet status line at one target's existing Paint control. Running shows
 // the real per-second elapsed time from the full status record; every other
 // state keeps the controller's exact message and bounded detail. The single
-// action maps to the exact controller hold through the caller's onAction.
+// action maps to the exact controller hold through the caller's onAction, which
+// also receives the activating element so a dialog opened from the line can
+// return focus to it.
 export function AutoPaintStatusLine({
   status,
   onAction,
 }: {
   status: AutoTargetStatus;
-  onAction: (action: AutoStatusAction) => void;
+  onAction: (action: AutoStatusAction, trigger: HTMLElement) => void;
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const running = status.kind === "running" && status.startedAt !== null;
@@ -44,7 +46,7 @@ export function AutoPaintStatusLine({
           type="button"
           className="auto-paint-status-action"
           data-testid={`${testId}-action`}
-          onClick={() => onAction(model.action as AutoStatusAction)}
+          onClick={(event) => onAction(model.action as AutoStatusAction, event.currentTarget)}
         >
           {model.message}
         </button>
@@ -62,7 +64,7 @@ export function AutoPaintStatusLine({
           type="button"
           className="auto-paint-status-action"
           data-testid={`${testId}-action`}
-          onClick={() => onAction(model.action as AutoStatusAction)}
+          onClick={(event) => onAction(model.action as AutoStatusAction, event.currentTarget)}
         >
           {model.actionLabel}
         </button>
@@ -76,7 +78,7 @@ export function AutoPaintStatusLine({
 export function autoStatusLineFor(
   state: AutoControllerState,
   key: string,
-  onAction: (action: AutoStatusAction) => void,
+  onAction: (action: AutoStatusAction, trigger: HTMLElement) => void,
 ): ReactNode {
   const status = state.targetStatuses[key];
   if (!status) return null;
