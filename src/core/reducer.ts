@@ -1,4 +1,5 @@
 import { FAILURE_CODES, NOTICE_CODES } from "./codes.ts";
+import { castNameStrictlyMatches } from "./cast.ts";
 import { issue, isPlainObject, type ValidationIssue } from "./issues.ts";
 import { codePointLength, truncateCodePoints } from "./canonical.ts";
 import { PLAYER_REF, PROBE_LIMITS, RNG_KEY_PATTERN, THREAD_ID_PATTERN } from "./limits.ts";
@@ -984,7 +985,26 @@ export function reduceSnapshotResponse(
           continue;
         }
         const updated: ValidatedNpcUpdate = { op: "update", id: target, changes: { ...op.changes } };
-        for (const [key, value] of Object.entries(op.changes)) {
+        if (
+          updated.changes.name !== undefined &&
+          npcs.some(
+            (entry) =>
+              entry.id !== record.id &&
+              entry.status === "active" &&
+              castNameStrictlyMatches(updated.changes.name as string, entry.name),
+          )
+        ) {
+          delete updated.changes.name;
+          notices.push(
+            makeNotice(
+              NOTICE_CODES.npcNameCollision,
+              `${path}.changes.name`,
+              "The new name matches another active person. The rename was omitted.",
+            ),
+          );
+        }
+        if (Object.keys(updated.changes).length === 0) continue;
+        for (const [key, value] of Object.entries(updated.changes)) {
           if (value === undefined) continue;
           if (key === "learned") {
             const learned = (value as string).trim();

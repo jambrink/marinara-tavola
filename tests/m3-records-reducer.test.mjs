@@ -5191,6 +5191,27 @@ test("scene.present reverse alias refuses refs claimed by any raw create and nev
     true,
   );
 
+
+test("NPC rename to another live NPC name omits the name with an internal notice", () => {
+  const parent = baseParent({
+    npcs: [
+      { id: "npc:1", name: "Tobin", knownToPlayer: true, status: "active" },
+      { id: "npc:2", name: "Boatman", knownToPlayer: false, status: "active" },
+      { id: "npc:3", name: "Maren Reed", knownToPlayer: true, status: "active" },
+    ],
+  });
+  parent.counters.npc = 3;
+  const rename = (name, extra = {}) =>
+    reduceActRaw(parent, records({ npcs: [{ op: "update", id: "npc:2", changes: { name, ...extra } }] }));
+  const exact = rename("TOBIN", { summary: "Revealed as Tobin.", knownToPlayer: true });
+  assert.equal(exact.reduced.snapshot.npcs[1].name, "Boatman");
+  assert.equal(exact.reduced.snapshot.npcs[1].summary, "Revealed as Tobin.");
+  assert.equal(exact.reduced.operations.npcs[0].changes.name, undefined);
+  assert.ok(exact.reduced.notices.some((notice) => notice.code === "npc_name_collision"));
+  assert.equal(rename("Maren").reduced.snapshot.npcs[1].name, "Boatman");
+  const label = rename("Courier carrying Tobin’s letter");
+  assert.equal(label.reduced.snapshot.npcs[1].name, "Courier carrying Tobin’s letter");
+});
   const omittedField = run(
     [],
     [{ op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true }],
