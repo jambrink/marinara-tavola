@@ -1295,12 +1295,21 @@ test("stop CAS conflict retries once against the latest revision; a failed stop 
   await waitForQuiescence(failed);
   assert.equal(failed.controller.getState().notice.message, AUTO_COPY.stopUnrecorded);
   assert.equal(failed.controller.getState().stopped, null, "no stop was recorded");
-  // The unrecorded stop is player-visible: the target's status line and the
-  // live region carry it, and the parked retry action survives on the line.
+  // The unrecorded stop is player-visible without erasing the parked failure:
+  // the entry keeps the failure kind, message, retry action, and cause detail,
+  // and carries the stop notice in its detail slot; the live region announces
+  // the notice once.
   const failedState = failed.controller.getState();
   const failedKey = autoTargetKey({ kind: "place", placeKey: "river dock" });
-  assert.equal(failedState.targetStatuses[failedKey]?.message, AUTO_COPY.stopUnrecorded);
-  assert.equal(failedState.targetStatuses[failedKey]?.actionLabel, AUTO_COPY.generationFailedAction);
+  const failedStatus = failedState.targetStatuses[failedKey];
+  assert.equal(failedStatus?.kind, "generation_failed", "the parked failure kind stays");
+  assert.equal(failedStatus?.message, AUTO_COPY.generationFailed, "the parked failure message stays");
+  assert.equal(failedStatus?.actionLabel, AUTO_COPY.generationFailedAction, "the retry action stays");
+  assert.equal(
+    failedStatus?.detail,
+    `generation failed ${AUTO_COPY.stopUnrecorded}`,
+    "the prior cause detail is preserved and the stop notice is appended",
+  );
   assert.equal(failedState.lastAnnouncement?.message, AUTO_COPY.stopUnrecorded);
 });
 
@@ -1845,6 +1854,12 @@ test("Save with an expired reservation takes a fresh MANUAL reserve and commits 
   };
   // Save revalidates: the heartbeat fails (expired), so a fresh MANUAL reserve
   // is made and the SAME retained bytes are committed against it.
+  // Record every emitted snapshot so delivery through the view seam (emit +
+  // subscribe) is proven, not only direct getState reads.
+  const emitted = [];
+  const unsubscribe = rig.controller.subscribe(() => {
+    emitted.push(rig.controller.getState());
+  });
   const saving = rig.controller.saveHeldPainting();
   await waitFor(() => commits === 1);
   // While the fresh-reserve commit is in flight, the expired-attempt notice is
@@ -1863,6 +1878,18 @@ test("Save with an expired reservation takes a fresh MANUAL reserve and commits 
   const lastCommit = rig.calls.commit[rig.calls.commit.length - 1];
   assert.equal(lastCommit.image, heldImage, "the same retained bytes were committed");
   assert.notEqual(lastCommit.jobId, "job-1", "committed against the fresh job");
+  // Delivery through the view seam: at least one EMITTED snapshot carried the
+  // notice on the status line and in the live region before the completion
+  // erased both (a direct getState read alone would not prove this).
+  unsubscribe();
+  assert.ok(
+    emitted.some(
+      (snapshot) =>
+        snapshot.targetStatuses[key]?.message === AUTO_COPY.reservationExpired &&
+        snapshot.lastAnnouncement?.message === AUTO_COPY.reservationExpired,
+    ),
+    "an emitted snapshot delivered the notice on the status line and in the live region",
+  );
 });
 
 // --- Transient errors must not halt the session forever ---

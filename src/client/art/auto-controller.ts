@@ -610,6 +610,10 @@ export class AutomaticPaintController {
         record.heartbeatFailed = false;
         this.startHeartbeat(record, freshJob);
         this.surfaceNotice(record, "reservation_expired", AUTO_COPY.reservationExpired);
+        // Emit at once: the commit below can complete and clear the status line
+        // and overwrite the announcement before any later emit, which would
+        // hide the notice from the view entirely.
+        this.emit();
       } catch {
         if (!this.isRecordCurrent(record)) return;
         // The fresh reserve also failed. Park back as held with honest copy.
@@ -1538,8 +1542,24 @@ export class AutomaticPaintController {
     record.stopRecorded = recorded;
     if (!this.isRecordCurrent(record)) return;
     if (!recorded) {
-      // The parked failure keeps its recovery action on the status line.
-      this.surfaceNotice(record, "stop_unrecorded", AUTO_COPY.stopUnrecorded, display.actionLabel);
+      // The durable stop write failed. Keep the parked failure entry intact —
+      // its kind, message, recovery action, and cause detail — and carry the
+      // notice in the detail slot, so the failure reason and the stop notice
+      // both stay visible on the status line. The live region announces the
+      // notice once.
+      this.notice = { kind: "stop_unrecorded", message: AUTO_COPY.stopUnrecorded };
+      const key = autoTargetKey(record.target);
+      const parked = this.targetStatuses[key];
+      if (parked !== undefined) {
+        this.targetStatuses[key] = {
+          ...parked,
+          detail:
+            parked.detail !== null
+              ? `${parked.detail} ${AUTO_COPY.stopUnrecorded}`
+              : AUTO_COPY.stopUnrecorded,
+        };
+      }
+      this.announceWith(AUTO_COPY.stopUnrecorded);
     }
     this.emit();
   }
