@@ -450,15 +450,21 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
     assert.deepEqual(afterTrip, afterA, "subview round trip made no image call");
     assert.equal(tripReservationCount, 1, "no duplicate job after subview change");
     assert.equal(await announceCount("Painting ready."), 1, "no repeat announcement after subview change");
-    // Target 2, reduced motion + host prompt review in one target: the run parks on the quiet
+    // Target 2 on the phone: reduced motion + host prompt review in one target. The run parks on the quiet
     // ready-review line; the real Paint control opens the dialog; confirming commits the generation.
+    await page.setViewportSize({ width: 390, height: 700 });
+    await browserProof.waitForViewportSettled(page, 390, 700);
     await correctLocation(AUTO_LOC_B, "req-cp8-auto-place-b");
+    await browserProof.reloadTavola(page);
     const beforeB = await callSummary(page);
     const resBeforeB = reservationRequests.length;
     await page.emulateMedia({ reducedMotion: "reduce" });
     await setReview(page, true);
-    await page.evaluate(() => (window.__cp8AnnounceLog = []));
-    await openActiveCampaign(page, campaignId);
+    await installAnnounceLog();
+    await element.locator('[data-testid="story-scroll"]').evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+      node.dispatchEvent(new Event("scroll"));
+    });
     await element
       .locator(`[data-testid="auto-paint-status-place:${AUTO_KEY_B}"][data-kind="ready_review"]`)
       .waitFor({ state: "visible", timeout: 25_000 });
@@ -552,6 +558,7 @@ export async function runCp8ArtGenerationProof(ctx, cp7) {
         },
         {
           placeKey: AUTO_KEY_B,
+          viewport: [390, 700],
           mode: resB[0][0],
           requests: countsB,
           parkDialogs,
