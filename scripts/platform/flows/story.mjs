@@ -1510,8 +1510,6 @@ export async function runStoryStep(ctx) {
     );
   }
   assert.equal(await element.locator('[data-testid="tavola-settings-debug-row"]').count(), 1, "Debug row");
-  const menuSettingsText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
-  assert.ok(!menuSettingsText.includes("Automatic painting"), "no automatic painting row yet");
   assert.equal(provider.totalCalls(), callsBeforeTavolaSettings, "Tavola settings made no provider call");
   await browserProof.openCampaignTab(page, "play");
   await element.locator('[data-testid="play-turn"]').waitFor({ state: "visible", timeout: 15_000 });

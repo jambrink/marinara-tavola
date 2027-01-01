@@ -405,7 +405,7 @@ export async function runSetupStepBody(ctx) {
   assert.equal(settingsPutBody?.planConnectionId, null, "Planning default stays Same as Narrator");
   assert.equal(settingsPutBody?.speakerConnectionId, null, "Speaker default stays Off");
   assert.equal(settingsPutBody?.imageConnectionId, null, "Image default stays unset");
-  assert.equal(settingsPutBody?.paintAutomatically, true, "hidden painting field keeps its read value");
+  assert.equal(settingsPutBody?.paintAutomatically, true, "unedited painting field keeps its read value");
   assert.equal(settingsPutBody?.portraits, "one", "unedited portraits field keeps its read value");
   const pitchJobResponse = await pitchJobPromise;
   const pitchJobBody = await pitchJobResponse.json();
@@ -771,7 +771,7 @@ export async function runSetupStepBody(ctx) {
   const campaignRevisionBeforeSettings = afterReload.json.revision;
   await browserProof.backToCampaigns(page);
   await browserProof.openTavolaSettingsFromCampaigns(page);
-  // One row per role plus Debug only: no painting or portrait rows yet.
+  // One row per role, plus Debug, Automatic painting and Portraits.
   for (const role of ["narrator", "planning", "records", "speaker", "image"]) {
     assert.equal(
       await element.locator(`[data-testid="tavola-settings-${role}-row"]`).count(),
@@ -780,8 +780,6 @@ export async function runSetupStepBody(ctx) {
     );
   }
   assert.equal(await element.locator('[data-testid="tavola-settings-debug-row"]').count(), 1, "Debug row");
-  const settingsScreenText = await element.locator('[data-testid="tavola-settings-screen"]').innerText();
-  assert.ok(!settingsScreenText.includes("Automatic painting"), "no automatic painting row yet");
   await waitForCondition(
     async () => (await ui.textOf("tavola-settings-narrator-value")) === SCRIPTED_MODEL_ID,
     15_000,
@@ -1183,7 +1181,7 @@ export async function runSetupStepBody(ctx) {
   assert.equal(
     multiPutBody?.paintAutomatically,
     multiBaseline.json?.settings?.paintAutomatically,
-    "hidden painting field preserved",
+    "unedited painting field preserved",
   );
   assert.equal(
     multiPutBody?.portraits,
