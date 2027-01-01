@@ -5190,7 +5190,14 @@ test("scene.present reverse alias refuses refs claimed by any raw create and nev
     omitted.reduced.snapshot.npcs.some((npc) => npc.id === "npc:6"),
     true,
   );
-
+  const omittedField = run(
+    [],
+    [{ op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true }],
+    "no-autoad-omit",
+    true,
+  );
+  assert.deepEqual(omittedField.reduced.snapshot.scene.presentIds, ["player"]);
+});
 
 test("NPC rename to another live NPC name omits the name with an internal notice", () => {
   const parent = baseParent({
@@ -5213,12 +5220,4 @@ test("NPC rename to another live NPC name omits the name with an internal notice
   assert.equal(rename("Maren").reduced.operations.npcs.length, 0);
   const label = rename("Courier carrying Tobin’s letter");
   assert.equal(label.reduced.snapshot.npcs[1].name, "Courier carrying Tobin’s letter");
-});
-  const omittedField = run(
-    [],
-    [{ op: "create", ref: "new:npc:1", name: "Newcomer", knownToPlayer: true }],
-    "no-autoad-omit",
-    true,
-  );
-  assert.deepEqual(omittedField.reduced.snapshot.scene.presentIds, ["player"]);
 });
