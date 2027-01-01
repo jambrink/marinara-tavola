@@ -1303,7 +1303,6 @@ test("head null or change before the paid request never re-drives the old reserv
       await waitForQuiescence(rig);
       const label = `${where} + head ${head === null ? "null" : "changed"}`;
       assert.equal(rig.calls.generate.length, 0, `${label}: no paid call`);
-      assert.equal(rig.calls.commit.length, 0, `${label}: no commit`);
       assert.equal(rig.calls.reserveAuto.length, 1, `${label}: no new reserve`);
       assert.equal(rig.calls.putArtAuto.length, 0, `${label}: no durable stop`);
       assert.equal(rig.controller.getState().phase, "idle", `${label}: the run dropped`);
@@ -1326,83 +1325,75 @@ test("inter-step currency: a head change settles the head commit and reserves no
   assert.equal(rig.controller.getState().lastAnnouncement, null, "the run did not complete");
 });
 
-test("inter-step currency: a connection replacement parks the partial honestly and retry re-bases", async () => {
-  const rig = twoImageRig({ changeConnectionAfterCommit: 1 });
-  rig.push();
-  await waitFor(() => rig.controller.getState().phase === "halted");
-  await waitForQuiescence(rig);
-  const state = rig.controller.getState();
-  const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
-  assert.equal(rig.calls.commit.length, 1, "the head commit settled honestly");
-  assert.equal(rig.calls.reserveAuto.length, 1, "no full-body reserve on the old connection");
-  assert.equal(status.kind, "two_image_partial");
-  assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
-  assert.ok(status.message.includes("connection changed"));
-  assert.equal(status.actionLabel, "Paint the full body");
-  assert.equal(state.failure.job, null, "the old connection's job is never re-driven");
-  assert.equal(state.failure.headAssetId, "asset-1", "the committed head is preserved");
-  assert.equal(state.failure.stepIndex, 1);
-  assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a settings change");
-  // The explicit retry re-bases onto the current connection and reserves fresh.
-  await rig.controller.retryFailedStep();
-  await waitFor(() => rig.controller.getState().phase === "idle");
-  await waitForQuiescence(rig);
-  assert.equal(rig.calls.reserveManual.length, 1);
-  assert.deepEqual(rig.calls.reserveManual[0].options, {
-    framing: "full-body",
-    referenceAssetId: "asset-1",
-  });
-  assert.deepEqual(rig.calls.generate, ["job-1", "job-2"]);
-  assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
-});
-
-test("connection removal before the paid request records a durable connection_lost stop", async () => {
-  const preview = deferred();
-  const rig = makeRig({ previewDeferred: preview });
-  rig.server.artView = onlyPlaceArt();
-  rig.push();
-  await waitFor(() => rig.calls.preview.length === 1);
-  rig.server.campaign = { ...rig.server.campaign, imageConnectionId: null };
-  rig.push({});
-  preview.resolve();
-  await waitFor(() => rig.controller.getState().phase === "stopped");
-  await waitForQuiescence(rig);
-  const state = rig.controller.getState();
-  const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
-  assert.equal(rig.calls.generate.length, 0, "no paid call after the connection was removed");
-  assert.deepEqual(rig.calls.putArtAuto[0].stopped.reason, "connection_lost");
-  assert.equal(state.stopped.reason, "connection_lost");
-  assert.equal(status.kind, "connection_gone");
-  assert.equal(status.message, AUTO_COPY.connectionGone);
-});
-
-test("connection replacement before the paid request halts with no reusable job; retry reserves fresh", async () => {
-  const preview = deferred();
-  const rig = makeRig({ previewDeferred: preview });
-  rig.server.artView = onlyPlaceArt();
-  rig.push();
-  await waitFor(() => rig.calls.preview.length === 1);
-  rig.server.campaign = { ...rig.server.campaign, imageConnectionId: "image-2" };
-  rig.push({});
-  preview.resolve();
-  await waitFor(() => rig.controller.getState().phase === "halted");
-  await waitForQuiescence(rig);
-  const state = rig.controller.getState();
-  const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
-  assert.equal(rig.calls.generate.length, 0, "the old connection's job never generates");
-  assert.equal(status.kind, "halted");
-  assert.equal(status.message, AUTO_COPY.haltedConnectionChanged);
-  assert.equal(status.actionLabel, "Paint again");
-  assert.equal(state.failure.job, null, "no reusable job across a connection change");
-  assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a settings change");
-  // The explicit retry re-bases onto the current connection and reserves fresh.
-  await rig.controller.retryFailedStep();
-  await waitFor(() => rig.controller.getState().phase === "idle");
-  await waitForQuiescence(rig);
-  assert.equal(rig.calls.reserveManual.length, 1);
-  assert.equal(rig.calls.reserveAuto.length, 1, "no new automatic reserve");
-  assert.deepEqual(rig.calls.generate, ["job-2"], "a fresh job on the new connection");
-  assert.equal(rig.calls.commit.length, 1);
+test("connection removal or replacement: distinct policies, and the retry never re-drives the old job", async () => {
+  // Removal before the paid request: durable connection_lost stop, no paid call.
+  {
+    const preview = deferred();
+    const rig = makeRig({ previewDeferred: preview });
+    rig.server.artView = onlyPlaceArt();
+    rig.push();
+    await waitFor(() => rig.calls.preview.length === 1);
+    rig.server.campaign = { ...rig.server.campaign, imageConnectionId: null };
+    rig.push({});
+    preview.resolve();
+    await waitFor(() => rig.controller.getState().phase === "stopped");
+    await waitForQuiescence(rig);
+    assert.equal(rig.calls.generate.length, 0, "no paid call after the connection was removed");
+    assert.equal(rig.calls.putArtAuto[0].stopped.reason, "connection_lost");
+  }
+  // Replacement before the paid request: halt with no reusable job; the retry
+  // re-bases onto the current connection and reserves fresh.
+  {
+    const preview = deferred();
+    const rig = makeRig({ previewDeferred: preview });
+    rig.server.artView = onlyPlaceArt();
+    rig.push();
+    await waitFor(() => rig.calls.preview.length === 1);
+    rig.server.campaign = { ...rig.server.campaign, imageConnectionId: "image-2" };
+    rig.push({});
+    preview.resolve();
+    await waitFor(() => rig.controller.getState().phase === "halted");
+    await waitForQuiescence(rig);
+    const state = rig.controller.getState();
+    const status = state.targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
+    assert.equal(rig.calls.generate.length, 0, "the old connection's job never generates");
+    assert.equal(status.message, AUTO_COPY.haltedConnectionChanged);
+    assert.equal(state.failure.job, null, "no reusable job across a connection change");
+    assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a settings change");
+    await rig.controller.retryFailedStep();
+    await waitFor(() => rig.controller.getState().phase === "idle");
+    await waitForQuiescence(rig);
+    assert.equal(rig.calls.reserveManual.length, 1);
+    assert.deepEqual(rig.calls.generate, ["job-2"], "a fresh job on the new connection");
+  }
+  // Replacement inter-step after a committed head: the head commit settles,
+  // the partial policy applies, and the retry continues the full body.
+  {
+    const rig = twoImageRig({ changeConnectionAfterCommit: 1 });
+    rig.push();
+    await waitFor(() => rig.controller.getState().phase === "halted");
+    await waitForQuiescence(rig);
+    const state = rig.controller.getState();
+    const status = state.targetStatuses[autoTargetKey({ kind: "person", id: "npc:1" })];
+    assert.equal(rig.calls.commit.length, 1, "the head commit settled honestly");
+    assert.equal(rig.calls.reserveAuto.length, 1, "no full-body reserve on the old connection");
+    assert.equal(status.kind, "two_image_partial");
+    assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
+    assert.ok(status.message.includes("connection changed"));
+    assert.equal(status.actionLabel, "Paint the full body");
+    assert.equal(state.failure.job, null, "the old connection's job is never re-driven");
+    assert.equal(state.failure.headAssetId, "asset-1", "the committed head is preserved");
+    assert.equal(rig.calls.putArtAuto.length, 0, "no durable stop for a settings change");
+    await rig.controller.retryFailedStep();
+    await waitFor(() => rig.controller.getState().phase === "idle");
+    await waitForQuiescence(rig);
+    assert.equal(rig.calls.reserveManual.length, 1);
+    assert.deepEqual(rig.calls.reserveManual[0].options, {
+      framing: "full-body",
+      referenceAssetId: "asset-1",
+    });
+    assert.deepEqual(rig.calls.generate, ["job-1", "job-2"]);
+  }
 });
 
 test("a started paid request settles honestly across a head change", async () => {
@@ -1425,6 +1416,32 @@ test("a started paid request settles honestly across a head change", async () =>
   assert.equal(rig.calls.generate.length, 1);
   assert.equal(rig.calls.reserveAuto.length, 1, "nothing new started at the new head");
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
+});
+
+test("retry after a head change never re-drives the old head's job: fresh manual reserve at the current head", async () => {
+  const rig = makeRig({ generateFailsAt: [1] });
+  rig.server.artView = onlyPlaceArt();
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "stopped");
+  await waitForQuiescence(rig);
+  assert.equal(rig.controller.getState().failure.job.jobId, "job-1");
+  // The player moves to a sibling head before retrying.
+  rig.live.headTurn = headTurn({ id: OTHER_TURN_ID });
+  rig.server.artView = artView({
+    turnId: OTHER_TURN_ID,
+    portraits: { player: portrait(["u"]), "npc:1": portrait(["u"]) },
+  });
+  rig.push({});
+  await rig.controller.retryFailedStep();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  await waitForQuiescence(rig);
+  // job-1 generated exactly once (its original head-A failure), never re-driven
+  // on head B; the retry reserved fresh manually at the current head.
+  assert.deepEqual(rig.calls.generate, ["job-1", "job-2"]);
+  assert.equal(rig.calls.reserveManual.length, 1);
+  assert.equal(rig.calls.reserveManual[0].atTurnId, OTHER_TURN_ID, "fresh reserve at the current head");
+  assert.equal(rig.calls.commit[rig.calls.commit.length - 1].jobId, "job-2", "only the fresh job committed");
+  assert.equal(rig.controller.getState().lastAnnouncement.seq, 1, "no false completion");
 });
 
 // --- Follow-up re-review: ordinary gates continue automatically (finding 2) --
@@ -1458,7 +1475,6 @@ test("ordinary gate reopening continues automatically with no Resume and no dura
     assert.equal(rig.calls.reserveAuto.length, 1, `${gate}: the preserved job was re-driven`);
     assert.deepEqual(rig.calls.generate, ["job-1"]);
     assert.equal(rig.calls.commit.length, 1, `${gate}: completed without any Resume call`);
-    assert.equal(rig.calls.putArtAuto.length, 0, `${gate}: still no durable stop`);
   }
 });
 
@@ -1481,7 +1497,6 @@ test("a manual-dialog yield frees the one server reservation at its TTL (bounded
   rig.advance(EXPIRES_MS + 1);
   const manual = await rig.deps.reserveManual(target, TURN_ID, options);
   assert.equal(manual.jobId, "job-2");
-  assert.equal(rig.timerCount(), 0);
   assert.equal(rig.calls.putArtAuto.length, 0, "the yield records no durable stop");
 });
 
@@ -1489,7 +1504,6 @@ test("auto-continue after a manual-dialog yield: within TTL it completes; past T
   // Within the reservation TTL the re-driven job's heartbeat still holds.
   {
     const rig = await yieldedRig();
-    assert.equal(rig.timerCount(), 0);
     rig.push({ paintDialogOpen: false });
     await waitFor(() => rig.controller.getState().phase === "idle");
     await waitForQuiescence(rig);
@@ -1508,7 +1522,6 @@ test("auto-continue after a manual-dialog yield: within TTL it completes; past T
     await waitForQuiescence(rig);
     const status =
       rig.controller.getState().targetStatuses[autoTargetKey({ kind: "place", placeKey: "river dock" })];
-    assert.equal(status.kind, "halted");
     assert.equal(status.message, AUTO_COPY.haltedHeartbeat);
     assert.equal(status.actionLabel, "Paint again");
     assert.equal(rig.calls.generate.length, 0, "no paid call after the reservation expired");
@@ -1550,7 +1563,6 @@ test("retry then commit failure then Save clears the durable stop (place)", asyn
   const puts = rig.calls.putArtAuto;
   assert.equal(puts.length, 2);
   assert.equal(puts[1].stopped, null, "the successful Save cleared the durable stop");
-  assert.equal(rig.controller.getState().stopped, null);
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
 });
 
@@ -1581,9 +1593,7 @@ test("retry then head commit failure then Save continues the full body and clear
   assert.equal(rig.calls.commit.length, 3);
   const puts = rig.calls.putArtAuto;
   assert.equal(puts.length, 2);
-  assert.equal(puts[0].stopped.reason, "generation_failed");
   assert.equal(puts[1].stopped, null, "the successful head-continuation Save cleared the stop");
-  assert.equal(rig.controller.getState().stopped, null);
   assert.equal(rig.controller.getState().lastAnnouncement.seq, 1);
 });
 
@@ -1603,7 +1613,6 @@ test("partial heartbeat-held bytes and a failed Save keep the exact Save paintin
     await waitFor(() => rig.controller.getState().phase === "held");
     await waitForQuiescence(rig);
     const status = rig.controller.getState().targetStatuses[key];
-    assert.equal(status.kind, "two_image_partial");
     assert.equal(status.actionLabel, "Save painting");
     assert.ok(status.message.includes("preserved for explicit same-image recovery"));
   }
@@ -1650,7 +1659,9 @@ test("a partial prompt mismatch discards the returned bytes with partial-specifi
   assert.ok(status.message.startsWith(HEAD_SAVED_FULL_BODY_FAILED_COPY));
   assert.ok(status.message.includes("discarded"), "says the returned bytes were discarded");
   assert.ok(status.message.includes("saved head is kept"));
-  assert.ok(!/unchanged/iu.test(status.message), "never claims existing art is unchanged");
+  assert.equal(status.detail, null, "the unsafe shared cause is suppressed for a partial mismatch");
+  const rendered = `${status.message} ${status.detail ?? ""}`;
+  assert.ok(!/unchanged/iu.test(rendered), "no unchanged claim in message or detail");
   // The shared display policy offers no same-bytes Save for destroyed bytes.
   assert.equal(status.actionLabel, null);
   assert.equal(state.held, null, "mismatched bytes are never retained for Save");

@@ -437,8 +437,8 @@ export class AutomaticPaintController {
   // (a stale reservation is never re-driven across a currency change), reserves
   // are always MANUAL (claims never block them and the server skips the stop
   // check for manual reserves), and a successful completion clears a durable
-  // stop. The record's own retained reservation is reused while unexpired and
-  // still currency-valid.
+  // stop. The record's own retained reservation is reused only while unexpired
+  // and still valid for the same head Turn and connection it was reserved under.
   async retryFailedStep(): Promise<void> {
     const record = this.current;
     const ctx = this.context;
@@ -448,12 +448,18 @@ export class AutomaticPaintController {
     if (failure.actionLabel === null) return;
     record.explicitRecovery = true;
     record.manual = true;
+    // The retained reservation belongs to the head Turn the run failed under:
+    // it is reusable only while the current head is still that exact head. On
+    // a head change the retry re-bases onto the current head and reserves
+    // fresh manually; the old head's job is never re-driven.
+    const headUnchanged = record.headTurnId === (ctx.headTurn?.id ?? null);
     if (ctx.headTurn !== null) {
       record.headTurnId = ctx.headTurn.id;
       record.atTurnId = ctx.headTurn.id;
     }
     record.connectionId = ctx.campaign.imageConnectionId ?? null;
     const reuse =
+      headUnchanged &&
       failure.job !== null &&
       failure.job.request.connectionId === record.connectionId &&
       this.deps.nowMs() < Date.parse(failure.job.expiresAt)
@@ -1119,7 +1125,11 @@ export class AutomaticPaintController {
           partial && (failure === "commit" || failure === "held")
             ? AUTO_COPY.commitFailedAction
             : display.retryLabel,
-        detail,
+        // A partial prompt mismatch never repeats the shared mismatch cause as
+        // detail: that cause claims existing art is unchanged, which is false
+        // once a head committed. The message already carries the honest
+        // saved-head and discarded-bytes meaning.
+        detail: partial && failure === "compatibility" ? null : detail,
       };
     }
     const [kind, message, actionLabel] = NON_PARTIAL_DISPLAY[failure];
