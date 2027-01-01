@@ -1972,6 +1972,48 @@ test("pitch system text asks for disparate, choosable directions and forbids res
   assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
 });
 
+test("pitch builder separates feedback revision from rejected and fresh pitches", () => {
+  const userText = (messages) =>
+    messages
+      .filter((message) => message.role === "user")
+      .map((message) => message.content)
+      .join("\n");
+  const input = { campaign: campaign(), previousPitch: "Start: Old quay." };
+
+  const revised = userText(buildPitchMessages({ ...input, feedback: "Keep the rain." }));
+  assert.match(revised, /Previous pitch:\nStart: Old quay\./u);
+  assert.match(revised, /Player feedback:\nKeep the rain\./u);
+  assert.equal(revised.includes("Previous pitch (rejected):"), false);
+
+  for (const feedback of ["", " \n\t "]) {
+    const rejected = userText(buildPitchMessages({ ...input, feedback }));
+    assert.match(rejected, /Previous pitch \(rejected\):\nStart: Old quay\./u);
+    assert.equal(rejected.includes("Player feedback:"), false);
+  }
+
+  for (const previousPitch of [null, " \n\t "]) {
+    const fresh = userText(buildPitchMessages({ campaign: campaign(), previousPitch, feedback: "" }));
+    assert.equal(fresh.includes("Previous pitch"), false);
+    assert.equal(fresh.includes("Player feedback:"), false);
+    assert.match(fresh, /Write a new player-safe Story pitch for this campaign setup\./u);
+  }
+
+  assert.ok(
+    PITCH_SYSTEM_TEXT.includes(
+      "- When feedback is present, keep what the feedback asks to keep and change what it asks to change.",
+    ),
+  );
+  assert.ok(
+    PITCH_SYSTEM_TEXT.includes(
+      "- When a previous pitch is present but feedback is empty or whitespace, the previous pitch is rejected. Write a different initiating situation, not a rewording with changed people, objects, or places. Do not preserve its hook or naming sound merely for continuity.",
+    ),
+  );
+  assert.equal(PITCH_SYSTEM_TEXT.includes("keep what works"), false);
+  assert.ok(PITCH_SYSTEM_TEXT.length <= PROMPT_SYSTEM_CAPS.pitch);
+  assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
+  assert.equal(PITCH_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+});
+
 test("opening-area scenery rows follow act, chapter, newScene, Roll, and correction rules", () => {
   const base = {
     parentActCount: 0,

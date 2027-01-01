@@ -150,7 +150,8 @@ export const PITCH_SYSTEM_TEXT = [
   "- A pitch covers the start, the visible hook, the intended experience, and two or three disparate, choosable directions.",
   "- Include no campaign secrets, hidden plans, or story prose.",
   "- Respect the content boundaries. Do not restate them or the safety rule in the pitch.",
-  "- When a previous pitch and feedback are present, keep what works and change what the feedback asks.",
+  "- When feedback is present, keep what the feedback asks to keep and change what it asks to change.",
+  "- When a previous pitch is present but feedback is empty or whitespace, the previous pitch is rejected. Write a different initiating situation, not a rewording with changed people, objects, or places. Do not preserve its hook or naming sound merely for continuity.",
   "",
   CHILD_SAFETY_RULE,
 ].join("\n");
@@ -1259,11 +1260,13 @@ function renderPitchMessages(input: PitchPromptInput, state: PitchState): Prompt
   if (input.drivesLine && input.drivesLine.trim().length > 0) {
     messages.push({ role: "user", content: `Chosen Drives:\n${input.drivesLine}` });
   }
+  const feedback = state.feedback !== null && state.feedback.trim().length > 0 ? state.feedback : null;
   if (state.previousPitch !== null && state.previousPitch.trim().length > 0) {
-    messages.push({ role: "user", content: `Previous pitch:\n${state.previousPitch}` });
+    const label = feedback === null ? "Previous pitch (rejected)" : "Previous pitch";
+    messages.push({ role: "user", content: `${label}:\n${state.previousPitch}` });
   }
-  if (state.feedback !== null && state.feedback.trim().length > 0) {
-    messages.push({ role: "user", content: `Player feedback:\n${state.feedback}` });
+  if (feedback !== null) {
+    messages.push({ role: "user", content: `Player feedback:\n${feedback}` });
   }
   messages.push({
     role: "user",
