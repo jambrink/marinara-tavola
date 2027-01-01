@@ -284,18 +284,23 @@ export function autoStatusView(input: AutoStatusInput): AutoStatusView {
 // paid-safety rules are unit-testable without a DOM.
 
 // The head Turn the controller may plan against. Null on an earlier page, while
-// the reader tip is not confirmed current, on an unread latest Turn, and on a
-// concealed staged instant: those Turns are never selected structurally.
+// the reader tip is not confirmed current, on a concealed staged instant, and
+// when the head Turn is not exposed. Exposure is distinct from read state: a
+// just-committed Turn during active play is unread but exposed (reading
+// position on it, no overlay), so it plans without remount. A Turn that
+// arrived while away or under an overlay is unread and concealed; paid work
+// waits until the player reaches it. The caller computes exposure from
+// existing reader state; the no-spoiler display is separate (sceneBarTurn).
 export function autoHeadTurnForContext(input: {
   isLiveView: boolean;
   liveActionReady: boolean;
-  latestLiveTurnHidden: boolean;
+  exposed: boolean;
   isHeadInstantStaged: boolean;
   headTurn: TurnView | null;
 }): TurnView | null {
   if (!input.isLiveView) return null;
   if (!input.liveActionReady) return null;
-  if (input.latestLiveTurnHidden) return null;
+  if (!input.exposed) return null;
   if (input.isHeadInstantStaged) return null;
   return input.headTurn;
 }

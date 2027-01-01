@@ -69,21 +69,23 @@ function artAutoView(over = {}) {
 
 // --- Context projection -------------------------------------------------------
 
-test("autoHeadTurnForContext is null on earlier pages, unready tips, unread latest Turns, and staged instants", () => {
+test("autoHeadTurnForContext gates on exposure, not read state", () => {
   const head = headTurn();
   const base = {
     isLiveView: true,
     liveActionReady: true,
-    latestLiveTurnHidden: false,
+    exposed: true,
     isHeadInstantStaged: false,
     headTurn: head,
   };
   assert.equal(autoHeadTurnForContext(base), head);
   assert.equal(autoHeadTurnForContext({ ...base, isLiveView: false }), null);
   assert.equal(autoHeadTurnForContext({ ...base, liveActionReady: false }), null);
-  assert.equal(autoHeadTurnForContext({ ...base, latestLiveTurnHidden: true }), null);
   assert.equal(autoHeadTurnForContext({ ...base, isHeadInstantStaged: true }), null);
   assert.equal(autoHeadTurnForContext({ ...base, headTurn: null }), null);
+  // Exposure, not read state, gates planning. On v0.4.3 the gate used
+  // latestLiveTurnHidden and returned null for every unread head.
+  assert.equal(autoHeadTurnForContext({ ...base, exposed: false }), null);
 });
 
 test("autoArtViewForHeadTurn supplies only the view whose turnId equals the exact head Turn id", () => {
@@ -908,4 +910,55 @@ test("an external stop clear after a manual painting reconciles the parked failu
   assert.equal(rig.calls.reserveAuto.length, 2);
   assert.deepEqual(rig.calls.reserveAuto[1].target, { kind: "person", id: "npc:1" });
   assert.equal(rig.calls.generate.length, 2);
+});
+
+// --- Regression: exposure gates planning, not read state ---
+
+test("exposed unread head reserves the new place; concealed unread head does not", async () => {
+  // On v0.4.3 the latestLiveTurnHidden gate blocked both cases.
+  const rig = makeReviewRig();
+  rig.live.reviewBeforeSend = false;
+  const p = { urls: ["u"], source: "assignment", faceFraming: null, figureUrls: [] };
+  rig.server.artView = artView({
+    place: { assetId: "a", url: "/art/a", width: 1, height: 1 },
+    portraits: { player: p, "npc:1": p },
+  });
+  rig.push();
+  await waitFor(() => rig.controller.getState().phase === "idle");
+  assert.equal(rig.calls.reserveAuto.length, 0);
+  const id = "tavola:turn:00000000-0000-4000-8000-00000000000b";
+  const head = headTurn({
+    id,
+    stateAfter: {
+      scene: { location: "Harbormaster Office", presentIds: [], time: { day: 1, part: "morning" } },
+      npcs: [],
+    },
+  });
+  rig.server.campaignRevision += 1;
+  rig.server.artView = artView({
+    turnId: id,
+    placeKey: "harbormaster office",
+    place: null,
+    portraits: { player: p },
+  });
+  const gate = (e) =>
+    autoHeadTurnForContext({
+      isLiveView: true,
+      liveActionReady: true,
+      exposed: e,
+      isHeadInstantStaged: false,
+      headTurn: head,
+    });
+  rig.live.headTurn = gate(false);
+  rig.push();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(rig.calls.reserveAuto.length, 0);
+  assert.equal(rig.calls.generate.length, 0);
+  assert.deepEqual(rig.controller.getState().targetStatuses, {});
+  rig.live.headTurn = gate(true);
+  rig.push();
+  await waitFor(() => rig.calls.reserveAuto.length === 1, 100);
+  assert.deepEqual(rig.calls.reserveAuto[0].target, { kind: "place", placeKey: "harbormaster office" });
+  await waitFor(() => rig.calls.commit.length === 1, 100);
 });

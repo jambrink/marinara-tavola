@@ -3556,13 +3556,16 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const autoController = autoPaint.controller;
   const autoState = useAutoControllerState(autoController);
 
-  // The head Turn the controller may plan against: null on an earlier page,
-  // before the reader tip is confirmed current, on an unread latest Turn, and
-  // on a concealed staged instant.
+  // Exposure uses existing reader state, not read state: the reading position
+  // is on the latest Turn and no drawer, Welcome back, or lightbox conceals
+  // it. A just-committed Turn is unread but exposed once arrival framing moves
+  // the reading position onto it; an away arrival stays concealed until
+  // scrolled to. See autoHeadTurnForContext.
+  const autoExposed = !readingEarlierTurns && !drawerOpen && !returnCardOpen && !lightboxOpen;
   const autoHeadTurn = autoHeadTurnForContext({
     isLiveView,
     liveActionReady,
-    latestLiveTurnHidden,
+    exposed: autoExposed,
     isHeadInstantStaged,
     headTurn: headTurnView,
   });
