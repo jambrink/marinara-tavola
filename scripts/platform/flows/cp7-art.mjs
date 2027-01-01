@@ -2305,6 +2305,10 @@ export async function runCp7ArtProof(ctx) {
     assert.equal(endAuto.status, 200, "art-auto read at proof end");
     assert.equal(autoEnd?.paintAutomatically, false, "manual proof kept automatic painting Off");
     assert.deepEqual(autoEnd?.claims, [], "manual proof created no automatic claims");
+    results.manualArtAutoIsolation = {
+      paintAutomatically: autoEnd?.paintAutomatically === false,
+      claims: autoEnd?.claims?.length ?? 0,
+    };
     assert.deepEqual(pageErrors, [], "zero page errors across CP7 proof");
     assert.deepEqual(consoleErrors, [], "zero watched console errors across CP7 proof");
     results.summary =
