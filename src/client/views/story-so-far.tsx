@@ -4,6 +4,7 @@ import {
   findEmptySearchCopy,
   findPartialScopeText,
   findSearchHint,
+  shortPlaceLabel,
   storySoFarRecapRows,
   type FindItem,
   type FindSearchResult,
@@ -278,16 +279,20 @@ export function StorySoFarDrawerBody({
             <>
               <h3>Places</h3>
               <div className="place-row">
-                {runs.map((run) => (
-                  <button
-                    type="button"
-                    className="btn secondary small-btn"
-                    key={run.key}
-                    onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
-                  >
-                    {run.location}
-                  </button>
-                ))}
+                {runs.map((run) => {
+                  const runLabel = shortPlaceLabel(run.location);
+                  return (
+                    <button
+                      type="button"
+                      className="btn secondary small-btn"
+                      key={run.key}
+                      title={runLabel === run.location ? undefined : run.location}
+                      onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
+                    >
+                      {runLabel}
+                    </button>
+                  );
+                })}
               </div>
             </>
           ) : null}

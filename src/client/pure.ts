@@ -2781,6 +2781,54 @@ export function playerPresentLabel(playerName: string | null | undefined): strin
   return name.length > 0 ? name : "You";
 }
 
+// The short display label for a stored scene location: the text before the
+// first comma that is not inside a quoted span, trimmed. With no such comma,
+// or when the head trims to empty, the full text. A quote span opens only at
+// a word start (the previous character is not a letter or number), so
+// apostrophes inside ordinary words never open one, and a curly apostrophe
+// never opens a span at all. Display only: the stored location, art prompts,
+// place keys, and detail views keep the full text.
+export function shortPlaceLabel(text: string): string {
+  const full = text.trim();
+  if (full === "") return full;
+  let quoteClose: string | null = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index] ?? "";
+    if (quoteClose !== null) {
+      if (char === quoteClose) quoteClose = null;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "‘" || char === "“") {
+      const previous = index > 0 ? (text[index - 1] ?? "") : "";
+      if (previous === "" || !/[\p{L}\p{N}]/u.test(previous)) {
+        quoteClose = char === "‘" ? "’" : char === "“" ? "”" : char;
+      }
+      continue;
+    }
+    if (char === ",") {
+      const head = text.slice(0, index).trim();
+      return head === "" ? full : head;
+    }
+  }
+  return full;
+}
+
+// The action for one introduction/arrival presence chip. A chip for a person
+// the player knows is always actionable: the person drawer when this Turn's
+// Here & Now lists the person, otherwise the Records People entry (the drawer
+// reads its known state from Here & Now, which lists present people only, so
+// an absent known person would show there as name-not-known). An introduced
+// position exists only on a Turn whose public state knows the person and
+// always carries their name, so it is known by construction. Unknown-name
+// people without a Here & Now entry stay plain.
+export function presenceChipAction(input: {
+  kind: "introduced" | "arrives";
+  listedInHereNow: boolean;
+}): "person" | "records" | "static" {
+  if (input.listedInHereNow) return "person";
+  return input.kind === "introduced" ? "records" : "static";
+}
+
 export interface ActAction {
   kind: ActActionKind;
   text: string;

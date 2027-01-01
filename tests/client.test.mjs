@@ -39,8 +39,10 @@ import {
   playerPresentLabel,
   playerSayDialogueLine,
   playerSayLine,
+  presenceChipAction,
   sayLineHiddenByProse,
   sceneTimeLabel,
+  shortPlaceLabel,
   storyPlanCastLine,
   storyPlanThreadStartedLabel,
   worldDueLine,
@@ -5305,6 +5307,49 @@ test("player present label uses the character name or You", () => {
   assert.equal(playerPresentLabel(""), "You");
   assert.equal(playerPresentLabel(null), "You");
   assert.equal(playerPresentLabel(undefined), "You");
+});
+
+test("short place label cuts at the first comma outside quotes", () => {
+  assert.equal(
+    shortPlaceLabel(
+      "Inside The Tipping Mermaid, a low-beamed tavern on a small square past the cooper’s yard in Saltmere",
+    ),
+    "Inside The Tipping Mermaid",
+  );
+  assert.equal(
+    shortPlaceLabel(
+      "Quiet dirt lane outside the shuttered 'REPAIRS, MOST THINGS' shop, two streets from the quay, Saltmere",
+    ),
+    "Quiet dirt lane outside the shuttered 'REPAIRS, MOST THINGS' shop",
+  );
+  assert.equal(
+    shortPlaceLabel("Fish market porters' line by the weighing tables, Saltmere"),
+    "Fish market porters' line by the weighing tables",
+  );
+  // A double-quoted comma stays inside the head.
+  assert.equal(shortPlaceLabel('The "Red, Round" barn, near the mill'), 'The "Red, Round" barn');
+  // Curly-quoted comma stays inside the head.
+  assert.equal(shortPlaceLabel("The ‘Red, Round’ barn, near the mill"), "The ‘Red, Round’ barn");
+  // No comma keeps the full text.
+  assert.equal(shortPlaceLabel("River dock"), "River dock");
+  // Empty input stays empty.
+  assert.equal(shortPlaceLabel(""), "");
+  // A leading comma leaves nothing useful, so the full text stays.
+  assert.equal(shortPlaceLabel(", Saltmere"), ", Saltmere");
+  // Apostrophes in ordinary words never open a quote span.
+  assert.equal(shortPlaceLabel("The cooper's yard, Saltmere"), "The cooper's yard");
+  assert.equal(shortPlaceLabel("The coopers’ yard, Saltmere"), "The coopers’ yard");
+});
+
+test("presence chip action opens known people and leaves unknown names plain", () => {
+  // Listed in Here & Now keeps the existing person drawer for both kinds.
+  assert.equal(presenceChipAction({ kind: "introduced", listedInHereNow: true }), "person");
+  assert.equal(presenceChipAction({ kind: "arrives", listedInHereNow: true }), "person");
+  // An introduced person is known by construction; absent from Here & Now the
+  // chip opens the Records People entry instead of staying static.
+  assert.equal(presenceChipAction({ kind: "introduced", listedInHereNow: false }), "records");
+  // An absent arrival keeps an unknown name plain.
+  assert.equal(presenceChipAction({ kind: "arrives", listedInHereNow: false }), "static");
 });
 
 test("NPC correction edits and clears knows as a line list", () => {

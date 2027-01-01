@@ -72,10 +72,12 @@ import {
   recordsRecoveryRegenerateEligible,
   RECORDS_FAILURE_NOTICE_CODE,
   decideHeadMoveError,
+  presenceChipAction,
   searchFindPool,
   selectLookBoundaryTurnId,
   selectLookTurn,
   selectSceneContextTurn,
+  shortPlaceLabel,
   cancelSendFollowForNavigation,
   captureOrdinarySendFollow,
   decideArrivalRun,
@@ -3023,6 +3025,13 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     preferredTurn: currentLiveForUi ?? ambientTurn ?? latestReaderTurn,
     lastReadTurn: lastReadContextTurn,
   });
+  // Short display label for the scene bar location. The full stored text
+  // stays in title attributes, aria labels, and the Here & Now detail views.
+  const sceneBarLocationLabel = sceneBarTurn ? shortPlaceLabel(sceneBarTurn.scene.location) : "";
+  const sceneBarLocationTitle =
+    sceneBarTurn !== null && sceneBarLocationLabel !== sceneBarTurn.scene.location
+      ? sceneBarTurn.scene.location
+      : undefined;
   const sceneNames = sceneBarTurn ? sceneBarTurn.hereNow.people.map((p) => p.label) : [];
 
   // Hints evaluate over obvious React state only (no getClientRects, no DOM
@@ -4665,6 +4674,10 @@ export function PlayReaderView(props: PlayReaderViewProps) {
         </span>
         {positions.map((pos, index) => {
           const herePerson = turn.hereNow.people.find((person) => person.id === pos.npcId);
+          const chipAction = presenceChipAction({
+            kind: pos.kind,
+            listedInHereNow: herePerson !== undefined,
+          });
           const portraitView =
             artEnabled && herePerson?.known ? artByTurn[turn.id]?.portraits?.[pos.npcId] : undefined;
           const portraitUrls = portraitView?.urls ?? null;
@@ -4677,22 +4690,34 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 {...autoPortraitFade(portraitView)}
               />
             ) : null;
-          return herePerson ? (
+          if (chipAction === "static") {
+            return (
+              <span className="presence-chip presence-static" key={`${pos.kind}:${pos.npcId}:${index}`}>
+                {portrait}
+                <span className="presence-name">{pos.label}</span>
+              </span>
+            );
+          }
+          return (
             <button
               type="button"
               className="presence-chip"
               key={`${pos.kind}:${pos.npcId}:${index}`}
-              aria-haspopup="dialog"
-              onClick={(event) => openPersonFromHere(turn.id, pos.npcId, event.currentTarget)}
+              aria-haspopup={chipAction === "person" ? "dialog" : undefined}
+              onClick={(event) => {
+                if (chipAction === "person") {
+                  openPersonFromHere(turn.id, pos.npcId, event.currentTarget);
+                } else {
+                  // A known person absent from this Turn's Here & Now: the
+                  // person drawer reads its known state from Here & Now, so
+                  // the chip opens the Records People entry instead.
+                  handleSubviewChange({ kind: "records", section: "people" });
+                }
+              }}
             >
               {portrait}
               <span className="presence-name">{pos.label}</span>
             </button>
-          ) : (
-            <span className="presence-chip presence-static" key={`${pos.kind}:${pos.npcId}:${index}`}>
-              {portrait}
-              <span className="presence-name">{pos.label}</span>
-            </span>
           );
         })}
       </div>
@@ -5617,8 +5642,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
             >
               <strong>{campaignTitle}</strong>
               <span className="mast-sub">
-                <span className="mast-time">
-                  {sceneBarTurn.scene.location} · {timeLabel(sceneBarTurn.scene.time)}
+                <span className="mast-time" title={sceneBarLocationTitle}>
+                  {sceneBarLocationLabel} · {timeLabel(sceneBarTurn.scene.time)}
                 </span>
               </span>
             </button>
@@ -6181,9 +6206,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                         });
                       }}
                     >
-                      <span className="strip-where">
+                      <span className="strip-where" title={sceneBarLocationTitle}>
                         {sceneBarTurn
-                          ? `${sceneBarTurn.scene.location} · ${partLabel(sceneBarTurn.scene.time.part)}`
+                          ? `${sceneBarLocationLabel} · ${partLabel(sceneBarTurn.scene.time.part)}`
                           : campaignTitle}
                       </span>
                       <span className="strip-cta" data-testid="strip-cta">
@@ -6324,9 +6349,9 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                             <b>Here &amp; Now</b>
                             {sceneBarTurn ? (
                               <>
-                                <span className="hn-where">
+                                <span className="hn-where" title={sceneBarLocationTitle}>
                                   <span className="hn-dot"> · </span>
-                                  {sceneBarTurn.scene.location}, {partLabel(sceneBarTurn.scene.time.part)}
+                                  {sceneBarLocationLabel}, {partLabel(sceneBarTurn.scene.time.part)}
                                 </span>
                                 {sceneNames.length > 0 ? (
                                   <span className="hn-names"> · {sceneNames.join(", ")}</span>

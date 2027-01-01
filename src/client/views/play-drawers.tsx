@@ -24,7 +24,7 @@ import {
 import type { ReaderTurnView } from "../reader/types.ts";
 import type { LineSummaryView } from "../api.ts";
 import { otherLineChapterCaption } from "../reader/lines.ts";
-import { playerQuestStatusLabel } from "../pure.ts";
+import { playerQuestStatusLabel, shortPlaceLabel } from "../pure.ts";
 import { SpeakerPortrait } from "../art/portrait.tsx";
 import { SceneArtFeature } from "../art/scene-art.tsx";
 import type { ArtPlaceView, ArtPortraitView } from "../../core/art.ts";
@@ -135,6 +135,7 @@ export function RailBook({
                   <ol className="path" data-testid={idPrefix === "rail" ? "place-path" : undefined}>
                     {runs.map((run) => {
                       const active = activeTurnId !== null && run.turnIds.includes(activeTurnId);
+                      const runLabel = shortPlaceLabel(run.location);
                       return (
                         <li key={run.key}>
                           <button
@@ -143,7 +144,9 @@ export function RailBook({
                             aria-current={active ? "true" : undefined}
                             onClick={(event) => onJumpTurn(run.firstTurnId, event.currentTarget)}
                           >
-                            <span>{run.location}</span>
+                            <span title={runLabel === run.location ? undefined : run.location}>
+                              {runLabel}
+                            </span>
                             <small>{run.sub}</small>
                           </button>
                         </li>
@@ -902,6 +905,7 @@ export function SceneHeadingView({
   onAutoFadeDone?: (key: string) => void;
 }) {
   const ref = turnChapterRef(turn);
+  const locationLabel = shortPlaceLabel(turn.scene.location);
   return (
     <header className="scene-head" data-turn-id={turn.id}>
       <p className="scene-time">
@@ -917,7 +921,12 @@ export function SceneHeadingView({
           Day {turn.scene.time.day} · {partLabel(turn.scene.time.part)}
         </button>
       </p>
-      <h2 className="scene-title">{turn.scene.location}</h2>
+      <h2
+        className="scene-title"
+        title={locationLabel === turn.scene.location ? undefined : turn.scene.location}
+      >
+        {locationLabel}
+      </h2>
       <p className="scene-loc">{chapterCombinedTitle(ref.story, ref.chapter)}</p>
       {artEnabled && place && onOpenSceneArt ? (
         <SceneArtFeature

@@ -1,5 +1,5 @@
 import { Fragment, type RefObject } from "react";
-import type { WelcomeBackModel } from "../pure.ts";
+import { shortPlaceLabel, type WelcomeBackModel } from "../pure.ts";
 
 // Inline Welcome back card above the latest turn (r20 return-card structure).
 // All fields come from the pinned WelcomeBackModel built from read turns only.
@@ -24,6 +24,7 @@ export function WelcomeBackCard({
   onJumpRecap: (turnId: string) => void;
   onOpenPerson: (personId: string, trigger: HTMLButtonElement) => void;
 }) {
+  const locationLabel = shortPlaceLabel(model.location);
   return (
     <section
       className="return-card"
@@ -40,8 +41,12 @@ export function WelcomeBackCard({
           Close
         </button>
       </div>
-      <h2 className="return-title" id="tavola-return-title">
-        {model.location}
+      <h2
+        className="return-title"
+        id="tavola-return-title"
+        title={locationLabel === model.location ? undefined : model.location}
+      >
+        {locationLabel}
       </h2>
       <p className="return-when">{model.whenLine}</p>
       <div className="return-block" data-testid="welcome-back-with-you">
