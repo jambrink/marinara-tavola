@@ -2314,7 +2314,7 @@ test("arc redaction rows keep undelivered arc text out of Narrator, Records, Dec
   assert.match(worldResolvesDirection, /HIDDEN_CONCLUSION_TEXT/);
   assert.ok(
     worldResolvesDirection.includes(
-      "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
+      "DIRECTION (thread thread:1 — world resolves): HIDDEN_CONCLUSION_TEXT. Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
     ),
   );
   assert.ok(worldResolvesDirection.includes(WORLD_RESOLVES_ENDING));
@@ -5867,7 +5867,7 @@ test("beta.13 conclusion prompt texts have exact thread and fallback pins (desig
   const arrivalTail =
     "The approach has begun. Answer the player's current action first. If play has reached this decisive situation, present it now and stop where the player character must choose or act. Otherwise move the approach forward one concrete step, or delay the decision again when the current action does not reach it. A person, message, pursuit, or consequence may reach the player character only for an established reason; otherwise the decision waits. Never cut, travel, skip time, or move the player character to a planned place just to force this conclusion. The conclusion is not compulsory: refusal, flight, resistance, or escape can change or settle the thread, with consequences driven by the world's own wants. Do not undo an escape or other gain already secured, list the player character's options, or add an unrequested player-character action or decision. If you delay, let later play resume the approach naturally.";
   const worldResolvesBody =
-    "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.";
+    "Answer the player's current action first. If that action settles this decision, show it and its consequences. Otherwise other people or forces make this decision now, without the player character: do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.";
   const turnTail =
     "Show this change of meaning now, where the player character is, through events they perceive. Do not move them or cut forward in time. Do not decide the player character's actions.";
 
@@ -6106,7 +6106,7 @@ test("world_resolves directions end with the player in place and carry no cut/le
     // The no-invent body text is preserved exactly before the new ending.
     assert.ok(
       line.includes(
-        "do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Show the consequence in the world. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
+        "do not invent a choice, decision, action, or line for them, and if they are present, they see it happen. Make the decision a concrete act on this turn: say who acts, in plain words what is decided, and what visibly follows for the player character right here. Do not stop at waiting or tension. Keep it consistent with the player character's last stance.",
       ),
       line,
     );
