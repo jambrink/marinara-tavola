@@ -3,7 +3,7 @@ import { placeKeyForLocation } from "../../core/art.ts";
 import type { ArtAutoStopped } from "../../core/art-auto.ts";
 import { ART_AUTO_CAPACITY_STOPPED_COPY } from "../../core/art-auto.ts";
 import { PLAYER_REF } from "../../core/limits.ts";
-import type { Campaign, TurnView } from "../api.ts";
+import type { ArtAutoView, Campaign, TurnView } from "../api.ts";
 import { formatElapsedTime } from "../pure.ts";
 import { HEAD_SAVED_FULL_BODY_FAILED_COPY } from "./person-paint-run.ts";
 
@@ -271,4 +271,249 @@ export function autoStatusView(input: AutoStatusInput): AutoStatusView {
     case "paused":
       return { kind: input.kind, message: AUTO_COPY.paused, actionLabel: AUTO_COPY.resumeAction };
   }
+}
+
+// --- Root context projection (checkpoint C3b) -------------------------------
+// Pure projection helpers for the campaign-root wiring. The view computes the
+// reader state and these helpers decide what the controller may see, so the
+// paid-safety rules are unit-testable without a DOM.
+
+// The head Turn the controller may plan against. Null on an earlier page, while
+// the reader tip is not confirmed current, on an unread latest Turn, and on a
+// concealed staged instant: those Turns are never selected structurally.
+export function autoHeadTurnForContext(input: {
+  isLiveView: boolean;
+  liveActionReady: boolean;
+  latestLiveTurnHidden: boolean;
+  isHeadInstantStaged: boolean;
+  headTurn: TurnView | null;
+}): TurnView | null {
+  if (!input.isLiveView) return null;
+  if (!input.liveActionReady) return null;
+  if (input.latestLiveTurnHidden) return null;
+  if (input.isHeadInstantStaged) return null;
+  return input.headTurn;
+}
+
+// The art view for the exact supplied head Turn id. The caller resolves the
+// art-source Turn id with the correction-head discipline (a projected row
+// fetches with the correction head id); the view is supplied only when its own
+// turnId equals the head Turn id, so a stale or mismatched read plans nothing.
+export function autoArtViewForHeadTurn(input: {
+  headTurnId: string | null;
+  artSourceTurnId: string | null;
+  fetchedBySource: Readonly<Record<string, CampaignArtView>>;
+}): CampaignArtView | null {
+  if (input.headTurnId === null || input.artSourceTurnId === null) return null;
+  const view = input.fetchedBySource[input.artSourceTurnId];
+  if (!view) return null;
+  return view.turnId === input.headTurnId ? view : null;
+}
+
+// Scroll compensation when new art inserts content (a scene banner) above the
+// reading line: the reading anchor measurably shifts, and the scroller moves by
+// the same delta so the reading position stays stable. Shifts inside the dead
+// zone are layout noise and are ignored; a negative delta (content removed
+// above the anchor) compensates upward the same way.
+export function readingAnchorScrollCompensationPx(anchorDeltaY: number, deadZonePx = 1): number {
+  return Math.abs(anchorDeltaY) > deadZonePx ? anchorDeltaY : 0;
+}
+
+// --- Status line model (checkpoint C3b) -------------------------------------
+// The view renders the controller's own status record; it never rebuilds copy
+// from the kind alone, so detailed messages (partial failures, connection and
+// capacity copy) survive. Only the running line recomputes its elapsed time
+// from the full record (target, person name, startedAt).
+
+export type AutoStatusAction = "open-review" | "retry" | "save-held" | "resume";
+
+// Maps a target status to the one action its line offers. Ready review opens
+// the controller-owned dialog; the action labels map to the exact controller
+// holds (retry re-drives the failed step, save-held commits the retained bytes,
+// resume clears a recorded stop). A null action label never maps to an action.
+export function autoStatusAction(status: {
+  kind: AutoStatusKind;
+  actionLabel: string | null;
+}): AutoStatusAction | null {
+  if (status.kind === "ready_review") return "open-review";
+  switch (status.actionLabel) {
+    case AUTO_COPY.generationFailedAction:
+    case AUTO_COPY.retryAction:
+    case AUTO_COPY.twoImagePartialAction:
+      return "retry";
+    case AUTO_COPY.commitFailedAction:
+      return "save-held";
+    case AUTO_COPY.resumeAction:
+      return "resume";
+    default:
+      return null;
+  }
+}
+
+export interface AutoStatusLineModel {
+  message: string;
+  detail: string | null;
+  action: AutoStatusAction | null;
+  actionLabel: string | null;
+}
+
+// The line model for one target status at its Paint control. Running recomputes
+// the real per-second elapsed copy from the full status record; every other
+// kind keeps the controller's exact message and bounded detail.
+export function autoStatusLineModel(
+  status: {
+    kind: AutoStatusKind;
+    target: ArtAssignmentTarget;
+    personName: string | null;
+    message: string;
+    actionLabel: string | null;
+    detail: string | null;
+    startedAt: number | null;
+  },
+  nowMs: number,
+): AutoStatusLineModel {
+  const message =
+    status.kind === "running" && status.startedAt !== null
+      ? automaticRunningCopy({
+          target: status.target,
+          personName: status.personName,
+          elapsedMs: Math.max(0, nowMs - status.startedAt),
+        })
+      : status.message;
+  const action = autoStatusAction(status);
+  return {
+    message,
+    detail: status.detail,
+    action,
+    // Ready review offers its own message as the button that opens the dialog.
+    actionLabel: action === "open-review" ? status.message : status.actionLabel,
+  };
+}
+
+// The stopped copy for Campaign settings, keyed by the recorded reason. One
+// wording system with the controller's own notice copy.
+export function autoStoppedSettingsCopy(stopped: ArtAutoStopped): string {
+  switch (stopped.reason) {
+    case "capacity_reached":
+      return AUTO_COPY.capacityStopped;
+    case "connection_lost":
+      return AUTO_COPY.connectionGone;
+    case "generation_failed":
+      return AUTO_COPY.stoppedSettings;
+  }
+}
+
+// --- Campaign settings edit state (checkpoint C3b) --------------------------
+// The per-campaign Automatic painting control edits the art-auto document
+// through its own revision CAS, separate from the Campaign revision. The edit
+// copy keeps the read document's stopped record on every save, so enabling the
+// switch alone never clears a stop; only the explicit Resume action sends
+// stopped: null. A failed or conflicting save keeps every edit.
+
+export interface ArtAutoEditState {
+  read: ArtAutoView;
+  edit: { paintAutomatically: boolean };
+  status: "idle" | "saving" | "saved" | "error" | "conflict";
+  message: string | null;
+  currentRevision: number | null;
+}
+
+export function artAutoEditBegin(view: ArtAutoView): ArtAutoEditState {
+  return {
+    read: view,
+    edit: { paintAutomatically: view.artAuto.paintAutomatically },
+    status: "idle",
+    message: null,
+    currentRevision: null,
+  };
+}
+
+export function artAutoEditSetEnabled(state: ArtAutoEditState, value: boolean): ArtAutoEditState {
+  return {
+    ...state,
+    edit: { paintAutomatically: value },
+    status: state.status === "saved" ? "idle" : state.status,
+    message: state.status === "saved" ? null : state.message,
+  };
+}
+
+export function artAutoEditDirty(state: ArtAutoEditState): boolean {
+  return state.edit.paintAutomatically !== state.read.artAuto.paintAutomatically;
+}
+
+export function artAutoEditDiscard(state: ArtAutoEditState): ArtAutoEditState {
+  return {
+    ...state,
+    edit: { paintAutomatically: state.read.artAuto.paintAutomatically },
+    status: "idle",
+    message: null,
+    currentRevision: null,
+  };
+}
+
+export function artAutoEditSaveStart(state: ArtAutoEditState): ArtAutoEditState {
+  return { ...state, status: "saving", message: null };
+}
+
+export function artAutoEditSaveSuccess(_state: ArtAutoEditState, view: ArtAutoView): ArtAutoEditState {
+  return {
+    read: view,
+    edit: { paintAutomatically: view.artAuto.paintAutomatically },
+    status: "saved",
+    message: "Automatic painting setting saved.",
+    currentRevision: null,
+  };
+}
+
+export function artAutoEditSaveFailure(state: ArtAutoEditState, message: string): ArtAutoEditState {
+  return { ...state, status: "error", message, currentRevision: null };
+}
+
+export function artAutoEditSaveConflict(
+  state: ArtAutoEditState,
+  currentRevision: number | null,
+): ArtAutoEditState {
+  return { ...state, status: "conflict", currentRevision, message: null };
+}
+
+// The PUT body for a switch save: the staged enabled value under the read
+// revision, carrying the read stopped record unchanged (enabling alone never
+// clears a stop) and never the claims (server-owned).
+export function artAutoSaveBody(state: ArtAutoEditState): {
+  expectedRevision: number;
+  paintAutomatically: boolean;
+  stopped: ArtAutoStopped | null;
+} {
+  return {
+    expectedRevision: state.read.revision,
+    paintAutomatically: state.edit.paintAutomatically,
+    stopped: state.read.artAuto.stopped,
+  };
+}
+
+// The PUT body for the explicit Resume action: the same enabled value with the
+// stopped record durably cleared.
+export function artAutoResumeBody(state: ArtAutoEditState): {
+  expectedRevision: number;
+  paintAutomatically: boolean;
+  stopped: null;
+} {
+  return {
+    expectedRevision: state.read.revision,
+    paintAutomatically: state.read.artAuto.paintAutomatically,
+    stopped: null,
+  };
+}
+
+// Re-bases the edit state onto a freshly read document (Reload latest after a
+// conflict, or an external change observed while clean). A dirty edit is never
+// overwritten by a passive re-read; the caller decides when to re-base.
+export function artAutoEditRebase(_state: ArtAutoEditState, view: ArtAutoView): ArtAutoEditState {
+  return {
+    read: view,
+    edit: { paintAutomatically: view.artAuto.paintAutomatically },
+    status: "idle",
+    message: null,
+    currentRevision: null,
+  };
 }

@@ -872,6 +872,14 @@ export const PLAY_STYLES = `
   .play-ui .art-lb-missing { color: var(--muted); font: 0.8235rem/1.5 var(--sans); }
 
   .play-ui .paint-dialog-scrim { position: fixed; inset: 0; z-index: 105; background: rgba(0, 0, 0, .48); }
+  .play-ui .auto-paint-status {
+    display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+    margin-inline-start: 8px; color: var(--muted); font: 0.8235rem/1.5 var(--sans);
+  }
+  .play-ui .auto-paint-status-action {
+    font: inherit; color: var(--accent, var(--ink)); background: none; border: 0; padding: 0;
+    text-decoration: underline; cursor: pointer; min-height: 24px;
+  }
   .play-ui .art-lightbox.paint-dialog {
     inset: 4vh max(18px, calc((100vw - 780px) / 2)); max-height: 92vh;
     border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel);

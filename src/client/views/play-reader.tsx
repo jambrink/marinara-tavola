@@ -221,9 +221,19 @@ import {
 } from "../art/turn-art-source.ts";
 import { useTurnArt } from "../art/use-turn-art.ts";
 import { placeKeyForLocation, type ArtPlaceView } from "../../core/art.ts";
+import { PLAYER_REF } from "../../core/limits.ts";
 import { PaintDialog, type PaintDialogTarget } from "../art/paint-dialog.tsx";
 import { paintingSavedAnnouncement } from "../art/paint-flow.ts";
 import { measurePaintingOnce, type PaintingGrade } from "../art/painting-grade.ts";
+import { autoTargetKey, type AutoPaintContext } from "../art/auto-controller.ts";
+import {
+  autoArtViewForHeadTurn,
+  autoHeadTurnForContext,
+  readingAnchorScrollCompensationPx,
+  type AutoStatusAction,
+} from "../art/auto-plan.ts";
+import type { AutoPaintRootValue } from "../art/auto-root.ts";
+import { autoStatusLineFor, useAutoControllerState } from "../art/auto-status.tsx";
 import { FindBar, StorySoFarDrawerBody } from "./story-so-far.tsx";
 import { WelcomeBackCard } from "./welcome-back.tsx";
 import { BranchDrawerBody, LinesDrawerBody, MarkedDrawerBody } from "./story-lines-drawer.tsx";
@@ -314,6 +324,12 @@ export interface PlayReaderViewProps {
   playChecking: boolean;
   onRefreshCampaignDetail: () => Promise<CampaignDetailResponse | null>;
   onRetryRecords: ((targetTurnId: string) => void) | null;
+  /** The campaign-scoped automatic-painting root (item 2, checkpoint C3b). */
+  autoPaint: AutoPaintRootValue;
+  /** Soft campaign-detail refresh after an automatic painting settles: updates
+   *  real Campaign/art state without reloading reader chunks, so read, scroll,
+   *  and focus state survive. */
+  onAutoPaintingSettled: () => Promise<unknown>;
 }
 
 function turnDomId(id: string): string {
@@ -438,6 +454,8 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     playChecking,
     onRefreshCampaignDetail,
     onRetryRecords,
+    autoPaint,
+    onAutoPaintingSettled,
   } = props;
 
   // Compatibility shim: map the subview to the old tab id so existing effect
@@ -3427,6 +3445,215 @@ export function PlayReaderView(props: PlayReaderViewProps) {
     () => aliasArtViewsToDisplayIds(artPlan.rows, fetchedArtBySource),
     [artPlan, fetchedArtBySource],
   );
+
+  // --- Automatic painting (item 2, checkpoint C3b) ---------------------------
+  // One campaign-scoped controller from the PlayView root survives every
+  // internal subview; this view projects the reader state into its context and
+  // renders its status at the existing Paint controls.
+  const autoController = autoPaint.controller;
+  const autoState = useAutoControllerState(autoController);
+
+  // The head Turn the controller may plan against: null on an earlier page,
+  // before the reader tip is confirmed current, on an unread latest Turn, and
+  // on a concealed staged instant.
+  const autoHeadTurn = autoHeadTurnForContext({
+    isLiveView,
+    liveActionReady,
+    latestLiveTurnHidden,
+    isHeadInstantStaged,
+    headTurn: headTurnView,
+  });
+
+  // The art view for the exact supplied head Turn id, with the correction-head
+  // source discipline: a projected row fetches with the correction head id, and
+  // the view counts only when its own turnId equals the head Turn id.
+  const autoArtSourceTurnId =
+    autoHeadTurn !== null
+      ? artSourceTurnIdForRow({
+          turnId: autoHeadTurn.id,
+          usesCorrectionProjection: true,
+          binding: correctionArtBinding,
+        })
+      : null;
+  const autoArtView = autoArtViewForHeadTurn({
+    headTurnId: autoHeadTurn?.id ?? null,
+    artSourceTurnId: autoArtSourceTurnId,
+    fetchedBySource: fetchedArtBySource,
+  });
+
+  const autoIsLivePlayPage = subview.kind === "play" && isLiveView;
+
+  const autoContext = useMemo<AutoPaintContext>(
+    () => ({
+      campaignRevision: detail.revision,
+      headTurn: autoHeadTurn,
+      artView: autoArtView,
+      campaign: {
+        playerOwner: detail.campaign?.playerOwner ?? null,
+        npcLinks: detail.campaign?.npcLinks ?? {},
+        imageConnectionId: detail.campaign?.imageConnectionId ?? null,
+      },
+      artAuto: autoPaint.artAuto,
+      lookArtShown: lookPrefs.art,
+      engineCompatible: autoPaint.engineCompatible,
+      portraitMode: autoPaint.portraitMode,
+      // Every manual Paint dialog counts; the controller-owned review dialog
+      // is controller state and never closes its own run gate.
+      paintDialogOpen: paintTarget !== null,
+      isLivePlayPage: autoIsLivePlayPage,
+      reviewBeforeSend: autoPaint.reviewBeforeSend,
+    }),
+    [
+      detail.revision,
+      autoHeadTurn,
+      autoArtView,
+      detail.campaign,
+      autoPaint.artAuto,
+      lookPrefs.art,
+      autoPaint.engineCompatible,
+      autoPaint.portraitMode,
+      paintTarget,
+      autoIsLivePlayPage,
+      autoPaint.reviewBeforeSend,
+    ],
+  );
+
+  useEffect(() => {
+    autoController.updateContext(autoContext);
+  }, [autoController, autoContext]);
+
+  // The controller-owned review dialog. It auto-opens when the controller parks
+  // at ready review on the live play page with no other overlay; otherwise the
+  // target's status line offers it. Navigating away closes the dialog view
+  // only; the controller stays parked and the status line reopens it.
+  const [autoReviewOpen, setAutoReviewOpen] = useState(false);
+  const prevAutoPhaseRef = useRef(autoState.phase);
+  useEffect(() => {
+    const previous = prevAutoPhaseRef.current;
+    prevAutoPhaseRef.current = autoState.phase;
+    if (autoState.phase !== "ready_review") {
+      if (autoReviewOpen) setAutoReviewOpen(false);
+      return;
+    }
+    if (previous === "ready_review" || autoReviewOpen) return;
+    if (!autoIsLivePlayPage || paintTarget !== null || drawerOpen || lightboxOpen || returnCardOpen) {
+      return;
+    }
+    setAutoReviewOpen(true);
+  }, [
+    autoState.phase,
+    autoIsLivePlayPage,
+    paintTarget,
+    drawerOpen,
+    lightboxOpen,
+    returnCardOpen,
+    autoReviewOpen,
+  ]);
+  useEffect(() => {
+    if (autoReviewOpen && !autoIsLivePlayPage) setAutoReviewOpen(false);
+  }, [autoReviewOpen, autoIsLivePlayPage]);
+
+  // One generic announcement per completion, consumed once per seq, then a soft
+  // refresh of the real Campaign/art state. The reading anchor is captured
+  // first so a scene banner inserted above the reading line can be compensated
+  // once the new art lands; the refresh never reloads reader chunks, so read,
+  // scroll, and focus state survive.
+  const lastAutoAnnouncementSeqRef = useRef(0);
+  const autoScrollCompRef = useRef<{ scroller: HTMLElement; anchor: HTMLElement; beforeTop: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    const announcement = autoState.lastAnnouncement;
+    if (!announcement || announcement.seq <= lastAutoAnnouncementSeqRef.current) return;
+    lastAutoAnnouncementSeqRef.current = announcement.seq;
+    onAnnounce(announcement.message);
+    const scroller = scrollRef.current;
+    const anchorId = activeTurnId ?? latestReaderTurn?.id ?? null;
+    const rootNode = scroller?.getRootNode();
+    const anchor =
+      scroller && anchorId !== null && (rootNode instanceof Document || rootNode instanceof ShadowRoot)
+        ? rootNode.getElementById(turnDomId(anchorId))
+        : null;
+    if (scroller && anchor) {
+      autoScrollCompRef.current = { scroller, anchor, beforeTop: anchor.getBoundingClientRect().top };
+    }
+    void onAutoPaintingSettled();
+  }, [autoState.lastAnnouncement, onAnnounce, onAutoPaintingSettled, activeTurnId, latestReaderTurn]);
+
+  // Compensate reading-anchor shifts while the captured completion's art lands
+  // (a scene banner inserted above the reading line shifts the anchor down).
+  // Every scroll is marked programmatic so the phone-bar scroll-intent guard
+  // never reads it as a deliberate gesture, and read marks are re-measured.
+  // This runs as a passive effect, matching the Welcome back close
+  // compensation: the host React shim provides no layout-effect hook.
+  useEffect(() => {
+    const comp = autoScrollCompRef.current;
+    if (!comp) return;
+    if (!comp.anchor.isConnected) {
+      autoScrollCompRef.current = null;
+      return;
+    }
+    const delta = readingAnchorScrollCompensationPx(comp.anchor.getBoundingClientRect().top - comp.beforeTop);
+    if (delta !== 0) {
+      scrollIntentRef.current = noteProgrammaticScroll(scrollIntentRef.current, performance.now());
+      comp.scroller.scrollTop += delta;
+      comp.beforeTop = comp.anchor.getBoundingClientRect().top;
+      measureReadMarks();
+    }
+    // The head Turn's own art view has landed: its insertion is compensated.
+    if (autoArtSourceTurnId !== null && fetchedArtBySource[autoArtSourceTurnId] !== undefined) {
+      autoScrollCompRef.current = null;
+    }
+  });
+
+  // Status line actions call the exact controller holds, fire-and-forget; they
+  // may park at review.
+  const handleAutoStatusAction = (action: AutoStatusAction) => {
+    switch (action) {
+      case "open-review":
+        setAutoReviewOpen(true);
+        break;
+      case "retry":
+        void autoController.retryFailedStep();
+        break;
+      case "save-held":
+        void autoController.saveHeldPainting();
+        break;
+      case "resume":
+        void autoController.resume();
+        break;
+    }
+  };
+
+  const autoStatusForPerson = (personId: string) =>
+    autoStatusLineFor(autoState, `person:${personId}`, handleAutoStatusAction);
+
+  // The PaintDialog target for the controller-owned review dialog. In review
+  // mode only the title and identity matter: no reserve, pool, or commit runs
+  // from the dialog, and Confirm/Decline call the exact controller hold.
+  const autoReviewTarget = ((): PaintDialogTarget | null => {
+    const review = autoState.review;
+    if (!review) return null;
+    const target = review.target;
+    if (target.kind === "place") {
+      const location = autoHeadTurn?.stateAfter.scene.location ?? "this place";
+      return {
+        kind: "place",
+        turnId: autoHeadTurn?.id ?? "",
+        location,
+        placeKey: autoHeadTurn !== null ? placeKeyForLocation(location) : "",
+        hasCurrent: false,
+      };
+    }
+    const statusName = autoState.targetStatuses[autoTargetKey(target)]?.personName ?? null;
+    const npcName = autoHeadTurn?.stateAfter.npcs.find((npc) => npc.id === target.id)?.name ?? null;
+    return {
+      kind: "person",
+      turnId: autoHeadTurn?.id ?? "",
+      personId: target.id,
+      label: target.id === PLAYER_REF ? playerName.trim() || "You" : (statusName ?? npcName ?? "this person"),
+    };
+  })();
   // Hour tone and the painting layer follow the look-boundary Turn at 55% of
   // the visible viewport (selectLookTurn); masthead, Here & Now and the dock
   // keep sceneBarTurn from the original activeTurnId reading line. Changes
@@ -3657,6 +3884,19 @@ export function PlayReaderView(props: PlayReaderViewProps) {
   const openPaintDialog = (target: PaintDialogTarget, trigger: HTMLElement) => {
     lightboxTriggerRef.current = trigger;
     setLightboxView(null);
+    // Adopt a parked automatic review for the same target instead of opening a
+    // competing manual reservation: the controller's exact job and prompt open
+    // at the review step.
+    const targetKey = target.kind === "place" ? `place:${target.placeKey}` : `person:${target.personId}`;
+    const state = autoController.getState();
+    if (state.phase === "ready_review" && state.review && autoTargetKey(state.review.target) === targetKey) {
+      setAutoReviewOpen(true);
+      return;
+    }
+    // No second modal stack: a manual dialog for another target closes the
+    // controller-owned review view only. The controller stays parked at ready
+    // review and the target's status line reopens it.
+    setAutoReviewOpen(false);
     // Every explicit Paint trigger owns a fresh dialog/session target. The key
     // prevents a newly selected person or place from inheriting an old request.
     setPaintSession((value) => value + 1);
@@ -4377,6 +4617,15 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 trigger,
               )
             }
+            autoStatus={
+              isLiveView
+                ? autoStatusLineFor(
+                    autoState,
+                    `place:${artByTurn[turn.id]?.placeKey ?? placeKeyForLocation(turn.scene.location)}`,
+                    handleAutoStatusAction,
+                  )
+                : null
+            }
           />
         ) : null}
         <article
@@ -4770,6 +5019,7 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 trigger,
               )
             }
+            autoStatusFor={isNow ? autoStatusForPerson : undefined}
             onCorrectScene={
               isNow
                 ? (trigger) => openCorrectionForTarget({ kind: "scene", id: "", label: "the scene" }, trigger)
@@ -4832,6 +5082,11 @@ export function PlayReaderView(props: PlayReaderViewProps) {
                 },
                 trigger,
               )
+            }
+            autoStatusFor={
+              isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id
+                ? autoStatusForPerson
+                : undefined
             }
             onCorrectPerson={
               isLiveView && liveCurrentTurn && turn.id === liveCurrentTurn.id && person?.known
@@ -6316,6 +6571,33 @@ export function PlayReaderView(props: PlayReaderViewProps) {
           onClose={() => setPaintTarget(null)}
           onRefresh={refreshPaintingRevision}
           onCommitted={paintingCommitted}
+        />
+      ) : null}
+      {autoReviewOpen && autoState.review && autoReviewTarget ? (
+        <PaintDialog
+          key={`auto-review:${autoState.review.job.jobId}`}
+          campaignId={campaignId}
+          target={autoReviewTarget}
+          revision={detail.revision}
+          imageConnectionId={detail.campaign?.imageConnectionId ?? null}
+          artEnabled={lookPrefs.art}
+          isTop={paintTarget === null}
+          onClose={() => setAutoReviewOpen(false)}
+          onRefresh={refreshPaintingRevision}
+          onCommitted={paintingCommitted}
+          controllerReview={{
+            prompt: autoState.review.prompt,
+            negativePrompt: autoState.review.negativePrompt,
+            portraitsMode: autoPaint.portraitMode.status === "ready" ? autoPaint.portraitMode.mode : "one",
+            onConfirm: () => {
+              setAutoReviewOpen(false);
+              autoController.confirmReview();
+            },
+            onDecline: () => {
+              setAutoReviewOpen(false);
+              autoController.declineReview();
+            },
+          }}
         />
       ) : null}
     </div>

@@ -84,6 +84,7 @@ export function PaintDialog({
   onClose,
   onRefresh,
   onCommitted,
+  controllerReview = null,
 }: {
   campaignId: string;
   target: PaintDialogTarget;
@@ -94,11 +95,25 @@ export function PaintDialog({
   onClose: () => void;
   onRefresh: () => Promise<number | null>;
   onCommitted: (result: ArtCommitResult, meta: { usedFallback: boolean }) => Promise<void>;
+  // Controller-owned review mode (automatic painting): the dialog opens
+  // directly at the review step with the controller's exact job, prompt, and
+  // negative prompt. It never reserves, previews, or generates on its own;
+  // Confirm and Decline call the exact controller hold, and closing declines.
+  controllerReview?: {
+    prompt: string;
+    negativePrompt: string;
+    portraitsMode: TavolaPortraitMode;
+    onConfirm: () => void;
+    onDecline: () => void;
+  } | null;
 }) {
-  const [phase, setPhase] = useState<PaintPhase>("idle");
+  const reviewMode = controllerReview;
+  const [phase, setPhase] = useState<PaintPhase>(reviewMode ? "review" : "idle");
   const [job, setJob] = useState<ArtJobStart | null>(null);
-  const [reviewPrompt, setReviewPrompt] = useState<string | null>(null);
-  const [reviewNegativePrompt, setReviewNegativePrompt] = useState("");
+  const [reviewPrompt, setReviewPrompt] = useState<string | null>(reviewMode ? reviewMode.prompt : null);
+  const [reviewNegativePrompt, setReviewNegativePrompt] = useState(
+    reviewMode ? reviewMode.negativePrompt : "",
+  );
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const [failureStep, setFailureStep] = useState<FailureStep>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -113,7 +128,11 @@ export function PaintDialog({
   // settles — and on failure — no reservation, preview, or paid call can start
   // and the one-image cost is never shown as confirmed.
   const [portraitGate, setPortraitGate] = useState<PortraitModeGate>(
-    target.kind === "person" ? { status: "loading" } : { status: "ready", mode: "one" },
+    reviewMode
+      ? { status: "ready", mode: reviewMode.portraitsMode }
+      : target.kind === "person"
+        ? { status: "loading" }
+        : { status: "ready", mode: "one" },
   );
   const [settingsRetryKey, setSettingsRetryKey] = useState(0);
   const portraitMode = portraitGate.status === "ready" ? portraitGate.mode : null;
@@ -159,6 +178,12 @@ export function PaintDialog({
   };
 
   const requestClose = () => {
+    // Controller-owned review: closing declines the exact controller hold; the
+    // parent unmounts the dialog. No paid call can follow a decline.
+    if (reviewMode) {
+      reviewMode.onDecline();
+      return;
+    }
     const decision = paintCloseDecision(phase, pendingImageRef.current !== null);
     if (decision === "close") {
       onClose();
@@ -188,7 +213,7 @@ export function PaintDialog({
   // a failed or invalid read leaves person Paint unavailable with an honest
   // bounded error and an explicit Retry, and never silently selects one image.
   useEffect(() => {
-    if (target.kind !== "person") return;
+    if (target.kind !== "person" || reviewMode) return;
     let cancelled = false;
     void readPortraitMode(
       () => getTavolaSettings(),
@@ -200,20 +225,21 @@ export function PaintDialog({
     return () => {
       cancelled = true;
     };
-  }, [campaignId, target.kind, settingsRetryKey]);
+  }, [campaignId, target.kind, settingsRetryKey, reviewMode]);
 
   useEffect(() => {
+    if (reviewMode) return;
     const store = readHostUiStore();
     if (!store) return;
     const update = () => setReviewBeforeSend(store.readReviewImagePromptsBeforeSend());
     update();
     return store.subscribe(update);
-  }, []);
+  }, [reviewMode]);
 
   // Opening or re-entering the dialog reads only the existing place pool. It
   // never reserves, previews, or generates until the player uses Paint.
   useEffect(() => {
-    if (target.kind !== "place") return;
+    if (target.kind !== "place" || reviewMode) return;
     const controller = new AbortController();
     setPoolLoading(true);
     getCampaignArtPool(campaignId, target.turnId, controller.signal)
@@ -229,7 +255,7 @@ export function PaintDialog({
         if (!controller.signal.aborted && activeRef.current) setPoolLoading(false);
       });
     return () => controller.abort();
-  }, [campaignId, target]);
+  }, [campaignId, target, reviewMode]);
 
   // Unmounting after Close or confirmed discard stops heartbeat. There is no
   // abandon route: an abandoned reservation expires at its existing deadline.
@@ -614,6 +640,12 @@ export function PaintDialog({
   };
 
   const confirmReviewedRequest = () => {
+    // Controller-owned review: confirmation calls the exact controller hold;
+    // the paid request still re-checks the gates inside the controller.
+    if (reviewMode) {
+      reviewMode.onConfirm();
+      return;
+    }
     // The shared runner waits at the review gate; confirmation releases it and
     // the run continues to the pre-request heartbeat and the paid request.
     const gate = reviewGateRef.current;
@@ -721,7 +753,7 @@ export function PaintDialog({
   const title = target.kind === "place" ? `Paint ${target.location}` : `Paint ${target.label}`;
   const busy =
     phase === "reserving" || phase === "preview" || phase === "requesting" || phase === "committing";
-  const showPool = target.kind === "place" && job === null && pendingImage === null;
+  const showPool = !reviewMode && target.kind === "place" && job === null && pendingImage === null;
   const referenceCount = job?.request.referenceImages?.length ?? 0;
   // Null while the Portraits setting is unconfirmed, so the one-image cost is
   // never displayed as though it were confirmed.

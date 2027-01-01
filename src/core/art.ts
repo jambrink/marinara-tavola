@@ -70,6 +70,11 @@ export const ART_REQUEST_COST_COPY =
 export const ART_REQUEST_COST_COPY_TWO =
   "two requested images; the configured fallback connection may be tried once for each";
 
+// Cost disclosure for the automatic painting switch in two-image mode: each
+// person costs two requested images, and the fallback may be tried once each.
+export const ART_AUTO_REQUEST_COST_COPY_TWO =
+  "two requested images per person; the configured fallback connection may be tried once for each";
+
 export interface ArtAsset {
   id: string;
   kind: ArtAssetKind;

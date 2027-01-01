@@ -73,6 +73,25 @@ async function requireCompatibleImageEngine(options?: { fetchImpl?: FetchLike })
   }
 }
 
+// Reads the Engine version once for the automatic-painting gate. Fail closed:
+// an unreachable health route, an unreadable payload, or an unknown version all
+// answer false, so automatic painting never starts against an unverified Engine.
+export async function readEngineImageCompatibility(options?: { fetchImpl?: FetchLike }): Promise<boolean> {
+  const fetchImpl = options?.fetchImpl ?? defaultFetch;
+  try {
+    const response = await fetchImpl("/api/health", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) return false;
+    const payload = (await response.json().catch(() => null)) as { version?: unknown } | null;
+    return engineVersionSupportsImageOverrides(payload?.version);
+  } catch {
+    return false;
+  }
+}
+
 function validateRequest(request: EngineImageRequest): void {
   if (!request || typeof request.connectionId !== "string" || !request.connectionId.trim()) {
     throw new Error("An image connection is required before painting.");

@@ -55,6 +55,8 @@ import {
   useConnectionModel,
 } from "./shared.tsx";
 import { ArtFoundationSettingsCard } from "../art/art-foundation.tsx";
+import { AutoPaintSettingsCard } from "../art/auto-settings.tsx";
+import type { AutoPaintRootValue } from "../art/auto-root.ts";
 
 function conflictMessage(
   part: "fields" | "connection" | "planning" | "records" | "speaker",
@@ -127,6 +129,7 @@ export function SettingsView({
   onCampaignUpdated,
   onRefreshCampaign,
   onAnnounce,
+  autoPaint,
 }: {
   campaign: Campaign;
   revision: number;
@@ -166,6 +169,8 @@ export function SettingsView({
   onCampaignUpdated: (response: CampaignWriteResponse) => void;
   onRefreshCampaign: () => Promise<CampaignDetailResponse | null>;
   onAnnounce: (message: string) => void;
+  /** The campaign-scoped automatic-painting root (item 2, checkpoint C3b). */
+  autoPaint: AutoPaintRootValue;
 }) {
   const [picking, setPicking] = useState(false);
   const [pickingPlanning, setPickingPlanning] = useState(false);
@@ -1423,6 +1428,18 @@ export function SettingsView({
         capabilityProps={capabilityProps}
         onCampaignUpdated={onCampaignUpdated}
         onRefreshCampaign={onRefreshCampaign}
+        onAnnounce={onAnnounce}
+      />
+
+      <AutoPaintSettingsCard
+        campaignId={campaign.id}
+        imageConnectionId={campaign.imageConnectionId ?? null}
+        artAuto={autoPaint.artAuto}
+        artAutoStatus={autoPaint.artAutoStatus}
+        refreshArtAuto={autoPaint.refreshArtAuto}
+        controller={autoPaint.controller}
+        portraitMode={autoPaint.portraitMode}
+        onArtAutoChange={autoPaint.setArtAutoView}
         onAnnounce={onAnnounce}
       />
 

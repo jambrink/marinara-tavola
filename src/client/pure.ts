@@ -682,6 +682,18 @@ export function tavaSettingsEditSetPortraits(
   };
 }
 
+export function tavaSettingsEditSetPaintAutomatically(
+  state: TavolaSettingsEditState,
+  value: boolean,
+): TavolaSettingsEditState {
+  return {
+    ...state,
+    edit: { ...state.edit, paintAutomatically: value },
+    status: state.status === "saved" ? "idle" : state.status,
+    message: state.status === "saved" ? null : state.message,
+  };
+}
+
 export function tavaSettingsDirty(state: TavolaSettingsEditState): boolean {
   return (Object.keys(state.edit) as (keyof TavolaSettings)[]).some(
     (key) => state.edit[key] !== state.read[key],

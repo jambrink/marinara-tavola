@@ -1,5 +1,10 @@
 import { truncateCodePoints } from "./canonical.ts";
-import { ART_REQUEST_COST_COPY, ART_REQUEST_COST_COPY_TWO, type ArtFraming } from "./art.ts";
+import {
+  ART_AUTO_REQUEST_COST_COPY_TWO,
+  ART_REQUEST_COST_COPY,
+  ART_REQUEST_COST_COPY_TWO,
+  type ArtFraming,
+} from "./art.ts";
 import type { TavolaPortraitMode } from "./settings.ts";
 
 // Tavola-owned image request and prompt construction. No Engine prompt text is
@@ -272,4 +277,10 @@ export function expectedTavolaPrompt(request: TavolaImageRequest): string {
 // setting: one requested image in one-image mode, two in two-image mode.
 export function artRequestCostCopy(mode: TavolaPortraitMode): string {
   return mode === "two" ? ART_REQUEST_COST_COPY_TWO : ART_REQUEST_COST_COPY;
+}
+
+// Exact cost disclosure for the automatic painting switch: the existing
+// one-image copy, and the per-person two-image copy in two-image mode.
+export function artAutoRequestCostCopy(mode: TavolaPortraitMode): string {
+  return mode === "two" ? ART_AUTO_REQUEST_COST_COPY_TWO : ART_REQUEST_COST_COPY;
 }

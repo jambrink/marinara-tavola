@@ -130,6 +130,7 @@ import { useSpeakerLabels } from "./use-speaker-labels.ts";
 import { WaitingDetails } from "./waiting-details.tsx";
 import { PlayReaderView } from "./play-reader.tsx";
 import { ROUTE_ERROR_CODES } from "../../core/codes.ts";
+import { useAutoPaintRoot } from "../art/auto-root.ts";
 
 type ActiveJobKind = "opening" | TurnJobKind | "regenerate";
 
@@ -434,6 +435,30 @@ export function PlayView({
       return null;
     }
   }, [campaignId]);
+
+  // Soft refresh after an automatic painting settles: real Campaign/art state
+  // updates (the revision bump re-fetches art views) without the history epoch
+  // bump, so reader chunks, read marks, scroll, and focus are never reloaded or
+  // overwritten by the refresh.
+  const refreshDetailSoft = useCallback(async (): Promise<CampaignDetailResponse | null> => {
+    try {
+      const response = await getCampaign(campaignId);
+      setDetail(response);
+      setDetailStatus("ready");
+      setLoadError(null);
+      return response;
+    } catch {
+      return null;
+    }
+  }, [campaignId]);
+
+  // One campaign-scoped automatic-painting controller for this PlayView. The
+  // view is keyed by campaign id at the root, so a campaign switch remounts and
+  // disposes the instance; it survives every internal Play subview.
+  const autoPaint = useAutoPaintRoot(campaignId, {
+    imageConnectionId: detail?.campaign?.imageConnectionId ?? null,
+    tavaSettingsSubviewOpen: subview.kind === "tavola-settings",
+  });
 
   // A no-model correction commits a new head Turn (a correction Turn) whose
   // parent was the current draft slot head. Carry this line's draft forward to
@@ -2359,6 +2384,7 @@ export function PlayView({
       onCampaignUpdated={applyCampaignWrite}
       onRefreshCampaign={refreshDetail}
       onAnnounce={onAnnounce}
+      autoPaint={autoPaint}
     />
   ) : null;
   // The Tavola-wide settings screen also opens as a Menu subview. It edits the
@@ -2599,6 +2625,8 @@ export function PlayView({
               playChecking={checking}
               onRefreshCampaignDetail={refreshDetail}
               onRetryRecords={(targetTurnId) => void startRegenerateRequest(targetTurnId)}
+              autoPaint={autoPaint}
+              onAutoPaintingSettled={refreshDetailSoft}
             />
           ) : (turnLost || headMissingActive) && (detail.progress?.nodeCount ?? 0) > 0 ? (
             <div className="tavola-stack" data-testid="play-turn">

@@ -164,6 +164,7 @@ export function HereNowDrawerBody({
   onCorrectQuest,
   onCorrectFact,
   onCorrectPerson,
+  autoStatusFor,
 }: {
   turn: ReaderTurnView;
   isNow: boolean;
@@ -180,6 +181,8 @@ export function HereNowDrawerBody({
   onCorrectQuest?: (questId: string, label: string, trigger: HTMLElement) => void;
   onCorrectFact?: (factId: string, label: string, trigger: HTMLElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
+  /** Automatic-painting status lines keyed by person id ("player" for you). */
+  autoStatusFor?: (personId: string) => ReactNode;
 }) {
   const people = turn.hereNow.people;
   const learned = learnedOnlyFacts(turn);
@@ -247,6 +250,7 @@ export function HereNowDrawerBody({
           Paint your portrait
         </button>
       ) : null}
+      {autoStatusFor?.("player")}
 
       <h3>{isNow ? "With you" : `With you at ${timeLabel(turn.scene.time)}`}</h3>
       {people.length === 0 ? (
@@ -263,6 +267,7 @@ export function HereNowDrawerBody({
             onOpenPortrait={onOpenPortrait}
             onPaintPerson={onPaintPerson}
             onCorrectPerson={onCorrectPerson}
+            autoStatusFor={autoStatusFor}
           />
         ))
       )}
@@ -381,6 +386,7 @@ function HereNowPersonBlock({
   onOpenPortrait,
   onPaintPerson,
   onCorrectPerson,
+  autoStatusFor,
 }: {
   turn: ReaderTurnView;
   person: PersonRow;
@@ -390,6 +396,7 @@ function HereNowPersonBlock({
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
+  autoStatusFor?: (personId: string) => ReactNode;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const personUrls = portrait?.urls ?? [];
@@ -457,6 +464,7 @@ function HereNowPersonBlock({
           Paint {person.label}
         </button>
       ) : null}
+      {person.known ? autoStatusFor?.(person.id) : null}
       {person.known && onCorrectPerson ? (
         <button
           type="button"
@@ -482,6 +490,7 @@ export function PersonDrawerBody({
   onOpenPortrait,
   onPaintPerson,
   onCorrectPerson,
+  autoStatusFor,
 }: {
   turn: ReaderTurnView;
   person: PersonRow | null;
@@ -493,6 +502,7 @@ export function PersonDrawerBody({
   onOpenPortrait?: (entry: PortraitLightboxRequest, trigger: HTMLButtonElement) => void;
   onPaintPerson?: (personId: string, label: string, trigger: HTMLButtonElement) => void;
   onCorrectPerson?: (personId: string, label: string, trigger: HTMLElement) => void;
+  autoStatusFor?: (personId: string) => ReactNode;
 }) {
   const label = person?.label ?? turn.introductions.find((p) => p.npcId === personId)?.label ?? "Person";
   const known = person?.known === true;
@@ -564,6 +574,7 @@ export function PersonDrawerBody({
           Paint {label}
         </button>
       ) : null}
+      {known ? autoStatusFor?.(personId) : null}
       {known && onCorrectPerson ? (
         <button
           type="button"
@@ -841,6 +852,7 @@ export function SceneHeadingView({
   place = null,
   onOpenSceneArt,
   onPaintPlace,
+  autoStatus = null,
 }: {
   turn: ReaderTurnView;
   onOpenHereThen: (turnId: string, trigger: HTMLButtonElement) => void;
@@ -848,6 +860,8 @@ export function SceneHeadingView({
   place?: ArtPlaceView | null;
   onOpenSceneArt?: (place: ArtPlaceView, trigger: HTMLButtonElement) => void;
   onPaintPlace?: (trigger: HTMLButtonElement) => void;
+  /** The automatic-painting status line for this place's Paint control. */
+  autoStatus?: ReactNode;
 }) {
   const ref = turnChapterRef(turn);
   return (
@@ -884,6 +898,7 @@ export function SceneHeadingView({
           {place ? "Reuse or paint place" : "Paint place"}
         </button>
       ) : null}
+      {autoStatus}
     </header>
   );
 }

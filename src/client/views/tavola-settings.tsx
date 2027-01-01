@@ -26,6 +26,7 @@ import {
   tavaSettingsEditSaveStart,
   tavaSettingsEditSaveSuccess,
   tavaSettingsEditSetDebug,
+  tavaSettingsEditSetPaintAutomatically,
   tavaSettingsEditSetPortraits,
   tavaSettingsEditSetRole,
   tavaSettingsSaveBody,
@@ -34,7 +35,7 @@ import {
   type TavolaSettingsEditState,
   type TavolaSettingsRole,
 } from "../pure.ts";
-import { artRequestCostCopy } from "../../core/art-generation.ts";
+import { artAutoRequestCostCopy, artRequestCostCopy } from "../../core/art-generation.ts";
 import { ErrorBox, useConnectionModel } from "./shared.tsx";
 
 const ROLE_LABEL: Readonly<Record<TavolaSettingsRole, string>> = Object.freeze({
@@ -170,9 +171,10 @@ function RoleRow({
 }
 
 // The Tavola-wide settings screen. It edits the singleton through GET and PUT
-// /api/tavola/settings with one connection row per role plus Debug and the
-// Portraits choice. The painting field stays out of the screen and keeps its
-// read value on every save. A failed or conflicting save keeps every edit.
+// /api/tavola/settings with one connection row per role plus Debug, the
+// Portraits choice, and the automatic-painting default. Every field rides the
+// same edit copy, so Save preserves untouched fields; a failed or conflicting
+// save keeps every edit.
 export function TavolaSettingsView({
   capabilityProps,
   onAnnounce,
@@ -463,6 +465,36 @@ export function TavolaSettingsView({
             </div>
             <p className="tavola-muted" data-testid={`${testIdPrefix}-portraits-cost`}>
               Cost per person painting: {artRequestCostCopy(editState.edit.portraits)}.
+            </p>
+          </div>
+
+          <div className="tavola-card" data-testid={`${testIdPrefix}-auto-paint-row`}>
+            <h4>Automatic painting</h4>
+            <p className="tavola-muted" data-testid={`${testIdPrefix}-auto-paint-help`}>
+              New campaigns start with automatic painting on or off, copied once at creation. Changing this
+              default never changes a campaign that already exists; each campaign keeps its own switch in
+              Campaign settings.
+            </p>
+            <div className="tavola-field">
+              <label htmlFor={`${testIdPrefix}-auto-paint`}>
+                <input
+                  id={`${testIdPrefix}-auto-paint`}
+                  type="checkbox"
+                  data-testid={`${testIdPrefix}-auto-paint`}
+                  checked={editState.edit.paintAutomatically === true}
+                  onChange={(event) => {
+                    const value = event.target.checked;
+                    setEditState((previous) =>
+                      previous ? tavaSettingsEditSetPaintAutomatically(previous, value) : previous,
+                    );
+                  }}
+                  disabled={busy || conflict}
+                />{" "}
+                Paint new places and people automatically in new campaigns
+              </label>
+            </div>
+            <p className="tavola-muted" data-testid={`${testIdPrefix}-auto-paint-cost`}>
+              Cost per automatic painting: {artAutoRequestCostCopy(editState.edit.portraits)}.
             </p>
           </div>
 
