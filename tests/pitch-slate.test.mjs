@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PITCH_SLATE_COUNT, parsePitchSlateResponse, renderPitch } from "../src/core/setup.ts";
+import { CHILD_SAFETY_RULE, repairTurn } from "../src/core/prompt-shared.ts";
 import {
   PITCH_HISTORY_WINDOW_ENTRIES,
   PITCH_HISTORY_WORKING_SET_CODE_POINTS,
@@ -326,4 +327,28 @@ test("seed material uses the campaign id only when the campaign seed is null", (
     pitchSelectionSeedMaterial("job-1", { id: "tavola:campaign:x", seed: "0".repeat(32) }),
     "job-1",
   );
+});
+
+test("pitch repair packet keeps content near the end of a valid four-candidate slate", () => {
+  const marker = "Late slate marker harbor.";
+  const entries = fourCandidates().map((entry, index) => ({
+    ...entry,
+    start: `${entry.start} ${"a".repeat(420)}`,
+    hook: `${entry.hook} ${"b".repeat(420)}`,
+    play: index === 3 ? `${marker} ${"c".repeat(420)}` : `${entry.play} ${"c".repeat(420)}`,
+  }));
+  const slateJson = JSON.stringify(slate(entries));
+  // The slate is valid: every part stays within the existing per-pitch limits.
+  const parsed = parsePitchSlateResponse(JSON.parse(slateJson));
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.ok ? null : parsed.errors));
+  // The last candidate's text sits beyond the old 2,000-unit single-pitch
+  // bound, and the whole valid slate fits the raised pitch repair bound.
+  assert.ok(slateJson.indexOf(marker) > 2000, "late marker sits beyond the old bound");
+  assert.ok(slateJson.length <= 9000, "valid slate fits the raised bound");
+  const message = repairTurn("pitch", slateJson, [
+    { path: "pitches[3].start", code: "pitch.required", message: "This pitch part must not be empty." },
+  ]);
+  assert.ok(message.content.includes(marker), "late slate content survives into the repair message");
+  assert.ok(message.content.includes(slateJson), "the whole valid slate survives into the repair message");
+  assert.equal(message.content.endsWith(CHILD_SAFETY_RULE), true);
 });

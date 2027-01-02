@@ -15,7 +15,7 @@ This release improves Story pitches and painted portraits. It includes everythin
 - A full-body figure shows one standing person from head to feet, once.
 - A prompt mentions a reference image only when Tavola sends one.
 - Portrait and figure requests refuse multi-view sheets, insets, and a second person.
-- Painted people get a backdrop that fits the setting.
+- Head portraits and full-body figures get a backdrop that fits the setting.
 - Small faces on screen draw from a smaller copy of the image.
 
 **Save compatibility:** This release uses package version 0.4.5. It keeps save version 16 and backup format 16, the same as 0.4.4. Campaigns and backups from 0.4.4 keep working.

@@ -2547,9 +2547,9 @@ test("repair packets are bounded for Plan/Replan and Pitch/Guided families and f
   const replanRepair = repairTurn("replan", "y".repeat(9000), errors);
   assert.equal(replanRepair.content.includes("y".repeat(4000)), true);
   assert.equal(replanRepair.content.includes("y".repeat(4001)), false);
-  const pitchRepair = repairTurn("pitch", "z".repeat(5000), errors);
-  assert.equal(pitchRepair.content.includes("z".repeat(2000)), true);
-  assert.equal(pitchRepair.content.includes("z".repeat(2001)), false);
+  const pitchRepair = repairTurn("pitch", "z".repeat(12000), errors);
+  assert.equal(pitchRepair.content.includes("z".repeat(9000)), true);
+  assert.equal(pitchRepair.content.includes("z".repeat(9001)), false);
   const guidedRepair = repairTurn("guided", "z".repeat(5000), errors);
   assert.equal(guidedRepair.content.includes("z".repeat(2000)), true);
   assert.equal(guidedRepair.content.includes("z".repeat(2001)), false);

@@ -81,7 +81,10 @@ export const REPAIR_PACKET_LIMITS = Object.freeze({
   records: { previousOutputMax: 4000, errorTextMax: 1200 },
   plan: { previousOutputMax: 4000, errorTextMax: 1200 },
   replan: { previousOutputMax: 4000, errorTextMax: 1200 },
-  pitch: { previousOutputMax: 2000, errorTextMax: 1200 },
+  // A pitch reply is a four-candidate slate, so the repair packet keeps
+  // enough previous output for one full valid slate (four rendered pitches
+  // plus JSON overhead). Malformed oversized replies are still cut.
+  pitch: { previousOutputMax: 9000, errorTextMax: 1200 },
   guided: { previousOutputMax: 2000, errorTextMax: 1200 },
 });
 
