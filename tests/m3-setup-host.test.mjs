@@ -1199,12 +1199,25 @@ test("pitch slate calls pass the explicit 16,384-token output cap", async (t) =>
 });
 
 test("a malformed slate gets the single repair and a single-pitch reply never falls back", async (t) => {
+  // The first slate is invalid only in its late candidate, whose marker text
+  // sits beyond the old 2,000-unit single-pitch repair bound.
+  const lateMarker = "Latecandidate marker harbor.";
+  const bulky = (text, fill) => `${text} ${fill.repeat(420)}`;
+  const firstCandidates = distinctCandidates().map((entry, index) => ({
+    ...entry,
+    start: index === 3 ? "" : bulky(entry.start, "a"),
+    hook: bulky(index === 3 ? lateMarker : entry.hook, "b"),
+    play: bulky(entry.play, "c"),
+  }));
+  let firstContent = "";
   let calls = 0;
   const chat = scriptedChat({
     pitch: () => {
       calls += 1;
       if (calls === 1) {
-        return responseOk({ pitches: [pitchCandidate(), pitchCandidate(), pitchCandidate()] });
+        const reply = slateReply(firstCandidates);
+        firstContent = reply.content;
+        return reply;
       }
       return responseOk(pitchReply());
     },
@@ -1217,6 +1230,14 @@ test("a malformed slate gets the single repair and a single-pitch reply never fa
   assert.equal(settled.body.metrics.repairAttempted, true);
   assert.equal(settled.body.metrics.repairSucceeded, true);
   assert.equal(calls, 2, "exactly one repair attempt");
+  assert.match(settled.body.result.rendered, /^Start: A flooded quay\./u, "the repaired slate was accepted");
+  assert.ok(firstContent.indexOf(lateMarker) > 2000, "late marker sits beyond the old bound");
+  const pitchCalls = host.models.calls.chatInputs.filter((call) =>
+    chatKinds()(call.messages).startsWith("You write player-safe Story pitch candidates"),
+  );
+  const repairPrompt = pitchCalls[1].messages.map((message) => message.content).join("\n");
+  assert.ok(repairPrompt.includes("pitches[3]"), "format errors name the late candidate");
+  assert.ok(repairPrompt.includes(lateMarker), "repair request contains late-slate text");
 
   let singleCalls = 0;
   const singleChat = scriptedChat({
@@ -1274,61 +1295,4 @@ test("pitch slate selection avoids repeats of other campaigns' saved pitches and
     allowed.includes(secondSettled.body.result.rendered),
     "the previous pitch is always included, so its candidate leaves the least-similar half",
   );
-});
-
-test("pitch slate repair request carries late-candidate text and accepts the repaired slate once", async (t) => {
-  const lateMarker = "Latecandidate marker harbor.";
-  const bulky = (text, fill) => `${text} ${fill.repeat(420)}`;
-  const firstCandidates = [
-    pitchCandidate({
-      start: bulky("Alphaquay at dawn.", "a"),
-      hook: bulky("The alpha hook.", "b"),
-      play: bulky("The alpha play.", "c"),
-    }),
-    pitchCandidate({
-      start: bulky("Brackenmoor at dusk.", "d"),
-      hook: bulky("The bracken hook.", "e"),
-      play: bulky("The bracken play.", "f"),
-    }),
-    pitchCandidate({
-      start: bulky("Cinderfell at noon.", "g"),
-      hook: bulky("The cinder hook.", "h"),
-      play: bulky("The cinder play.", "i"),
-    }),
-    // Structurally invalid only in the late candidate: an empty start.
-    pitchCandidate({ start: "", hook: bulky(lateMarker, "j"), play: bulky("The late play.", "k") }),
-  ];
-  let firstContent = "";
-  let calls = 0;
-  const chat = scriptedChat({
-    pitch: () => {
-      calls += 1;
-      if (calls === 1) {
-        const reply = slateReply(firstCandidates);
-        firstContent = reply.content;
-        return reply;
-      }
-      return responseOk(pitchReply());
-    },
-  });
-  const host = await createHost(t, { "conn-1": { chat, maxContext: 20000, maxOutputTokens: 8192 } });
-  const draft = await createCampaign(host);
-  const started = await startPitch(host, draft.campaign.id, draft.revision);
-  assert.equal(started.status, 202, JSON.stringify(started.body));
-  const settled = await waitSetup(host, started.body.jobId);
-  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
-  assert.equal(settled.body.metrics.repairAttempted, true);
-  assert.equal(settled.body.metrics.repairSucceeded, true);
-  assert.equal(calls, 2, "exactly one repair");
-  assert.match(settled.body.result.rendered, /^Start: A flooded quay\./u, "the repaired slate was accepted");
-  // The late candidate's text sits beyond the old 2,000-unit single-pitch
-  // repair bound, so only the raised pitch bound keeps it in the request.
-  assert.ok(firstContent.indexOf(lateMarker) > 2000, "late marker sits beyond the old bound");
-  const pitchCalls = host.models.calls.chatInputs.filter((call) =>
-    chatKinds()(call.messages).startsWith("You write player-safe Story pitch candidates"),
-  );
-  assert.equal(pitchCalls.length, 2);
-  const repairPrompt = pitchCalls[1].messages.map((message) => message.content).join("\n");
-  assert.ok(repairPrompt.includes("pitches[3]"), "format errors name the late candidate");
-  assert.ok(repairPrompt.includes(lateMarker), "repair request contains late-slate text");
 });
