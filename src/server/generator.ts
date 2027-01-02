@@ -30,6 +30,8 @@ export const CAPACITY_ERROR_MESSAGE =
 export const CANCELLED_ERROR_MESSAGE = "The request was cancelled.";
 export const FORMAT_ERROR_MESSAGE =
   "The model response did not match the required JSON shape after one repair attempt.";
+export const REPAIR_FIT_ERROR_MESSAGE =
+  "The model response did not match the required JSON shape, and the repair prompt did not fit the context limits, so no repair was sent.";
 export const PROVIDER_ERROR_MESSAGE = "The language model provider did not complete the request.";
 export const PROVIDER_DECLINED_ERROR_MESSAGE = "The language model provider declined the request.";
 export const SEMANTIC_INVALID_ERROR_MESSAGE = "The model response was not usable after semantic validation.";
@@ -329,6 +331,7 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     attempt: TurnRawOutput["attempt"],
   ): Promise<CapabilityLanguageModelCompletion> => {
     if (signal.aborted) fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+    if (attempt === "repair") metrics.repairAttempted = true;
     let completion: CapabilityLanguageModelCompletion;
     try {
       const completionOptions: CapabilityLanguageModelCompletionOptions = { maxTokens, signal };
@@ -380,7 +383,6 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     firstRepairIssues = formatErrorsFromExtraction(firstExtraction);
   }
 
-  metrics.repairAttempted = true;
   let repairPrepared: { messages: CapabilityLanguageModelMessage[]; maxTokens: number };
   try {
     const repairMessages = request.buildRepairMessages({
@@ -389,9 +391,16 @@ export async function generateWithRepair<T>(request: GeneratorRequest<T>): Promi
     });
     repairPrepared = prepare(repairMessages);
   } catch (error) {
+    if (signal.aborted) return fail(FAILURE_CODES.cancelled, CANCELLED_ERROR_MESSAGE);
+    if (
+      error instanceof GenerationError &&
+      (error.code === FAILURE_CODES.capacity || error.code === FAILURE_CODES.promptCapacity)
+    ) {
+      // Local repair construction or fit failed before dispatch. Keep the first
+      // attempt metrics and say no repair was sent, not larger-context advice.
+      return fail(FAILURE_CODES.formatInvalid, REPAIR_FIT_ERROR_MESSAGE);
+    }
     if (error instanceof GenerationError && error.metrics === undefined) {
-      // Keep the first attempt metrics, including captured raw output, when
-      // repair prompt construction or fitting fails after a model response.
       throw new GenerationError(error.code, error.message, snapshot());
     }
     throw error;

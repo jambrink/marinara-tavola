@@ -8,6 +8,7 @@ import {
   UNKNOWN_PROMPT_TOKEN_BUDGET,
   fitPromptBySteps,
   flagFitStep,
+  truncateUtf16Units,
   type PromptFitResult,
   type PromptFitStep,
   type PromptMessage,
@@ -150,6 +151,7 @@ export const PITCH_SYSTEM_TEXT = [
   "- A pitch covers the start, the visible hook, the intended experience, and two or three disparate, choosable directions.",
   "- Every candidate fits the full setup, tone, writing directions, player description, and content boundaries.",
   "- Candidates differ in the actor or force that initiates the situation, what changes, and the player character's connection to it, not only in nouns.",
+  "- Quiet openings remain valid when they fit the setup.",
   "- Give each candidate its own setting-fitting naming sound for people and places; do not reuse names or merely swap suffixes across candidates.",
   "- Include no campaign secrets, hidden plans, or story prose.",
   "- Respect the content boundaries. Do not restate them or the safety rule in the pitch.",
@@ -1283,12 +1285,26 @@ function initialPitchState(input: PitchPromptInput, repair?: PromptBuildOptions[
     cut: initialSetupCut(),
     previousPitch: input.previousPitch ?? null,
     feedback: input.feedback ?? null,
-    ...(repair ? { repair } : {}),
+    ...(repair
+      ? { repair: { previousOutput: repair.previousOutput, formatErrors: repair.formatErrors } }
+      : {}),
   };
 }
 
 export function buildPitchMessages(input: PitchPromptInput): PromptMessage[] {
   return renderPitchMessages(input, initialPitchState(input));
+}
+
+function cutPitchRepairOutput(maxUnits: number): PromptFitStep<PitchState> {
+  return {
+    code: `pitch:cut_repair_${maxUnits}`,
+    apply: (current) => {
+      const repair = current.repair;
+      if (!repair || repair.previousOutput.length <= maxUnits) return false;
+      repair.previousOutput = truncateUtf16Units(repair.previousOutput, maxUnits);
+      return true;
+    },
+  };
 }
 
 export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOptions = {}): PromptFitResult {
@@ -1306,6 +1322,7 @@ export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOp
         return true;
       },
     },
+    cutPitchRepairOutput(4000),
     {
       code: "pitch:omit_previous_pitch",
       apply: (current) => {
@@ -1325,6 +1342,8 @@ export function fitPitchMessages(input: PitchPromptInput, options: PromptBuildOp
         return true;
       },
     },
+    cutPitchRepairOutput(2000),
+    cutPitchRepairOutput(1000),
   ];
   return fitPromptBySteps({
     state,

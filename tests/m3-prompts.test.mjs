@@ -63,6 +63,7 @@ import {
   newStoryDirectionText,
 } from "../src/core/arcs.ts";
 import { canonicalJson, codePointLength } from "../src/core/canonical.ts";
+import { computeMaxTokens, pitchOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
 import { carryingLine, createEmptyWorldSnapshot, recordsCarryingLine } from "../src/core/world.ts";
 import { validateRecordsResponse, responseRequiresRepair } from "../src/core/response.ts";
 import { NOTICE_CODES } from "../src/core/codes.ts";
@@ -1986,6 +1987,7 @@ test("pitch system text asks for four candidates with distinct causes and naming
       "- Candidates differ in the actor or force that initiates the situation, what changes, and the player character's connection to it, not only in nouns.",
     ),
   );
+  assert.ok(PITCH_SYSTEM_TEXT.includes("- Quiet openings remain valid when they fit the setup."));
   assert.ok(
     PITCH_SYSTEM_TEXT.includes(
       "- Give each candidate its own setting-fitting naming sound for people and places; do not reuse names or merely swap suffixes across candidates.",
@@ -1993,6 +1995,70 @@ test("pitch system text asks for four candidates with distinct causes and naming
   );
   assert.equal(PITCH_SYSTEM_TEXT.endsWith(`\n${CHILD_SAFETY_RULE}`), true);
   assert.equal(PITCH_SYSTEM_TEXT.split(CHILD_SAFETY_RULE).length - 1, 1);
+});
+
+test("pitchOutputTokenCap keeps 16384 with prompt floor, falls back on tight contexts, never 32768", () => {
+  const model = (maxContext, maxOutputTokens = null) => ({ maxContext, maxOutputTokens });
+  assert.equal(pitchOutputTokenCap(model(null)), 16384);
+  assert.equal(promptTokenBudget(model(null), pitchOutputTokenCap(model(null))), 8000);
+  assert.equal(pitchOutputTokenCap(model(200000, 32768)), 16384, "never 32768 where Plan uses 32768");
+  assert.equal(promptTokenBudget(model(20000, 8192), pitchOutputTokenCap(model(20000, 8192))), 11208);
+  for (const maxContext of [21000, 24576]) {
+    const m = model(maxContext);
+    assert.equal(pitchOutputTokenCap(m), 8192);
+    assert.equal(promptTokenBudget(m, pitchOutputTokenCap(m)), promptTokenBudget(m, 8192));
+    assert.ok(promptTokenBudget(m, 16384) < UNKNOWN_PROMPT_TOKEN_BUDGET);
+  }
+  assert.equal(promptTokenBudget(model(21000), 8192), 12178);
+  assert.equal(promptTokenBudget(model(24576), 8192), 15646);
+  assert.equal(promptTokenBudget(model(16384), pitchOutputTokenCap(model(16384))), 7592);
+  assert.equal(computeMaxTokens(8192, pitchOutputTokenCap(model(200000, 8192))), 8192);
+});
+
+test("fitPitchMessages repair ladder keeps 9000 on roomy budgets and cuts 4000 -> 2000 -> 1000 safely", () => {
+  const previousOutput = "a".repeat(3999) + "\u{1F30A}" + "b".repeat(4999); // astral high surrogate at 3999
+  const formatErrors = [{ path: "pitches[2].play", code: "pitch.required", message: "Required." }];
+  const repair = { previousOutput, formatErrors };
+  const campaignInput = campaign({ premise: "p".repeat(400), writingDirections: "w".repeat(400) });
+  const input = {
+    campaign: campaignInput,
+    previousPitch: "Old pitch ".repeat(30),
+    feedback: "Feed ".repeat(20),
+  };
+  const repairCuts = (fit) => fit.cuts.filter((code) => code.startsWith("pitch:cut_repair"));
+  const lastText = (fit) => fit.messages.at(-1).content;
+  const prevText = (fit) => lastText(fit).split("Previous reply:\n")[1].split(`\n\n${CHILD_SAFETY_RULE}`)[0];
+  const roomy = fitPitchMessages(input, { maxTokens: 8000, repair });
+  assert.equal(roomy.ok, true);
+  assert.equal(prevText(roomy), previousOutput, "roomy budget keeps all 9,000 units");
+  assert.deepEqual(repairCuts(roomy), []);
+  const lenAt = (maxTokens) => {
+    const fit = fitPitchMessages(input, { maxTokens, repair });
+    return fit.ok ? prevText(fit).length : 0;
+  };
+  const minBudgetForLen = (limit) => {
+    let lo = 0;
+    let hi = 8000;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (lenAt(mid) >= limit) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+  for (const [limit, expectedPrev, expectedCuts] of [
+    [2001, "a".repeat(3999), "pitch:cut_repair_4000"],
+    [1001, "a".repeat(2000), "pitch:cut_repair_4000,pitch:cut_repair_2000"],
+    [1, "a".repeat(1000), "pitch:cut_repair_4000,pitch:cut_repair_2000,pitch:cut_repair_1000"],
+  ]) {
+    const budget = minBudgetForLen(limit);
+    const fitted = fitPitchMessages(input, { maxTokens: budget, repair });
+    assert.equal(fitted.ok, true);
+    assert.ok(fitted.tokens <= budget && lastText(fitted).endsWith(CHILD_SAFETY_RULE));
+    assert.equal(prevText(fitted), expectedPrev, "surrogate-safe bounded previousOutput");
+    assert.equal(repairCuts(fitted).join(","), expectedCuts);
+  }
+  assert.equal(repair.previousOutput, previousOutput, "caller repair object is not mutated");
 });
 
 test("pitch builder separates feedback revision from rejected and fresh pitches", () => {

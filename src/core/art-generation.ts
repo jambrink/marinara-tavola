@@ -258,7 +258,7 @@ export function buildTavolaFigurePrompt(
   const sentences =
     framing === "full-body"
       ? [FULL_BODY_COMPOSITION_SENTENCE, PERSON_BACKDROP_SENTENCE, FULL_BODY_SINGLE_PERSON_SENTENCE]
-      : [THREE_QUARTER_COMPOSITION_SENTENCES];
+      : [THREE_QUARTER_COMPOSITION_SENTENCES, PERSON_BACKDROP_SENTENCE];
   if (referenceImages.length > 0) sentences.push(REFERENCE_LIKENESS_SENTENCE);
   sentences.push(PERSON_NO_TEXT_SENTENCE);
   return (

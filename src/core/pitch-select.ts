@@ -249,16 +249,21 @@ export function pitchNameFeatures(rendered: string, exclude: readonly string[] =
   const features = new Set<string>();
   const add = (word: string): void => {
     const key = normalizeSelectionText(word);
-    if (key.length >= 2 && !SELECTION_STOPWORDS.has(key) && !excluded.has(key)) features.add(key);
+    if (
+      key.length >= 2 &&
+      !SELECTION_STOPWORDS.has(key) &&
+      !SETUP_PROSE_STOPWORDS.has(key) &&
+      !excluded.has(key)
+    ) {
+      features.add(key);
+    }
   };
   for (const rawLine of String(rendered ?? "").split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!NAME_LINE_PATTERN.test(line)) continue;
-    const body = line.replace(/^[^:]+:/u, "");
+    const body = line.replace(/^[^:]+:/u, "").replace(/['\u2019]s\b/gu, "");
     for (const run of body.match(CAPITALIZED_RUN_PATTERN) ?? []) {
-      const words = run.split(/[ \t]+/u);
-      for (const word of words) add(word);
-      if (words.length > 1) add(words.at(-1) ?? "");
+      for (const word of run.split(/[ \t]+/u)) add(word);
     }
   }
   return features;

@@ -42,7 +42,7 @@ import {
   type PitchHistorySourceEntry,
 } from "../core/pitch-select.ts";
 import { fitGuidedProposeMessages, fitGuidedRefineMessages, fitPitchMessages } from "../core/prompt-m3.ts";
-import { PITCH_SLATE_OUTPUT_TOKEN_CAP, promptTokenBudget } from "../core/prompt-base.ts";
+import { pitchOutputTokenCap, promptTokenBudget } from "../core/prompt-base.ts";
 import { resolveNarratorConnection, resolveRoleModel } from "./model-resolve.ts";
 import {
   CAPACITY_ERROR_MESSAGE,
@@ -948,13 +948,14 @@ export class SetupJobService {
       kind: "pitch",
       mode: "pitch",
       execute: async (signal) => {
-        const maxTokens = promptTokenBudget(planned.model, PITCH_SLATE_OUTPUT_TOKEN_CAP);
+        const outputTokenCap = pitchOutputTokenCap(planned.model);
+        const maxTokens = promptTokenBudget(planned.model, outputTokenCap);
         const fitted = fitPitchMessages(input, { maxTokens });
         if (!fitted.ok) throw new GenerationError(FAILURE_CODES.capacity, CAPACITY_ERROR_MESSAGE);
         const outcome = await generateWithRepair<{ entries: PitchSlateEntry[] }>({
           model: planned.model,
           signal,
-          outputTokenCap: PITCH_SLATE_OUTPUT_TOKEN_CAP,
+          outputTokenCap,
           promptTokenBudget: maxTokens,
           promptCuts: fitted.cuts,
           captureRawOutput: debugAtStart,

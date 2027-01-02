@@ -42,8 +42,8 @@ export const MAX_OUTPUT_TOKENS = 8192;
 export const PLAN_MAX_OUTPUT_TOKENS = 16384;
 export const PLAN_LARGE_MAX_OUTPUT_TOKENS = 32768;
 
-// Slate Pitch calls return four candidates plus reasoning, so they pass an
-// explicit 16,384-token output cap, matching ordinary Plan-family calls.
+// Slate Pitch calls return four candidates plus reasoning, so they prefer a
+// 16,384-token output cap. pitchOutputTokenCap falls back on tight contexts.
 export const PITCH_SLATE_OUTPUT_TOKEN_CAP = PLAN_MAX_OUTPUT_TOKENS;
 
 export function computeMaxTokens(maxOutputTokens: number | null, outputTokenCap?: number): number {
@@ -91,6 +91,18 @@ export function planOutputTokenCap(model: PromptTokenBudgetModel): number {
   return promptTokenBudget(model, PLAN_MAX_OUTPUT_TOKENS) >= UNKNOWN_PROMPT_TOKEN_BUDGET
     ? PLAN_MAX_OUTPUT_TOKENS
     : MAX_OUTPUT_TOKENS;
+}
+
+// Slate Pitch keeps the 16,384 cap while the context keeps the 8,000-token
+// prompt floor, and otherwise takes the Plan fallback (8,192 on tight contexts).
+// Pitch never uses the 32,768 cap. computeMaxTokens still clamps to a known
+// maxOutputTokens.
+export function pitchOutputTokenCap(model: PromptTokenBudgetModel): number {
+  if (model.maxContext === null) return PITCH_SLATE_OUTPUT_TOKEN_CAP;
+  if (promptTokenBudget(model, PITCH_SLATE_OUTPUT_TOKEN_CAP) >= UNKNOWN_PROMPT_TOKEN_BUDGET) {
+    return PITCH_SLATE_OUTPUT_TOKEN_CAP;
+  }
+  return Math.min(planOutputTokenCap(model), PITCH_SLATE_OUTPUT_TOKEN_CAP);
 }
 
 // Records uses the Plan output caps only when the context keeps the same

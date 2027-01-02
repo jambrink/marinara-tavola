@@ -24,6 +24,7 @@ import {
   CAPACITY_ERROR_MESSAGE,
   GenerationError,
   PLAN_MAX_OUTPUT_TOKENS,
+  REPAIR_FIT_ERROR_MESSAGE,
   computeMaxTokens,
   generateWithRepair,
 } from "../src/server/generator.ts";
@@ -382,8 +383,8 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
       offers: false,
       notice: "check_decision_failed",
       rollNeeded: false,
-      repair: true,
-      failureCode: "capacity",
+      repair: false,
+      failureCode: "format_invalid",
       modelPresent: true,
       expectedRawText: "{}",
     },
@@ -452,8 +453,8 @@ test("Check decision cases cover statuses, notices, repairs, stake guard, and RO
         "The GM could not decide on a roll; this action was played without one",
       );
     }
-    if (entry.repair) {
-      assert.equal(turn.checkDecision.model?.repairAttempted, true, entry.name);
+    if (entry.repair !== undefined) {
+      assert.equal(turn.checkDecision.model?.repairAttempted ?? false, entry.repair, entry.name);
     }
     const lastPrompt = narratorCalls(host)
       .at(-1)
@@ -1095,13 +1096,17 @@ test("repair prompt fit failures after a first response keep first attempt raw o
   ];
   for (const row of rows) {
     let fitCalls = 0;
+    let chatCalls = 0;
     const model = {
       name: "FakeProvider",
       connectionId: "conn-1",
       model: "fake-model",
       maxContext: 20000,
       maxOutputTokens: 8192,
-      chatComplete: async () => ({ content: rawFirst, finishReason: "stop" }),
+      chatComplete: async () => {
+        chatCalls += 1;
+        return { content: rawFirst, finishReason: "stop" };
+      },
       fitContext: (messages, options) => {
         fitCalls += 1;
         const trimmed = fitCalls > 1 && row.fitRepairTrimmed;
@@ -1131,9 +1136,11 @@ test("repair prompt fit failures after a first response keep first attempt raw o
       }),
       (error) => {
         assert.equal(error instanceof GenerationError, true, row.name);
-        assert.equal(error.code, "capacity", row.name);
-        assert.equal(error.message, CAPACITY_ERROR_MESSAGE, row.name);
-        assert.equal(error.metrics?.repairAttempted, true, row.name);
+        assert.equal(error.code, "format_invalid", row.name);
+        assert.equal(error.message, REPAIR_FIT_ERROR_MESSAGE, row.name);
+        assert.equal(error.metrics?.repairAttempted, false, row.name);
+        assert.equal(error.metrics?.repairSucceeded, false, row.name);
+        assert.equal(chatCalls, 1, row.name);
         assert.deepEqual(
           error.metrics?.rawOutputs,
           [{ attempt: "first", text: rawFirst, truncated: false }],

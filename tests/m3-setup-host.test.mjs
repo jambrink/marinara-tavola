@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { canonicalJson } from "../src/core/canonical.ts";
 import { PITCH_HISTORY_LIMITS } from "../src/core/limits.ts";
 import { CHILD_SAFETY_RULE } from "../src/core/prompt.ts";
-import { promptTokenBudget } from "../src/core/prompt-base.ts";
-import { renderPitch } from "../src/core/setup.ts";
+import { estimatePromptTokens, pitchOutputTokenCap, promptTokenBudget } from "../src/core/prompt-base.ts";
+import { fitPitchMessages } from "../src/core/prompt-m3.ts";
+import { REPAIR_FIT_ERROR_MESSAGE } from "../src/server/generator.ts";
+import { parsePitchSlateResponse, renderPitch } from "../src/core/setup.ts";
 import {
   createCampaign,
   createHost,
@@ -17,7 +19,7 @@ import {
   waitSetup,
   writeCounts,
 } from "./host-kit.mjs";
-import { defaultPlanReply, responseOk, waitForCondition, waitForJob } from "./fake-host.mjs";
+import { callKindOf, defaultPlanReply, responseOk, waitForCondition, waitForJob } from "./fake-host.mjs";
 
 function chatKinds() {
   return (messages) => messages.find((message) => message.role === "system")?.content ?? "";
@@ -1050,47 +1052,33 @@ test("cancelling a pitch job while its history append waits in the campaign queu
 });
 
 function distinctCandidates() {
-  return [
-    pitchCandidate({
-      start: "Alphaquay at dawn.",
-      hook: "The alpha hook.",
-      play: "The alpha play.",
-      directions: ["Alpha one.", "Alpha two."],
-    }),
-    pitchCandidate({
-      start: "Brackenmoor at dusk.",
-      hook: "The bracken hook.",
-      play: "The bracken play.",
-      directions: ["Bracken one.", "Bracken two."],
-    }),
-    pitchCandidate({
-      start: "Cinderfell at noon.",
-      hook: "The cinder hook.",
-      play: "The cinder play.",
-      directions: ["Cinder one.", "Cinder two."],
-    }),
-    pitchCandidate({
-      start: "Dunmarrow at midnight.",
-      hook: "The dun hook.",
-      play: "The dun play.",
-      directions: ["Dun one.", "Dun two."],
-    }),
+  const rows = [
+    ["Alphaquay at dawn.", "alpha", "Alpha"],
+    ["Brackenmoor at dusk.", "bracken", "Bracken"],
+    ["Cinderfell at noon.", "cinder", "Cinder"],
+    ["Dunmarrow at midnight.", "dun", "Dun"],
   ];
+  return rows.map(([start, t, T]) =>
+    pitchCandidate({
+      start,
+      hook: `The ${t} hook.`,
+      play: `The ${t} play.`,
+      directions: [`${T} one.`, `${T} two.`],
+    }),
+  );
+}
+
+function slateHost(t, pitch, options = {}, hostOptions = {}) {
+  return createHost(
+    t,
+    { "conn-1": { chat: scriptedChat({ pitch }), maxContext: 20000, maxOutputTokens: 8192, ...options } },
+    hostOptions,
+  );
 }
 
 test("pitch slate selection returns exactly one candidate and replays the identical result", async (t) => {
   const candidates = distinctCandidates();
-  const host = await createHost(
-    t,
-    {
-      "conn-1": {
-        chat: scriptedChat({ pitch: () => slateReply(candidates) }),
-        maxContext: 20000,
-        maxOutputTokens: 8192,
-      },
-    },
-    { randomUUID: fixedUuidSequence() },
-  );
+  const host = await slateHost(t, () => slateReply(candidates), {}, { randomUUID: fixedUuidSequence() });
   const draft = await createCampaign(host);
   const started = await startPitch(host, draft.campaign.id, draft.revision);
   assert.equal(started.status, 202, JSON.stringify(started.body));
@@ -1104,16 +1092,7 @@ test("pitch slate selection returns exactly one candidate and replays the identi
   const resultJson = JSON.stringify(settled.body.result);
   for (const candidate of candidates) {
     if (renderPitch(candidate) === rendered) continue;
-    assert.equal(
-      resultJson.includes(candidate.start),
-      false,
-      "unselected candidate text stays out of the result",
-    );
-    assert.equal(
-      resultJson.includes(candidate.hook),
-      false,
-      "unselected candidate hook stays out of the result",
-    );
+    for (const text of [candidate.start, candidate.hook]) assert.equal(resultJson.includes(text), false);
   }
   const replay = await host.invoke("GET", `/setup-jobs/${started.body.jobId}`);
   assert.equal(replay.status, 200);
@@ -1124,76 +1103,49 @@ test("pitch slate selection returns exactly one candidate and replays the identi
   );
 });
 
-test("pitch slate Debug raw output retains the full slate while the result returns one pitch", async (t) => {
+test("pitch slate Debug on/off keeps raw slate only in Debug history and leaks no unselected pitch", async (t) => {
   const candidates = distinctCandidates();
-  const host = await createHost(t, {
-    "conn-1": {
-      chat: scriptedChat({ pitch: () => slateReply(candidates) }),
-      maxContext: 20000,
-      maxOutputTokens: 8192,
-    },
-  });
-  const draft = await createCampaign(host);
-  const started = await startPitch(host, draft.campaign.id, draft.revision);
-  const settled = await waitSetup(host, started.body.jobId);
-  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
-  assert.equal(settled.body.history, "recorded");
-  assert.equal("rawOutputs" in settled.body.metrics, false, "client metrics never carry raw output");
-  const record = host.documents.peek(draft.campaign.id);
-  assert.equal(record.data.pitchHistory.length, 1);
-  const entry = record.data.pitchHistory[0];
-  assert.equal(entry.pitch, settled.body.result.rendered, "history stores the selected pitch only");
-  assert.equal(entry.model.rawOutputs.length, 1);
-  const raw = entry.model.rawOutputs[0];
-  assert.equal(raw.truncated, false);
-  for (const candidate of candidates) {
-    assert.ok(raw.text.includes(candidate.start), "bounded Debug raw output retains every slate candidate");
+  for (const storeRawModelOutput of [true, false]) {
+    const host = await slateHost(t, () => slateReply(candidates));
+    const draft = await createCampaign(host, { storeRawModelOutput });
+    const started = await startPitch(host, draft.campaign.id, draft.revision);
+    const settled = await waitSetup(host, started.body.jobId);
+    assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
+    assert.equal(settled.body.history, storeRawModelOutput ? "recorded" : "off");
+    assert.equal("rawOutputs" in settled.body.metrics, false, "client metrics never carry raw output");
+    const bodyJson = JSON.stringify(settled.body);
+    for (const candidate of candidates) {
+      if (renderPitch(candidate) === settled.body.result.rendered) continue;
+      assert.equal(
+        bodyJson.includes(candidate.start),
+        false,
+        "public body never leaks unselected candidates",
+      );
+    }
+    const history = host.documents.peek(draft.campaign.id).data.pitchHistory;
+    if (!storeRawModelOutput) {
+      assert.deepEqual(history, []);
+      continue;
+    }
+    assert.equal(history.length, 1);
+    assert.equal(history[0].pitch, settled.body.result.rendered, "history stores the selected pitch only");
+    assert.equal(history[0].model.rawOutputs.length, 1);
+    assert.equal(history[0].model.rawOutputs[0].truncated, false);
+    for (const candidate of candidates)
+      assert.ok(history[0].model.rawOutputs[0].text.includes(candidate.start));
   }
-});
-
-test("pitch slate with Debug off returns one pitch, leaks no unselected candidate, and stores no raw slate", async (t) => {
-  const candidates = distinctCandidates();
-  const host = await createHost(t, {
-    "conn-1": {
-      chat: scriptedChat({ pitch: () => slateReply(candidates) }),
-      maxContext: 20000,
-      maxOutputTokens: 8192,
-    },
-  });
-  const draft = await createCampaign(host, { storeRawModelOutput: false });
-  const started = await startPitch(host, draft.campaign.id, draft.revision);
-  const settled = await waitSetup(host, started.body.jobId);
-  assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
-  assert.equal(settled.body.history, "off");
-  const rendered = settled.body.result.rendered;
-  const bodyJson = JSON.stringify(settled.body);
-  for (const candidate of candidates) {
-    if (renderPitch(candidate) === rendered) continue;
-    assert.equal(
-      bodyJson.includes(candidate.start),
-      false,
-      "public result never leaks unselected candidates",
-    );
-  }
-  assert.deepEqual(host.documents.peek(draft.campaign.id).data.pitchHistory, []);
 });
 
 test("pitch slate calls pass the explicit 16,384-token output cap", async (t) => {
-  const host = await createHost(t, {
-    "conn-1": {
-      chat: scriptedChat({ pitch: () => responseOk(pitchReply()) }),
-      maxContext: 200000,
-      maxOutputTokens: 32768,
-    },
+  const host = await slateHost(t, () => responseOk(pitchReply()), {
+    maxContext: 200000,
+    maxOutputTokens: 32768,
   });
   const draft = await createCampaign(host);
   const started = await startPitch(host, draft.campaign.id, draft.revision);
-  assert.equal(started.status, 202, JSON.stringify(started.body));
   const settled = await waitSetup(host, started.body.jobId);
   assert.equal(settled.body.status, "completed", JSON.stringify(settled.body));
-  const pitchCalls = host.models.calls.chatInputs.filter((call) =>
-    chatKinds()(call.messages).startsWith("You write player-safe Story pitch candidates"),
-  );
+  const pitchCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "pitch");
   assert.equal(pitchCalls.length, 1);
   assert.equal(pitchCalls[0].maxTokens, 16384, "slate call uses the explicit 16,384-token output cap");
 });
@@ -1257,33 +1209,130 @@ test("a malformed slate gets the single repair and a single-pitch reply never fa
   assert.equal(singleCalls, 2, "one repair, then failure instead of a single-pitch fallback");
 });
 
+test("tight-context slate repair dispatches or fails honestly before repair dispatch", async (t) => {
+  const runPitch = async (maxContext, firstRaw, overrides = {}) => {
+    let first = true;
+    const pitch = () => {
+      if (!first) return responseOk(pitchReply());
+      first = false;
+      return { content: firstRaw, finishReason: "stop" };
+    };
+    const fit = (messages, { maxTokens }) => {
+      const est = estimatePromptTokens(messages);
+      return { messages, maxTokens, estimatedTokensBefore: est, trimmed: est + maxTokens > maxContext };
+    };
+    const host = await slateHost(t, pitch, { maxContext, maxOutputTokens: null, fit });
+    const draft = await createCampaign(host);
+    const started = await startPitch(host, draft.campaign.id, draft.revision, overrides);
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const settled = await waitSetup(host, started.body.jobId);
+    const pitchCalls = host.models.calls.chatInputs.filter((call) => callKindOf(call.messages) === "pitch");
+    return { host, settled, pitchCalls };
+  };
+
+  const slateRaw = (c, n) => {
+    const make = (s) => ({ start: s, hook: s, play: s, directions: [c.repeat(100), c.repeat(100)] });
+    const bad = make(c.repeat(n));
+    delete bad.play; // missing play on pitches[2]
+    return JSON.stringify({ pitches: [make(c.repeat(n)), make(c.repeat(n)), bad, make(c.repeat(n))] });
+  };
+  const englishRaw = slateRaw("x", 335);
+  assert.equal(englishRaw.length, 4704);
+  const englishParsed = parsePitchSlateResponse(JSON.parse(englishRaw));
+  assert.equal(englishParsed.ok, false);
+  const cyrRaw = slateRaw("с", 800);
+  assert.ok(cyrRaw.length > 9000);
+  const sizedFields = (c, ns) => {
+    const [premise, tone, writingDirections, playerDescription, contentBoundaries] = ns.map((n) =>
+      c.repeat(n),
+    );
+    return { ...pitchBody().fields, premise, tone, writingDirections, playerDescription, contentBoundaries };
+  };
+  const chosenCharacter = {
+    name: "M".repeat(40),
+    description: "c".repeat(600),
+    hook: "h".repeat(300),
+    drive: "d".repeat(200),
+  };
+  const englishOverrides = {
+    fields: sizedFields("p", [4000, 1000, 4000, 2000, 2400]),
+    chosenCharacter,
+    feedback: "f".repeat(1500),
+  };
+  const cyrOverrides = {
+    fields: sizedFields("т", [3200, 800, 3200, 1600, 1600]),
+    previousPitch: "п".repeat(1500),
+    feedback: "ф".repeat(1000),
+  };
+  const extraOverrides = {
+    drivesLine: `Drives: ${"x".repeat(1392)}`,
+    previousPitch: `Previous ${"p".repeat(1990)}`,
+  };
+
+  const rows = [
+    ["21k English", 21000, englishRaw, englishRaw, { ...englishOverrides, ...extraOverrides }],
+    ["24k Cyrillic", 24576, cyrRaw, cyrRaw.slice(0, 9000), cyrOverrides],
+  ];
+  for (const [name, maxContext, firstRaw, expectedPrevious, overrides] of rows) {
+    const { host, settled, pitchCalls } = await runPitch(maxContext, firstRaw, overrides);
+    assert.equal(settled.body.status, "completed", `${name}: ${JSON.stringify(settled.body)}`);
+    assert.equal(settled.body.metrics.repairAttempted, true, name);
+    assert.equal(settled.body.metrics.repairSucceeded, true, name);
+    assert.equal(pitchCalls.length, 2, name);
+    assert.equal(host.models.calls.chatComplete, 2, name);
+    assert.deepEqual(
+      pitchCalls.map((c) => c.maxTokens),
+      [8192, 8192],
+      name,
+    );
+    assert.match(settled.body.result.rendered, /^Start: A flooded quay\./u, name);
+    const lastRepair = pitchCalls[1].messages.at(-1).content;
+    assert.ok(lastRepair.includes("pitches[2]"), name);
+    assert.equal(lastRepair.endsWith(CHILD_SAFETY_RULE), true, name);
+    const sentPrevious = lastRepair.split("Previous reply:\n")[1].split(`\n\n${CHILD_SAFETY_RULE}`)[0];
+    assert.equal(sentPrevious, expectedPrevious, `${name}: uncut previousOutput excerpt sent`);
+  }
+
+  // Irreducible pre-dispatch repair fit: first fits and dispatches; even fully cut repair is over budget.
+  const tinyFields = {
+    ...pitchBody().fields,
+    premise: "p",
+    tone: "t",
+    playerName: "M",
+    playerDescription: "d",
+  };
+  const minFirst = fitPitchMessages({ campaign: tinyFields }, { maxTokens: 0 });
+  const minRepair = fitPitchMessages(
+    { campaign: tinyFields },
+    { maxTokens: 0, repair: { previousOutput: englishRaw, formatErrors: englishParsed.errors } },
+  );
+  const targetBudget = Math.floor((minFirst.tokens + minRepair.tokens) / 2);
+  assert.ok(minFirst.tokens < targetBudget && targetBudget < minRepair.tokens);
+  const tightContext = 8192 + 600 + targetBudget;
+  assert.equal(pitchOutputTokenCap({ maxContext: tightContext, maxOutputTokens: null }), 8192);
+  assert.equal(promptTokenBudget({ maxContext: tightContext, maxOutputTokens: null }, 8192), targetBudget);
+  const failed = await runPitch(tightContext, englishRaw, { fields: tinyFields });
+  assert.equal(failed.settled.body.status, "failed", JSON.stringify(failed.settled.body));
+  assert.equal(failed.host.models.calls.chatComplete, 1, "only the first request reached the provider");
+  assert.equal(failed.pitchCalls.length, 1);
+  assert.equal(failed.settled.body.metrics.repairAttempted, false);
+  assert.equal(failed.settled.body.metrics.repairSucceeded, false);
+  assert.equal(failed.settled.body.error.code, "format_invalid");
+  assert.equal(failed.settled.body.error.message, REPAIR_FIT_ERROR_MESSAGE);
+  assert.doesNotMatch(failed.settled.body.error.message, /larger context window/iu);
+});
+
 test("pitch slate selection avoids repeats of other campaigns' saved pitches and includes the previous pitch", async (t) => {
   const candidates = distinctCandidates();
   const repeated = candidates[0];
-  const host = await createHost(
-    t,
-    {
-      "conn-1": {
-        chat: scriptedChat({ pitch: () => slateReply(candidates) }),
-        maxContext: 20000,
-        maxOutputTokens: 8192,
-      },
-    },
-    { randomUUID: fixedUuidSequence() },
-  );
+  const host = await slateHost(t, () => slateReply(candidates), {}, { randomUUID: fixedUuidSequence() });
   const other = await createCampaign(host, { openingPlan: renderPitch(repeated) });
   assert.equal(other.campaign.openingPlan, renderPitch(repeated));
   const draft = await createCampaign(host);
-
   const first = await startPitch(host, draft.campaign.id, draft.revision);
   const firstSettled = await waitSetup(host, first.body.jobId);
   assert.equal(firstSettled.body.status, "completed", JSON.stringify(firstSettled.body));
-  assert.notEqual(
-    firstSettled.body.result.rendered,
-    renderPitch(repeated),
-    "the candidate repeating another campaign's saved pitch is never selected",
-  );
-
+  assert.notEqual(firstSettled.body.result.rendered, renderPitch(repeated), "saved repeat never selected");
   const second = await startPitch(host, draft.campaign.id, firstSettled.body.campaignRevision, {
     previousPitch: renderPitch(candidates[1]),
     feedback: "More mystery.",
@@ -1291,8 +1340,5 @@ test("pitch slate selection avoids repeats of other campaigns' saved pitches and
   const secondSettled = await waitSetup(host, second.body.jobId);
   assert.equal(secondSettled.body.status, "completed", JSON.stringify(secondSettled.body));
   const allowed = [renderPitch(candidates[2]), renderPitch(candidates[3])];
-  assert.ok(
-    allowed.includes(secondSettled.body.result.rendered),
-    "the previous pitch is always included, so its candidate leaves the least-similar half",
-  );
+  assert.ok(allowed.includes(secondSettled.body.result.rendered), "previous pitch excluded");
 });
